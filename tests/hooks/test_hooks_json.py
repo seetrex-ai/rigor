@@ -178,7 +178,11 @@ class HooksJson(unittest.TestCase):
         for name, root in PLUGINS.items():
             manifest = load(root, ".claude-plugin", "plugin.json")
             self.assertEqual(manifest["name"], name)
-            self.assertEqual(os.path.normpath(os.path.join(REPO, listed[name]["source"])), root)
+            # Before the first release the source is a relative path; a released
+            # catalog holds a git source whose "path" names the same folder.
+            source = listed[name]["source"]
+            folder = source if isinstance(source, str) else source["path"]
+            self.assertEqual(os.path.normpath(os.path.join(REPO, folder)), root)
             versions.add(manifest["version"])
         self.assertEqual(len(versions), 1, versions)
 
