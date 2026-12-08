@@ -1,0 +1,335 @@
+# Releasing rigor
+
+## Why releases are pinned
+
+rigor ships hooks: code that runs on other people's machines before their
+commands do. A change merged to `main` must not run on anyone's machine until
+that person decides to update. Three things make that true, and a release has
+to keep all three:
+
+1. **The catalog pins a commit.** After the first release, every plugin entry
+   in `.claude-plugin/marketplace.json` is a git source with a `ref` (the
+   release tag) and a `sha` (the tagged commit). When both are set, Claude Code
+   checks out the `sha`. Measured with Claude Code 2.1.337: with the pin
+   unchanged, `claude plugin update` does not move an installation even if the
+   repository has new commits.
+2. **The version only changes in a release.** For a plugin installed into
+   its cache, which is what a pinned catalog gives, Claude Code gives a user
+   a new copy only when its version differs from the one they have, so
+   `version` in `plugin.json` must be bumped for an update to be picked up,
+   and must not change otherwise. (A plugin read from a local folder, the
+   state before the first release, follows the files of that folder whatever
+   the version says.)
+3. **Nothing updates by itself.** From the Claude Code documentation
+   ("Discover and install plugins", auto-update defaults for each kind of
+   marketplace):
+
+   > **Off by default**: every other marketplace, including the community
+   > marketplace, third-party marketplaces, and local development marketplaces.
+
+   and, from "Host a plugin marketplace":
+
+   > Background auto-update is off for your marketplace by default, and
+   > `marketplace.json` has no field to turn it on.
+
+   A user can still turn auto-update on for the `rigor` marketplace on their
+   own machine. The pin is what protects that user: auto-update then follows
+   the catalog, and the catalog only moves in the follow-up commit of a
+   release.
+
+What an installation added from a local clone reads, which is the command
+`install.py` prints, depends on the state of the catalog. Each statement is
+given with the state it was measured in:
+
+- **Before the first release** (relative sources). Measured with Claude Code
+  2.1.339: the plugin is read from the files of that clone (`claude plugin
+  list` shows `Read from: <clone>/plugins/rigor`), so it changes when its
+  owner pulls or edits the clone. There is no pin yet to protect anyone.
+- **With the catalog pinned** (`git-subdir` sources with `ref` and `sha`).
+  Measured in review, with the marketplace added from a local clone: the
+  plugin is installed into Claude Code's cache from the pinned commit; it is
+  not read from the clone. A pull then changes the clone's copy of the
+  catalog and of the rule files, not the installed plugin.
+
+Not measured yet: what the documented update commands do for such an
+installation once the catalog is pinned. Step 7 of the release procedure
+measures it, and step 8 corrects the documents that describe the earlier
+state.
+
+## Before the first release
+
+The catalog uses relative paths (`"source": "./plugins/rigor"`), so there is
+nothing to pin yet. `test_intent_catalog_pins_released_commit` passes in that
+state as long as `RIGOR_RELEASE` is not `1`.
+
+## Commit hygiene (every commit, not only releases)
+
+`tests/package` reads the whole history: the author name and the message of
+every commit, and the files. It fails on:
+
+- an e-mail address in a commit message or in an author name that is a
+  personal or corporate address, which rules out a trailer that quotes a
+  mailbox. What passes (`EMAIL_ALLOWED_LOCAL_PARTS` and
+  `EMAIL_ALLOWED_DOMAINS` in `tests/package/test_package.py`): an address
+  whose part before the `@` is `noreply` or `git` (the SSH user of a git
+  remote), at any domain; and any address at `example.com`, at
+  `users.noreply.github.com` (GitHub's per-account address,
+  `<id>+<login>@users.noreply.github.com`), at a subdomain of either, or
+  under the reserved top-level domain `.invalid`;
+- a `Claude-Session:` trailer in a commit message;
+- any string of the `RIGOR_FORBIDDEN_STRINGS` list (names of people, companies
+  and projects), in files, author names, author e-mails or messages.
+
+The author e-mail of a commit is not held to those forms: the repository
+takes contributions from outside, and a contributor may commit with any
+address. It is read only for the `RIGOR_FORBIDDEN_STRINGS` list, so an
+address a maintainer listed there cannot land. It is published with the
+commit all the same and cannot be removed later, so a maintainer who wants
+to keep an address out of the history sets GitHub's per-account address for
+this repository before the first commit:
+`git config user.email <id>+<login>@users.noreply.github.com`. A merge made
+with the GitHub web interface is authored with the address of whoever clicks
+the button, which is the per-account address only if that account keeps its
+e-mail address private. No test fails on either.
+
+A violation that is already pushed can only be removed by rewriting history, so
+run the package tests before pushing.
+
+## The instruction manifest (every change to instruction text)
+
+`tests/package/instruction_manifest.json` holds the SHA-256 of every file
+of these places: the Markdown files under `rules/`; every file under
+`plugins/` and under the root `.claude-plugin/` (each `plugin.json`, the
+catalog `marketplace.json`, the agents, the commands, the skills,
+`hooks.json`, the launcher and the hook scripts); `AGENTS.md`, the root
+`CLAUDE.md`, `SECURITY.md` and `docs/PROJECT_CLAUDE_TEMPLATE.md`; and any
+`CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` or file of a
+`.claude` folder elsewhere in the tree. The exact definition is
+`manifest_covers` in `tests/package/test_rule_text.py`.
+`test_intent_instruction_files_match_manifest` fails on any difference. A
+change to one of those files is merged only together with the manifest
+regenerated by
+
+```
+python tests/package/update_instruction_manifest.py
+```
+
+in the same pull request, and only after a reviewer has read the changed
+file against the "Project files" rule of `rules/rigor-core.md`. The manifest
+and its test do not judge a change: they make it visible. Never regenerate
+the manifest to turn a red run green without having read what changed.
+
+The texts that are pinned word for word (sentences, and ranges of a file
+between two anchors, up to a whole file) are data as
+well, in `tests/package/instruction_pins.json`; the checks are in
+`tests/package/test_rule_text.py`. A change to a pinned text lands in one
+pull request: the text, its pin updated to the new wording (by hand, or
+`python tests/package/update_instruction_manifest.py --accept-pins <pin ID>`;
+the script never rewrites a pin that is not named) and the regenerated
+manifest. CI takes both data files from the pull request, so it passes, and
+the reviewer reads the diff of the two files against the same rule: nothing
+in the tests judges whether a rewording is safe. The logic comes from the
+base branch: the pin IDs that must exist are a list in the test code, so a
+pull request cannot drop one, and a change to that logic takes effect for
+pull requests once it is on `main`. A pull request that adds a pin (its
+entry in the data and its ID in the list) passes by `main`'s list, which
+does not know the ID yet: the new entry is compared with the text like any
+other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
+
+## One-time repository setup
+
+1. **Secret** `RIGOR_FORBIDDEN_STRINGS` (Settings > Secrets and variables >
+   Actions): one forbidden string per line. Keep the same list locally in a
+   file outside the repository and export it before running the tests:
+   `RIGOR_FORBIDDEN_STRINGS="$(cat <path to the list>)"`.
+
+   Export the list only for tests you trust: on `main` after merging, or
+   with `main`'s copy of `tests/package` run against the branch
+   (`git archive main tests/package | tar -x -C <empty folder>`, then copy it
+   over the branch's `tests/package` in a throwaway working copy, keeping the
+   branch's own `instruction_manifest.json` and `instruction_pins.json`:
+   those two data files describe the branch's instruction text). Never run
+   the `tests/package` of a pull request with the list in the environment:
+   those tests are code from the pull request, they receive the whole list,
+   and a changed test could print it or send it elsewhere.
+
+   CI gives the list to no job of a pull request, not even one opened from a
+   branch of this repository. On a pull request it runs the base branch's
+   `tests/package` against the tree of the pull request, in a job of its own
+   (`package-tests-pr`) that executes no code of the pull request: the tests
+   read its files as text and its history through git, and are started with
+   `python -I` from outside that tree, with the built-in patterns only. By
+   design two files of that folder, both data, come from the pull request
+   and not from the base branch: the instruction manifest and the
+   instruction pins, so that a pull request which changes instruction text
+   and updates them passes, and one which does not update them fails.
+   The list is checked on the push to `main`, by the `package-tests` job: it
+   guards what has landed. So a private string in a pull request is caught by
+   CI only after the merge: run the package tests with the list, as above,
+   before you merge.
+2. **Tag ruleset** (Settings > Rules > Rulesets > New tag ruleset): target
+   `rigor--v*`, enforcement active, with "Restrict creations", "Restrict
+   updates", "Restrict deletions" and "Block force pushes"; bypass list limited
+   to the maintainers who release. A release tag is the public record of what
+   a version contains: nobody should be able to move it or delete it, and
+   only maintainers should be able to create one.
+3. **Branch ruleset** for `main`: require a pull request and the `ci` status
+   checks, block force pushes and deletions.
+
+## Release procedure
+
+`X.Y.Z` is the new version.
+
+1. **Bump the version in the four places**, in one commit:
+   - `rules/VERSION`
+   - `plugins/rigor/.claude-plugin/plugin.json` (`version`)
+   - `plugins/rigor-agent-caps/.claude-plugin/plugin.json` (`version`)
+   - `.claude-plugin/marketplace.json` (the `version` of both plugin entries)
+
+   `test_intent_versions_agree` fails if any of them differs.
+
+   The manifest covers three of those files (both `plugin.json` files and
+   the catalog; `rules/VERSION` is not in it), so regenerate it in the same
+   commit, after the bump:
+
+   ```
+   python tests/package/update_instruction_manifest.py
+   ```
+
+   It must report those three files as changed and no other; anything else
+   in its output is a change that has not been reviewed (see "The
+   instruction manifest").
+
+   In the same commit, update the version in the documents: the version
+   badge at the top of `README.md` (`test_intent_versions_agree` fails if it
+   differs) and the sample output, which no test checks: the plan, the
+   installation and `status` in `docs/INSTALLER.md`, and `status` in
+   `README.md` under "Verify the installation".
+
+2. **Run the tests and the validation** from the repository root:
+
+   ```
+   python -m unittest discover -s tests/hooks
+   python -m unittest discover -s tests/installer
+   python -m unittest discover -s tests/package
+   claude plugin validate . --strict
+   claude plugin validate plugins/rigor --strict
+   claude plugin validate plugins/rigor-agent-caps --strict
+   ```
+
+   Run the package tests with `RIGOR_FORBIDDEN_STRINGS` set: without it the
+   list check is skipped, and the output names the skipped test
+   (`test_intent_package_has_no_private_strings`). If
+   `test_intent_instruction_files_match_manifest` fails, an instruction file
+   differs from the manifest: find the change and have it reviewed (see "The
+   instruction manifest"); a release does not regenerate the manifest on its
+   own. The two exceptions are the release's own commits: the version bump
+   of step 1 changes the `plugin.json` files and the catalog, and the pin of
+   step 5 changes the catalog only. The manifest covers those files, and
+   each of the two steps regenerates it as it says. Run the package tests
+   with the list on
+   `main` after merging, or with `main`'s copy of `tests/package`, never with
+   the tests of a pull request you have not read: the tests see the list (see
+   "One-time repository setup"). CI runs them with the list only on the push
+   to `main`.
+
+3. **Merge to `main`** and wait for CI to pass on the merged commit.
+
+4. **Tag that commit** and push the tag:
+
+   ```
+   git tag -a rigor--vX.Y.Z -m "rigor X.Y.Z" <commit>
+   git push origin rigor--vX.Y.Z
+   ```
+
+   One tag covers both plugins: they are versioned together.
+
+5. **Pin the catalog in a follow-up commit.** Get the commit the tag points
+   to (the commit, not the tag object):
+
+   ```
+   git rev-list -n 1 rigor--vX.Y.Z
+   ```
+
+   Then give both plugin entries in `.claude-plugin/marketplace.json` a git
+   source with that tag and that commit:
+
+   ```json
+   {
+     "name": "rigor",
+     "source": {
+       "source": "git-subdir",
+       "url": "https://github.com/<owner>/<repo>.git",
+       "path": "plugins/rigor",
+       "ref": "rigor--vX.Y.Z",
+       "sha": "<40 lowercase hex characters>"
+     },
+     "version": "X.Y.Z"
+   }
+   ```
+
+   Use `"path": "plugins/rigor-agent-caps"` for the second entry and keep its
+   `"defaultEnabled": false`. The pin has to be a follow-up commit: a commit
+   cannot contain its own hash. The tagged commit still has the previous
+   catalog; that is expected, because users read the catalog from `main`
+   and the plugin files from the pinned commit.
+
+   The catalog is in the instruction manifest, so regenerate the manifest
+   in this commit too, after writing `ref` and `sha`:
+
+   ```
+   python tests/package/update_instruction_manifest.py
+   ```
+
+   It must report `.claude-plugin/marketplace.json` as changed and nothing
+   else.
+
+6. **Check the pinned catalog** and merge it:
+
+   ```
+   RIGOR_RELEASE=1 python -m unittest discover -s tests/package
+   claude plugin validate . --strict
+   ```
+
+   With `RIGOR_RELEASE=1`, `test_intent_catalog_pins_released_commit` fails if
+   any entry still uses a relative path. At the first release, also set the
+   repository variable `RIGOR_RELEASE` to `1` (Settings > Secrets and
+   variables > Actions > Variables) so that CI enforces it from then on.
+
+7. **Verify as a user** on a machine that has the previous version, once
+   with the marketplace added from a local clone (what `install.py` prints)
+   and once with it added from the git repository. In the folder the
+   marketplace was added from, `git pull`, then run `python install.py
+   update` (the rules), `claude plugin marketplace update rigor` and `claude
+   plugin update rigor@rigor --scope user` (the plugin; the installer never
+   runs `claude`). Confirm that the `Version:` of `claude plugin list` and
+   the `installed version:` of `python install.py status` are both `X.Y.Z`:
+   compare the versions, the plugin being listed proves nothing. (This step
+   has not been exercised yet: no release exists. Correct this file after
+   the first one if it differs.)
+
+8. **Re-check what the documents say about the folder.** These statements
+   were measured with relative sources, before the first release, and a
+   pinned catalog changes where the plugin is read from:
+
+   - `README.md`: "Keep the folder where it is" in the Quick start, and the
+     warning under "Install" that the plugin is read from the folder;
+   - `docs/INSTALLER.md`: "A marketplace added from a folder points at that
+     folder" under "What goes where", and the two update procedures under
+     "Status, update and uninstall";
+   - `AGENTS.md`: "Preconditions" and "Update";
+   - `docs/FAQ.md`: "I updated and the plugin is still at the old version".
+
+   With the result of step 7, state in each place what holds for a pinned
+   catalog, and for which Claude Code version it was measured.
+
+9. **Tell users.** Nothing reaches them until they update: the new version
+   pulled into the folder their marketplace was added from, then `python
+   install.py update` and the two `claude plugin` update commands of step 7
+   (`docs/INSTALLER.md`, "Status, update and uninstall").
+
+## If a release is wrong
+
+Do not move or delete the tag. Fix forward: release `X.Y.(Z+1)` with the
+correction. A user who already updated stays on the bad version until then,
+because an update is only picked up when the version changes.

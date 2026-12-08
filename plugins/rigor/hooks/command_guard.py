@@ -1,0 +1,1150 @@
+"""PreToolUse hook: deny a small set of destructive or guard-defeating actions.
+
+Rules (numbers appear in every reason):
+  2. git discarding work: stash clear, clean -f with -x or -X (denied);
+     reset --hard / checkout . / restore . / checkout -f / switch -f or
+     --discard-changes / clean -f / stash drop (the person is asked to confirm; denied
+     in a permission mode where nobody is known to be asked).
+  3. git push --force (or --force-with-lease onto main/master).
+  4. skipping checks: --no-verify, commit -n, core.hooksPath.
+  5. recursive forced deletion of home, roots, the project, .git or outside paths
+     (paths under a temp directory are allowed).
+  6. a download (curl, wget, iwr, irm) piped into a shell or interpreter, or run as a
+     command ($(curl ..)).
+  7. reading secret files (.env, private keys, and the credential stores of common
+     tools at their usual paths: a best-effort list, see SECRET_NAMES and SECRET_PATHS).
+  8. a command the guard could not analyse (longer than MAX_COMMAND characters, shells
+     nested deeper than MAX_NESTING, wrapper options that leave more readings than
+     MAX_REREAD covers, or the analysis itself failed): the person is asked to confirm,
+     as for rule 2.
+
+A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
+It catches common accidents and obvious hostile commands. It is not a sandbox.
+Malformed hook input, or an error outside the analysis of the command, lets the call
+through; a command that cannot be analysed is asked (rule 8), never passed in silence.
+
+It reads the text of the command and nothing else. It never starts a program (not even
+git) and never looks into the repository or the directory a command names: such a place
+may be hostile, and asking git about it has let its configuration run code and open
+network connections. So the hook cannot know whether a work tree has uncommitted changes:
+for the commands that would discard them it answers "ask", and Claude Code shows the
+person a confirmation (rule 8 asks in the same way). It does so only when the "permission_mode" of the hook input is
+one of ASK_MODES, where the documentation says that a prompt or a denial follows; in
+"bypassPermissions", or when the mode is missing or not one the hook knows, it denies.
+A denial found anywhere in the same command wins over the question.
+tests/package pins the absence of process and network calls.
+
+Every denial, and every confirmation asked for, is also appended as one JSON line (with
+its "decision": "deny" or "ask") to command_guard.jsonl, so that false denials can be
+reviewed. The log never affects the decision. Its folder is
+$CLAUDE_PLUGIN_DATA/logs when that variable is set, else <config dir>/hooks/logs, where
+the config dir is $CLAUDE_CONFIG_DIR or ~/.claude. The log keeps up to 500 characters of
+each such command, with obvious secrets redacted on a best-effort basis: it is created
+readable by its owner only, and it is still to be treated as sensitive.
+"""
+import json
+import os
+import posixpath
+import re
+import sys
+import time
+
+SHELLS = ("bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish")
+DOWNLOADERS = ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod")
+EVALUATORS = ("iex", "invoke-expression")
+# interpreter options whose value is the next token (so that it is not read as the script)
+INTERPRETERS = {"shell": ("--rcfile", "--init-file"),  # and -o/-O, also clustered: see runs()
+                "python": ("-W", "-X"), "node": ("-r", "--require", "--import"),
+                "perl": (), "ruby": (), "pwsh": (), "powershell": ()}
+SOURCERS = ("source", ".")  # run the file they are given in the current shell
+READERS = ("cat", "type", "more", "less", "head", "tail", "get-content", "gc", "bat",
+           "strings", "xxd", "base64")
+REMOVERS = ("rm", "remove-item", "ri", "del", "erase", "rd", "rmdir")
+WRAPPERS = ("sudo", "doas", "command", "env", "time", "nohup", "exec", "timeout", "nice", "ionice",
+            "stdbuf", "setsid", "xargs", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
+# wrapper short options whose value is the rest of the word or, when the option ends the
+# word, the next token (sudo -u root bash, sudo -Eu root bash, xargs -I{} cmd)
+WRAPPER_VALUES = {"sudo": "ughpCDRTUrt", "doas": "uC", "env": "uCP", "exec": "a", "time": "of",
+                  "timeout": "ks", "nice": "n", "ionice": "cnpPu", "stdbuf": "ioe",
+                  "xargs": "InPLdaEsJRS"}
+# wrapper long options whose value is the next token when it is not glued with "="
+# (timeout --signal KILL 60 cmd). An option whose value is optional takes it only with
+# "=" and is not listed. Any abbreviation (--sig) counts: getopt accepts one that is not
+# ambiguous and rejects the others, and the guard does not tell them apart.
+# Whether such an option, short or long, really takes the next token is never certain (the
+# tool may not have it, the abbreviation may be ambiguous, the command line may be
+# malformed), so the command is read both ways: see readings.
+WRAPPER_LONG = {
+    "sudo": ("--close-from", "--chdir", "--group", "--host", "--prompt", "--chroot", "--role", "--type",
+             "--command-timeout", "--other-user", "--user"),
+    "env": ("--unset", "--chdir"),
+    "time": ("--output", "--format"),
+    "timeout": ("--kill-after", "--signal"),
+    "nice": ("--adjustment",),
+    "ionice": ("--class", "--classdata", "--pid", "--pgid", "--uid"),
+    "stdbuf": ("--input", "--output", "--error"),
+    "xargs": ("--arg-file", "--delimiter", "--max-args", "--max-procs", "--max-chars", "--process-slot-var"),
+}
+WRAPPER_ARGS = {"timeout": 1}  # arguments a wrapper takes before the command (timeout 60 cmd)
+WRAPPER_ENDS = WRAPPERS + tuple(w + ".exe" for w in WRAPPERS)  # how a token that names a wrapper ends
+# the wrappers that are the shell's own words: the cd they are given moves the shell. The
+# others are programs, and a program cannot change the directory of the shell that runs it.
+OWN_WORDS = ("command", "time", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
+CHDIR = ("cd", "chdir", "set-location", "sl", "pushd", "push-location")
+# The directory the commands run in, when the guard is not sure of it: after a cd that
+# only one reading of the command has, or that a program such as sudo was given. Until a
+# cd to an absolute path, a relative deletion is denied there. No directory has this name:
+# the ones the guard follows are absolute paths.
+UNSURE = "<unsure>"
+# What rule 5 calls a relative target there. Its advice differs: a relative path is the
+# very thing that is denied, so the denial must not propose one.
+UNSURE_TARGET = "a relative path after a change of directory the guard is not sure of"
+UNSURE_ADVICE = ("Give the path in full, as an absolute path inside the project or a temp "
+                 "directory, or run a plain cd to an absolute path first, or ask the user to run it.")
+HOME_FORMS = ("~", "$home", "${home}", "%userprofile%", "$env:userprofile", "$userprofile", "$env:home")
+# the directory the command runs in, as a deletion target: judged as "." is
+CWD_FORMS = ("$pwd", "$pwd.path", "$env:pwd", "%cd%")
+PWD_COMMANDS = (["pwd"], ["pwd", "-p"], ["pwd", "-l"], ["get-location"])  # $(pwd) is $PWD
+PWD_SUBSTITUTION = re.compile(r"\$\([ \t]*pwd(?:[ \t]+-[LP])?[ \t]*\)|`[ \t]*pwd(?:[ \t]+-[LP])?[ \t]*`", re.I)
+# ${HOME}, ${HOME:?}, ${PWD:-x}, ${env:USERPROFILE}: the variable and what follows its name
+BRACED = re.compile(r"\$\{(env:)?(home|userprofile|pwd)\b([^}]{0,200})\}", re.I)
+BRACED_SAME = re.compile(r":?[-=?]")  # ${PWD:-x}, ${PWD:?}, ${PWD=x}: the variable itself when it is set
+BRACED_WORD = re.compile(r":?\+([\w./-]+)")  # ${PWD:+build}, ${PWD+a/b}: that plain word when PWD is set
+BRACED_NAME = "##*/"  # ${PWD##*/}: the last part of the path
+SECRET_NAMES = ("id_rsa", "id_ed25519", "id_ecdsa", ".credentials.json", "credentials.json",
+                ".netrc", "_netrc", ".npmrc", ".pypirc", ".git-credentials",
+                "application_default_credentials.json")
+# Credential stores that only their folder tells apart from an ordinary file: the end of
+# the path, lower case, with forward slashes. Best effort: the usual places, not all.
+SECRET_PATHS = tuple("/" + path for path in (
+    ".aws/credentials", ".kube/config", ".docker/config.json", ".config/gh/hosts.yml",
+    "github cli/hosts.yml", ".azure/msal_token_cache.json", ".azure/msal_token_cache.bin",
+    ".azure/accesstokens.json", ".azure/service_principal_entries.json",
+    ".azure/service_principal_entries.bin"))
+GCLOUD_STORES = ("credentials.db", "access_tokens.db")  # anywhere below a gcloud folder
+SECRET_EXTS = (".pem", ".key", ".pfx", ".p12")
+WHOLE_TREE = {".", "./", ":/", "*"}
+# git options whose value is the next token, so that the value is not read as a flag
+VALUE_SHORT = {"commit": "mFCct", "merge": "mFsX", "push": "o", "clean": "e"}
+# git options whose optional value is glued to them (commit -uno, -S<keyid>)
+GLUED_SHORT = {"commit": "uS", "merge": "S"}
+VALUE_LONG = ("--message", "--file", "--author", "--date", "--reuse-message", "--reedit-message",
+              "--fixup", "--squash", "--template", "--cleanup", "--trailer", "--push-option",
+              "--repo", "--receive-pack", "--exec", "--strategy", "--strategy-option", "--exclude")
+# removers' PowerShell parameters whose value is not a deletion target
+PS_VALUES = ("-include", "-exclude", "-filter", "-erroraction", "-ea")
+ASSIGN = re.compile(r"[A-Za-z_]\w*=")
+# "<<WORD", when WORD is one plain word: followed by anything else (<<EOF-1, <<E\OF) the
+# terminator is not that word, and the guard does not take it for a here-document
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*\\?(['\"]?)(\w+)\2(?![^\s;&|<>)`])")
+HERESTRING = re.compile(r"@(['\"])[ \t\r]*\n")  # PowerShell @' or @" at the end of a line
+REDIRECTION = re.compile(r"[<>]+&?")
+PROCSUB = "/dev/fd/63"  # stands for a <(...) process substitution among the arguments
+MAX_COMMAND = 100_000  # longer commands are not analysed (rule 8 asks): the hook must stay fast
+MAX_NESTING = 5  # scripts handed to a shell inside one another (bash -c "bash -c ..."): as above
+# tokens the guard reads again, in one call, as the other readings of wrapper options (see
+# readings); past it they are not read (rule 8 asks). An ordinary command uses a few dozen.
+MAX_REREAD = 20_000
+# where drop_heredocs looks next, by what encloses the position: commands, "..." or $'...'
+HEREDOC_STOPS = {"": re.compile(r"[\\'\"`()#<]"), '"': re.compile(r"[\\\"`$]"), "$'": re.compile(r"[\\']")}
+# What drop_heredocs tracks as enclosing a position: quotes ("'", '"', "$'"), commands
+# ("`", "$(" for a command or process substitution, "(" for a subshell) and arithmetic
+# ("$((", "((", and "a(" for a parenthesis inside either), where "<<" is a shift.
+ARITHMETIC = ("$((", "((", "a(")
+WORD_ENDS = " \t\r;|&()<>`"  # after one of these, unless it is escaped, a "#" starts a comment
+LOG_NAME = "command_guard.jsonl"
+LOCK_NAME = LOG_NAME + ".lock"  # empty file whose only use is to carry the log lock
+LOCK_WAIT = 0.2  # seconds a denial waits for the log lock before its record is dropped
+LOCK_POLL = 0.002  # seconds between two attempts to take the log lock
+MAX_LOG_BYTES = 5 * 1024 * 1024  # a larger log is renamed to LOG_NAME + ".1" before appending
+MAX_LOGGED = 500  # characters of the command (or file path) kept in a log record
+REDACTED = "<redacted>"
+# Secrets as they usually appear in a command, for the log only (the decision reads the
+# original). Every repetition is bounded, so that a long hostile command stays linear.
+# Patterns as text, matched without regard to case: only a denial pays for compiling them.
+SECRETS = (
+    (r"(authorization[ \t]{0,3}[:=][ \t]{0,3})(?:(?:bearer|basic|token)[ \t]{1,8})?[^\s'\"]+",
+     r"\1" + REDACTED),
+    (r"\b(bearer[ \t]{1,8})[^\s'\"]+", r"\1" + REDACTED),
+    (r"((?:token|passw(?:or)?d|pwd|secret|api[_-]?key)[\w-]{0,40}['\"]?[ \t]{0,3}[=:][ \t]{0,3})"
+     r"(?:\"[^\"\n]{0,400}\"|'[^'\n]{0,400}'|[^\s'\"&;|]+)", r"\1" + REDACTED),
+    (r"(--[\w-]{0,40}(?:token|passw(?:or)?d|pwd|secret|api[_-]?key)[\w-]{0,40}[ \t]{1,3})"  # --password value
+     r"(?:\"[^\"\n]{0,400}\"|'[^'\n]{0,400}'|(?!-)[^\s'\"&;|]+)", r"\1" + REDACTED),
+    # scheme://user:password@host (up to the last "@" before the host: p@ss is one password)
+    (r"(://[^/\s:@]{0,100}:)[^\s/]{1,400}@", r"\1" + REDACTED + "@"),
+    # -u user:password (also -sSu), --user and --proxy-user user:password, as curl and
+    # wget take them: quoted, then bare
+    (r"((?<![\w-])(?:-[a-z]{0,10}u[ \t]{0,3}|--(?:proxy-)?user(?:=|[ \t]{1,3}))(['\"])[^'\"\n:]{1,100}:)[^'\"\n]{0,400}(?=\2)",
+     r"\1" + REDACTED),
+    (r"((?<![\w-])(?:-[a-z]{0,10}u[ \t]{0,3}|--(?:proxy-)?user(?:=|[ \t]{1,3}))['\"]?[^\s:'\"]{1,100}:)[^\s'\"&;|]{1,400}",
+     r"\1" + REDACTED),
+    (r"(\bsshpass[ \t]{1,3}-p[ \t]{0,3})(?:\"[^\"\n]{0,400}\"|'[^'\n]{0,400}'|[^\s'\"&;|]+)",  # sshpass -p X
+     r"\1" + REDACTED),
+    # mysql -pX, -p'X' and -p"X" (the password is glued to the option), within the same
+    # simple command
+    (r"(\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^\n&;|]{0,200}?[ \t]-p)"
+     r"(?:\"[^\"\n]{0,400}\"|'[^'\n]{0,400}'|[^\s'\"&;|-][^\s'\"&;|]{0,400})", r"\1" + REDACTED),
+    (r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|sk-[\w-]{16,}|xox[baprs]-[\w-]{8,})", REDACTED),
+    (r"(?-i:\b(?:AKIA|ASIA)[0-9A-Z]{16}\b)", REDACTED),
+)
+# The confirmation asked for the commands of rule 2 that discard work: what each one
+# loses (for the others: uncommitted changes) and what to look at before confirming.
+ASK_REASON = "command_guard rule 2 (git {sub} {loses}). The guard does not inspect the repository: {check}"
+LOSES = {"clean": "deletes untracked files, if there are any", "stash drop": "deletes a stash"}
+LOSES_CHANGES = "discards uncommitted changes, if there are any"
+CHECK = {"clean": "preview with `git clean -n`, or keep the files with `git stash -u`, before you confirm.",
+         "stash drop": "look at it with `git stash show -p` before you confirm."}
+CHECK_CHANGES = "check `git status`, or keep the changes with `git stash -u`, before you confirm."
+# Permission modes (the "permission_mode" of the hook input) in which the documentation
+# says that an "ask" is followed by a prompt or by a denial. In any other one, missing and
+# unknown values included, the guard cannot rely on someone answering: it denies.
+ASK_MODES = ("default", "acceptEdits", "plan", "auto", "dontAsk")
+# Rule 8: the command was not analysed, so no rule has been applied to it. The person is
+# asked in the modes of ASK_MODES and the command is denied in any other, as for rule 2.
+UNANALYSED = "8 (the command could not be analysed: {why})"
+UNANALYSED_CHECK = "The guard has not checked it against its rules: read the whole command before you confirm."
+TOO_LONG = f"it is longer than {MAX_COMMAND} characters"
+TOO_DEEP = f"it nests more than {MAX_NESTING} shells"
+TOO_MANY = "the options of its wrappers leave too many readings"
+FAILED = "the guard failed while reading it"
+UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
+                  "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
+# hook input of this call, what it acts on (for the log), the confirmation to ask for
+# ("ask"), why the command could not be analysed ("unanalysed") and the tokens read again
+# so far ("reread")
+CALL = {}
+
+
+def lock_log(path):
+    """Take the log lock: the descriptor that holds it, or None when LOCK_WAIT ran out.
+
+    It is an operating system lock on a dedicated file (a byte range on Windows, flock
+    elsewhere), not the existence of that file: the system drops it when the descriptor
+    is closed, which includes the death of the process, so a crash cannot leave the log
+    locked. Attempts never block, so the wait is bounded by LOCK_WAIT."""
+    fd = private_open(path, os.O_RDWR)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            attempt = lambda: msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            attempt = lambda: fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        deadline = time.monotonic() + LOCK_WAIT
+        while True:
+            try:
+                attempt()
+                return fd
+            except OSError:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    break
+                time.sleep(min(LOCK_POLL, left))
+    except BaseException:
+        os.close(fd)
+        raise
+    os.close(fd)
+    return None
+
+
+def unlock_log(fd):
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)  # the descriptor is still at offset 0
+    except OSError:
+        pass
+    finally:
+        os.close(fd)  # closing releases the lock everywhere
+
+
+def logged(value):
+    """Hook input field as it is logged: a string or None, so that the record is always
+    standard JSON (a NaN or Infinity in the input would otherwise be written as such)."""
+    return value if value is None or isinstance(value, str) else str(value)[:MAX_LOGGED]
+
+
+def redact(text):
+    """The text with what looks like a credential replaced. Best effort: for the log only."""
+    for pattern, replacement in SECRETS:
+        text = re.sub(pattern, replacement, text, flags=re.I)
+    return text
+
+
+def printable(text):
+    """JSON text with every control, format, separator, surrogate, private or unassigned
+    character written as a \\uXXXX escape, so that a logged command cannot draw on the
+    terminal that shows the log, hide part of itself or break the line. Letters, marks,
+    digits, punctuation and symbols of any script stay readable."""
+    import unicodedata  # imported late: only a denial needs it
+
+    def escape(m):
+        c = m.group()
+        return json.dumps(c)[1:-1] if unicodedata.category(c)[0] in "CZ" else c
+    return re.sub(r"[^ -~]", escape, text)
+
+
+def private_open(path, flags):
+    """Open for binary writing a file that only its owner can read, when this call creates
+    it. The permissions of a file that already exists are left as they are."""
+    return os.open(path, flags | os.O_CREAT | getattr(os, "O_BINARY", 0), 0o600)
+
+
+def log_denial(rule, reason, decision="deny"):
+    """Append one JSON line describing the denial, or the confirmation asked for. Never
+    raises: the decision is already made."""
+    try:
+        data = CALL.get("data") or {}
+        subject = str(CALL.get("subject") or "")
+        # redacted before it is cut, within a bounded window: a secret that straddles the
+        # cut is still recognised, and the cost stays small
+        shown = redact(subject[:4 * MAX_LOGGED])
+        record = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                  "session_id": logged(data.get("session_id")),
+                  "agent_id": logged(data.get("agent_id")),
+                  "tool_name": logged(data.get("tool_name")),
+                  "cwd": logged(data.get("cwd")),
+                  "decision": decision,
+                  "rule": int(rule.split()[0]),
+                  "reason": reason,
+                  "command": shown[:MAX_LOGGED],
+                  # true exactly when the logged text is not the whole redacted command
+                  "truncated": len(shown) > MAX_LOGGED or len(subject) > 4 * MAX_LOGGED}
+        text = printable(json.dumps(record, ensure_ascii=False, allow_nan=False))
+        line = (text + "\n").encode("utf-8", "replace")
+        config = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+        if not os.path.isdir(config):
+            return  # no Claude configuration in this home: do not create one just to log
+        data = os.environ.get("CLAUDE_PLUGIN_DATA")  # the plugin's own folder, kept across updates
+        folder = os.path.join(data, "logs") if data else os.path.join(config, "hooks", "logs")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, LOG_NAME)
+        # Appending is not atomic everywhere (the Windows C runtime seeks to the end and
+        # then writes), and the size check and the rename of a rotation must not be split
+        # by another process: both happen under a lock shared by every session and agent.
+        fd = lock_log(os.path.join(folder, LOCK_NAME))
+        if fd is None:
+            return  # lock not obtained in time: the record is dropped
+        try:
+            if os.path.lexists(path) and not os.path.isfile(path):
+                return  # not a regular file: opening a FIFO without a reader would never return
+            try:
+                if os.path.getsize(path) > MAX_LOG_BYTES:
+                    os.replace(path, path + ".1")
+            except OSError:
+                pass  # no log yet, or it cannot be rotated: keep appending
+            # a new log is private from its creation, and so is the rotated one: it is
+            # this same file under another name
+            with os.fdopen(private_open(path, os.O_WRONLY | os.O_APPEND), "ab") as f:
+                f.write(line)
+        finally:
+            unlock_log(fd)
+    except Exception:
+        pass
+
+
+def decide(decision, rule, reason):
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse",
+        "permissionDecision": decision,
+        "permissionDecisionReason": reason}}, sys.stdout)
+    sys.stdout.flush()  # the decision is out before the log is touched
+    log_denial(rule, reason, decision)
+    sys.exit(0)
+
+
+def deny(rule, advice):
+    decide("deny", rule, f"Blocked by command_guard rule {rule}. {advice}")
+
+
+def confirm():
+    """Answer for a command that could not be analysed (rule 8) or, when it could, for the
+    discarding git command found by check_git: "ask" in a permission mode where a prompt
+    or a denial follows, "deny" in any other. Called once the analysis is over, so that a
+    denial anywhere in the command comes first. Rule 8 comes before rule 2: its question
+    covers the whole command."""
+    mode = (CALL.get("data") or {}).get("permission_mode")
+    asked = isinstance(mode, str) and mode in ASK_MODES
+    if CALL.get("unanalysed"):
+        rule = UNANALYSED.format(why=CALL["unanalysed"])
+        if asked:
+            decide("ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}")
+        deny(rule, UNASKED_ADVICE)
+    sub = CALL["ask"]
+    loses = LOSES.get(sub, LOSES_CHANGES)
+    if asked:
+        decide("ask", "2", ASK_REASON.format(sub=sub, loses=loses, check=CHECK.get(sub, CHECK_CHANGES)))
+    deny(f"2 (git {sub} {loses})", UNASKED_ADVICE)
+
+
+def drop_heredocs(cmd, ps=False):
+    """Remove here-document bodies, which are data. One pass: linear in the command length.
+    PowerShell has no here-documents (its here-strings are handled in split).
+
+    A "<<WORD" opens one only where the shell reads commands: not inside quotes (unless in
+    a $( ... ) or backticks there), not in a comment and not in arithmetic, where it is a
+    shift. Otherwise the lines that follow it are commands, and they stay.
+
+    The body starts where the shell reads the next newline as the end of a command: not
+    after a line that ends in a backslash, and not while a quote or a substitution opened
+    after the "<<WORD" is still open. The lines before that are commands, and they stay."""
+    if ps or "<<" not in cmd:
+        return cmd
+    from bisect import bisect_right
+    lines = cmd.split("\n")
+    where = {}  # (leading tabs removed, as <<- allows; line) -> indices of the lines equal to it
+    for k, line in enumerate(lines):
+        line = line.rstrip("\r")
+        where.setdefault((False, line), []).append(k)
+        where.setdefault((True, line.lstrip("\t")), []).append(k)
+    out, last = [], 0
+    # What encloses the position, innermost last: see ARITHMETIC. It carries over from a
+    # line to the next, but not through a body.
+    inside = []
+    # For each of them: how many here-documents had been opened when the innermost thing at
+    # or below it in which a newline does not end a command was opened (everything but a
+    # subshell). Those here-documents wait for it to close. 0 when there is no such thing.
+    since = []
+    pending = []  # here-documents whose body has not started: (its number, its terminator lines)
+    opened_docs = 0  # here-documents opened so far: the number of the last one
+
+    # the line continues a word of the line before, which ends in a backslash (a\<newline>#b)
+    midword = False
+
+    while last < len(lines):
+        line, kept, i, start, continued = lines[last], [], 0, 0, False
+        # in this line: the last escaped character, and the last ")" or "`" that closed a
+        # substitution. Neither ends a word: the "#" that follows one starts no comment.
+        escaped = closed = -1
+        while True:
+            top = inside[-1] if inside else ""
+            if top == "'":
+                i = line.find("'", i)
+                if i < 0:
+                    break
+                inside.pop()
+                since.pop()
+                i += 1
+                continue
+            m = HEREDOC_STOPS[top if top in ('"', "$'") else ""].search(line, i)
+            if not m:
+                break
+            i, c = m.start(), m.group()
+            opened = ""
+            if c == "\\":
+                # at the end of the line it joins the next one to this line
+                continued = i + 1 == len(line) or (i + 2 == len(line) and line.endswith("\r"))
+                i += 1  # escaped character
+                if not continued:
+                    escaped = i
+            elif top == "$'":
+                inside.pop()
+                since.pop()
+            elif top == '"':
+                if c == '"':
+                    inside.pop()
+                    since.pop()
+                elif c == "`":
+                    opened = c
+                elif line.startswith("$(", i):
+                    opened = "$((" if line.startswith("(", i + 2) else "$("
+                    i += len(opened) - 1
+            elif c == "<":
+                opener = None if top in ARITHMETIC else HEREDOC.match(line, i)
+                found = where.get((opener.group(1) == "-", opener.group(3)), ()) if opener else ()
+                if bisect_right(found, last) == len(found):
+                    i += 1  # not an opener, or no terminator line: not a here-document
+                    continue
+                kept.append(line[start:i])
+                i = start = opener.end()
+                opened_docs += 1
+                pending.append((opened_docs, found))
+                continue
+            elif c == "#":
+                # a comment starts only where a word does: echo a\ #b, a\;#b and $(x)#b are words
+                if not midword if i == 0 else line[i - 1] in WORD_ENDS and i - 1 not in (escaped, closed):
+                    break  # comment: the rest of the line is not read
+            elif c in "'\"":
+                opened = "$'" if c == "'" and i and line[i - 1] == "$" else c
+            elif c == "(":
+                substitution = i and line[i - 1] in "$<>"  # $( ... ), <( ... ), >( ... )
+                if line.startswith("(", i + 1):
+                    opened = "$((" if substitution else "(("
+                    i += 1
+                else:
+                    opened = "$(" if substitution else "a(" if top in ARITHMETIC else "("
+            elif c == ")":
+                if top in ("$((", "(("):
+                    # The first of the two that close it: what is left is "$(" or "(", which
+                    # the second one closes. When no second one follows, it was not
+                    # arithmetic but a subshell inside the other, and that is what is left.
+                    inside[-1] = top[:-1]
+                    if top == "((":
+                        since[-1] = since[-2] if len(since) > 1 else 0
+                elif top in ("(", "$(", "a("):
+                    inside.pop()
+                    since.pop()
+                    if top == "$(":
+                        closed = i
+            elif top == "`":
+                inside.pop()
+                since.pop()
+                closed = i
+            else:
+                opened = "`"
+            if opened:
+                inside.append(opened)
+                since.append(opened_docs if opened != "(" else since[-1] if since else 0)
+            i += 1
+        out.append("".join(kept) + line[start:])
+        if continued:
+            body = line.rstrip("\r")[:-1]  # a line that is only the backslash changes nothing
+            if body:
+                midword = not (body[-1] in WORD_ENDS and len(body) - 1 not in (escaped, closed))
+        else:
+            midword = False
+        if pending and not continued:
+            # the bodies that start here: of the here-documents opened after everything in
+            # which this newline does not end a command (their number is above "waits")
+            first, waits = len(pending), since[-1] if since else 0
+            while first and pending[first - 1][0] > waits:
+                first -= 1
+            for _, found in pending[first:]:
+                at = bisect_right(found, last)
+                if at < len(found):
+                    last = found[at]
+            del pending[first:]
+        last += 1
+    return "\n".join(out)
+
+
+def split(cmd, ps=False):
+    """Split a command line into simple commands: [(separator, tokens, inputs, depth)].
+    ps: PowerShell syntax (the escape character is the backtick and the backslash is an
+    ordinary path character; <# ... #> is a comment).
+
+    Quotes are removed, comments and output redirections dropped; the targets of "<"
+    go to inputs. The separator is what precedes the command: "|" (pipe), "$(", "<(" or
+    "(" (it is a substitution inside the command listed just before it) or ";" (any
+    other). depth counts the enclosing subshells. A command that contains a substitution
+    keeps the tokens that follow the closing parenthesis.
+    """
+    out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    unclosed = set()  # here-string quotes known to have no closing marker
+    # The token continues the one that held a command substitution, $(pwd)/x: the list
+    # that token went to (empty when it was the target of an output redirection, which is
+    # dropped), or None.
+    glue = None
+
+    def end():
+        nonlocal cur, redir, glue, toks, ins, sep
+        if cur is not None and glue is not None:
+            if glue:
+                glue[-1] += cur
+        elif cur is not None and redir != ">":
+            if cur == "{" and toks and not redir:  # a block starts a new command: f() { ...; }
+                toks, ins, sep = [], [], ";"
+            if not (toks or ins):
+                out.append((sep, toks, ins, len(stack)))
+            (ins if redir else toks).append(cur)
+        if cur is not None:
+            cur, redir, glue = None, "", None
+
+    def flush(following):
+        nonlocal toks, ins, sep, redir
+        end()
+        redir = ""
+        if toks or ins:
+            toks, ins, sep = [], [], following
+        elif following == "|":
+            sep = following
+
+    def enter(kind, mark):
+        nonlocal toks, ins, sep
+        target = None  # where the token that holds this substitution goes: see glue
+        if kind == "$(":
+            target = glue if glue is not None else [] if redir == ">" else ins if redir else toks
+        end()
+        if toks or ins:  # substitution in the middle of a command, which resumes afterwards
+            stack.append((mark, sep, toks, ins, target, len(out)))
+            toks, ins, sep = [], [], kind
+        else:
+            stack.append((mark, None, None, None, target, len(out)))
+
+    def leave():
+        nonlocal toks, ins, sep, cur, glue
+        flush(";")
+        if stack:
+            _, outer_sep, outer_toks, outer_ins, target, first = stack.pop()
+            if outer_toks is not None:
+                sep, toks, ins = outer_sep, outer_toks, outer_ins
+            else:
+                sep = ";"
+            if target is not None:
+                cur, glue = "", target
+                if target and target[-1].endswith("$") and len(out) == first + 1 and not out[first][2] \
+                        and [t.lower() for t in out[first][1]] in PWD_COMMANDS:
+                    target[-1] += "PWD"  # $(pwd) and `pwd`: the working directory
+
+    while i < len(cmd):
+        c, two = cmd[i], cmd[i:i + 2]
+        if quote:
+            if c == quote:
+                quote = ""
+            elif quote == '"' and len(two) == 2 and (c == "`" if ps else two in ('\\"', "\\\\")):
+                cur += two  # escaped character inside double quotes: it does not close them
+                i += 1
+            else:
+                cur += c
+        elif c in "'\"":
+            quote, cur = c, cur or ""
+        elif c == "@" and (m := HERESTRING.match(cmd, i)) and m.group(1) not in unclosed:
+            close = cmd.find("\n" + m.group(1) + "@", m.end() - 1)
+            if close < 0:
+                unclosed.add(m.group(1))
+                cur = (cur or "") + c
+            else:  # the body is one literal argument
+                cur = (cur or "") + cmd[m.end():close]
+                i = close + 2
+        elif c in ("`" if ps else "\\`") and cmd.startswith(("\n", "\r\n"), i + 1) \
+                and not (c == "`" and stack and stack[-1][0] == "`"):
+            # Line continuation: backtick, and backslash outside PowerShell. The backslash
+            # joins the two lines, in the middle of a word too (git pu\<newline>sh).
+            if c == "`":
+                end()
+            i = cmd.index("\n", i)
+        elif c == ("`" if ps else "\\") and i + 1 < len(cmd):  # escaped character: literal
+            cur = (cur or "") + cmd[i + 1]
+            i += 1
+        elif ps and two == "<#":  # block comment
+            i = cmd.find("#>", i + 2) + 2
+            if i < 2:
+                break
+            continue
+        elif c == "`":  # command substitution: same as $( ... )
+            if stack and stack[-1][0] == "`":
+                leave()
+            else:
+                cur = (cur or "") + "$"
+                enter("$(", "`")
+        elif c in " \t\r":
+            end()
+        elif c == "#" and cur is None:
+            i = cmd.find("\n", i)
+            if i < 0:
+                break
+            continue
+        elif two in ("&&", "||", "|&"):
+            flush("|" if two == "|&" else ";")
+            i += 1
+        elif two == "&>":
+            cur = (cur or "") + c
+        elif c == "|":
+            flush("|")
+        elif c == "(":
+            kind = "$(" if cur and cur.endswith("$") else "<(" if redir == "<" and cur is None else "("
+            if kind == "<(":
+                cur, redir = PROCSUB, ""
+            enter(kind, "(")
+        elif c == ")":
+            leave()
+        elif c in ";\n&":
+            flush(";")
+        elif c in "<>":
+            if cur is not None and not (cur.isdigit() or cur == "&"):
+                end()
+            m = REDIRECTION.match(cmd, i)
+            cur, redir = None, "<" if m.group() == "<" else ">"  # the next token is the target
+            i = m.end()
+            continue
+        else:
+            cur = (cur or "") + c
+        i += 1
+    flush(";")
+    return out
+
+
+def wrapper_named(token):
+    """The token in lower case, without its folder and its .exe when that makes it a
+    wrapper (/usr/bin/sudo, sudo.exe)."""
+    word = token.lower()
+    if word not in WRAPPERS and word.endswith(WRAPPER_ENDS) and (
+            "/" in word or "\\" in word or word.endswith(".exe")):
+        return name(word)
+    return word
+
+
+def readings(toks):
+    """Where the command may start among the tokens: one index for each way of reading
+    the leading VAR=value assignments and the wrappers such as sudo, with their options and
+    the values of those options: [(index, outside)]. An index past the end stands for no
+    command; outside is true when one of the wrappers is a program (not in OWN_WORDS).
+
+    The first one takes as a value the next token of every option that WRAPPER_VALUES or
+    WRAPPER_LONG lists, and what follows "--" as the command. The others are what is left
+    when one of those options does not take the next token (the tool does not have it, an
+    abbreviation is ambiguous and is refused, the command line is malformed), and when a
+    word that starts with "-" after "--" is still an option. The guard cannot tell which
+    one the tool at hand follows, and rules are applied to all: a reading may only ever
+    add a denial. Each state is visited once: linear in the number of tokens."""
+    if not (toks and (wrapper_named(toks[0]) in WRAPPERS or ASSIGN.match(toks[0]))):
+        return [(0, False)]  # the usual case: the command is the first token, or there is none
+    starts, seen, todo, n = [], set(), [("", 0, False)], len(toks)
+    while todo:
+        state = todo.pop()  # the last one added: the first reading is followed to its end first
+        if state in seen:
+            continue
+        seen.add(state)
+        wrapper, i, outside = state
+        if not wrapper:  # a command is expected at i
+            word = wrapper_named(toks[i]) if i < n else ""
+            if i < n and ASSIGN.match(toks[i]):
+                todo.append(("", i + 1, outside))
+            elif word in WRAPPERS:
+                todo.append((word, i + 1, outside or word not in OWN_WORDS))
+            else:
+                starts.append((min(i, n), outside))
+        elif i < n and toks[i].startswith("-"):  # an option of the wrapper
+            option = toks[i]
+            if option == "--":  # end of the options: the command follows
+                if toks[i + 1:i + 2] and toks[i + 1].startswith("-"):
+                    todo.append((wrapper, i + 1, outside))
+                todo.append(("", i + 1 + WRAPPER_ARGS.get(wrapper, 0), outside))
+                continue
+            if option.startswith("--"):  # --signal=KILL is no prefix of --signal
+                value = any(o.startswith(option) for o in WRAPPER_LONG.get(wrapper, ()))
+            else:  # the first letter that takes a value: -k5 and -vk5 hold it, -k 5 and -vk 5 do not
+                takes = WRAPPER_VALUES.get(wrapper, "")
+                value = next((k for k in range(1, len(option)) if option[k] in takes), -1) == len(option) - 1
+            if value:
+                todo.append((wrapper, i + 1, outside))
+            todo.append((wrapper, i + 1 + value, outside))
+        else:
+            todo.append(("", i + WRAPPER_ARGS.get(wrapper, 0), outside))
+    return starts
+
+
+def name(token):
+    """Command word: base name, lower case, no .exe, python3.12 -> python."""
+    word = re.split(r"[\\/]", token)[-1].lower()
+    word = word[:-4] if word.endswith(".exe") else word
+    return "python" if re.fullmatch(r"python[\d.]*", word) else word
+
+
+def norm(path):
+    """Comparable path: forward slashes, lower case, /c/x as c:/x, no dot segments."""
+    p = re.sub(r"^/+", "/", path.replace("\\", "/").lower())
+    p = re.sub(r"^/([a-z])(?=/|$)", r"\1:", p)
+    return posixpath.normpath(p) if p else p
+
+
+def resolve(base, path):
+    """Directory reached from base through path, None when it cannot be known, or UNSURE
+    when base is and the path is not absolute."""
+    path = os.path.expanduser(path)
+    if os.name == "nt":
+        path = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", path)  # Git Bash drive form
+    if re.search(r"[$%`*]", path) or (base is None and not os.path.isabs(path)):
+        return None
+    if (norm(path) + "/").startswith("/tmp/"):
+        return path  # Git Bash temp directory: no Windows path to map it to
+    if base == UNSURE:
+        if not os.path.isabs(path):
+            return UNSURE
+        base = None
+    return os.path.normpath(os.path.join(base or "", path))
+
+
+def secret(path):
+    path = path.strip("\"'").replace("\\", "/").lower()
+    named = path.rsplit("/", 1)[-1]
+    if secret_name(path, named):
+        return True
+    # Other names Windows opens the same file by: a drive-relative path (c:.env), a stream
+    # of the file (.env::$DATA) and trailing dots and spaces (".env ", "credentials.").
+    alias = re.sub(r"^[a-z]:", "", named).split(":", 1)[0].rstrip(" .")
+    return alias != named and secret_name(path[:len(path) - len(named)] + alias, alias)
+
+
+def secret_name(path, base):
+    """True for a secret file: its path (lower case, forward slashes) and its last part."""
+    if base == ".env" or base.startswith(".env."):
+        return not base.endswith((".example", ".sample", ".template", ".d.ts"))
+    if base in SECRET_NAMES or base.endswith(SECRET_EXTS):
+        return True
+    whole = "/" + posixpath.normpath(path or ".")
+    return whole.endswith(SECRET_PATHS) or (base in GCLOUD_STORES and "/gcloud/" in whole)
+
+
+def git_options(sub, rest):
+    """Split git arguments into (short flag letters, long option names, positionals, raw longs)."""
+    short, longs, pos, values, i = set(), [], [], VALUE_SHORT.get(sub, ""), 0
+    glued = GLUED_SHORT.get(sub, "")
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a == "--":
+            pos += rest[i:]
+            break
+        if a.startswith("--"):
+            longs.append(a)
+            i += 1 if a in VALUE_LONG and (sub, a) != ("merge", "--squash") else 0
+        elif a.startswith("-") and len(a) > 1:
+            for k, ch in enumerate(a[1:]):
+                if ch in values:  # the rest of the cluster, or the next token, is its value
+                    i += 1 if k == len(a) - 2 else 0
+                    break
+                short.add(ch)
+                if ch in glued:  # the rest of the cluster is its value
+                    break
+        else:
+            pos.append(a)
+    return short, {o.split("=")[0] for o in longs}, pos, longs
+
+
+def flagged(rest, letter, values):
+    """True when a short option cluster of rest, before any "--", holds the letter as an
+    option and not inside the value of one of the letters in values (checkout -bf: the
+    new branch is called f)."""
+    for a in rest:
+        if a == "--":
+            break
+        if a.startswith("-") and not a.startswith("--"):
+            for ch in a[1:]:
+                if ch == letter:
+                    return True
+                if ch in values:
+                    break
+    return False
+
+
+def check_git(args):
+    i, hooks_override = 0, False
+    while i < len(args) and args[i].startswith("-"):  # global options before the subcommand
+        hooks_override |= args[i] == "-c" and args[i + 1:i + 2] != [] and \
+            args[i + 1].lower().startswith("core.hookspath")
+        i += 2 if args[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+    sub, rest = (args[i], args[i + 1:]) if i < len(args) else ("", [])
+    short, longs, pos, raw = git_options(sub, rest)
+    low = [p.lower() for p in pos]
+
+    if sub == "stash" and low[:1] == ["clear"]:
+        deny("2 (git stash clear drops every stash)", "Drop one stash by name with "
+             "`git stash drop stash@{n}` (it needs the person's confirmation), or ask the user to run it.")
+    if sub == "clean" and ("f" in short or "--force" in longs) and short & {"x", "X"} \
+            and not ("n" in short or "--dry-run" in longs):
+        deny("2 (git clean -f with -x/-X deletes ignored files)", "Preview with `git clean -n`, or use "
+             "`git clean -fd` without -x (it needs the person's confirmation), or ask the user to run it.")
+    unstage_only = (longs | short) & {"--staged", "S"} and not (longs | short) & {"--worktree", "W"}
+    discards = (sub == "reset" and "--hard" in longs) \
+        or (sub == "checkout" and WHOLE_TREE & set(pos)) \
+        or (sub == "restore" and WHOLE_TREE & set(pos) and not unstage_only) \
+        or (sub == "checkout" and ("--force" in longs or flagged(rest, "f", "bB"))) \
+        or (sub == "switch" and (longs & {"--force", "--discard-changes"} or flagged(rest, "f", "cC"))) \
+        or (sub == "clean" and ("f" in short or "--force" in longs)
+            and not ("n" in short or "--dry-run" in longs))  # with -x or -X: denied above
+    if discards or (sub == "stash" and low[:1] == ["drop"]):
+        # Whether there is anything to lose is not known (the repository is never
+        # inspected), so the person decides: see confirm. The analysis goes on.
+        CALL.setdefault("ask", "stash drop" if sub == "stash" else sub)
+    if sub == "push":
+        refs = [r.split(":")[-1] for r in pos[1:]] + \
+               [o.split("=", 1)[1].split(":")[0] for o in raw if o.startswith("--force-with-lease=")]
+        if "--force" in longs or "f" in short or any(r.startswith("+") for r in pos[1:]):
+            deny("3 (git push --force rewrites the remote)", "Push new commits on top of the remote "
+                 "branch instead, or ask the user: a forced push overwrites history that is already "
+                 "published.")
+        if longs & {"--force-with-lease", "--force-if-includes"} and \
+                any(r.replace("refs/heads/", "") in ("main", "master") for r in refs):
+            deny("3 (forced push to main/master)", "Push a feature branch and open a pull "
+                 "request, or ask the user to run it.")
+    if (sub in ("commit", "push", "merge") and "--no-verify" in longs) or \
+            (sub == "commit" and "n" in short):
+        deny(f"4 (git {sub} must not skip hooks)", "Run it without --no-verify/-n and fix "
+             "what the hook reports, or ask the user.")
+    if "core.hookspath" in low:
+        k = low.index("core.hookspath")
+        hooks_override |= sub == "config" and (
+            k + 1 < len(low) or "unset" in low[:k] or bool(longs & {"--unset", "--unset-all"}))
+    if hooks_override:
+        deny("4 (core.hooksPath must not be changed)", "Leave the git hooks in place and fix "
+             "what they report, or ask the user.")
+
+
+def braced(m, cwd):
+    """What bad_target reads for a ${...} expansion of HOME, USERPROFILE or PWD: the
+    directory itself or a path above it, unless the expansion is one of the two forms of
+    ${PWD...} that give neither when PWD is set."""
+    variable, rest = "$" + (m.group(1) or "") + m.group(2), m.group(3)
+    if not rest or BRACED_SAME.match(rest):
+        return variable  # ${PWD}, ${PWD:?}, ${HOME:-x}: the directory itself
+    if m.group(1) is None and m.group(2) == "PWD":  # as bash spells it: ${pwd} is another variable there
+        word = BRACED_WORD.fullmatch(rest)
+        if word:
+            return word.group(1)  # ${PWD:+build} is "build", and is judged as that path
+        project = norm(cwd)
+        base = project.rsplit("/", 1)[1] if "/" in project else ""
+        if rest == BRACED_NAME and base and not re.search(r"[$%`]", base):
+            return base  # ${PWD##*/}: the name of the project directory, a relative path
+    # Anything else (${PWD%/*}, ${PWD:0:1}, ${PWD#x}, ${PWD/a/b}, ${PWD,,}, ${PWD@Q},
+    # ${PWD+}, ${HOME:+x}) may be the directory, a part of its path or a directory above
+    # it. It is read as a path above it, and so is what is written after it.
+    return variable + ("/.." if m.end() == len(m.string) or m.string.startswith("/", m.end()) else "/../")
+
+
+def removes(path, place):
+    """True when deleting path takes place with it: path is place, everything in place
+    (place/*) or a directory that holds place. Both are normalised and absolute."""
+    path = path[:-2] if path.endswith("/*") else path
+    return path == place or place.startswith(path.rstrip("/") + "/")
+
+
+def places(cwd):
+    """What rule 5 compares a target with, normalised: the home directory under each name
+    the environment gives it, the project, and the temp directories."""
+    homes = {norm(h) for h in (os.path.expanduser("~"), os.environ.get("HOME"), os.environ.get("USERPROFILE")) if h}
+    project = norm(cwd)
+    # A temp variable that names a root, the home, the project or a directory that holds
+    # one of them would make any path there a temp path: it is not believed.
+    temp = [d for d in (norm(os.environ[k]) for k in ("TEMP", "TMP", "TMPDIR") if os.environ.get(k))
+            if re.match(r"([a-z]:)?/.", d) and not any(removes(d, place) for place in homes | {project})]
+    return homes, project, temp + ["/tmp"]
+
+
+def bad_target(raw, base, cwd, known=None):
+    """Why a recursive forced deletion of this target is refused, or "" when it is fine.
+    known: places(cwd), when the caller already has it."""
+    t = raw.strip("\"'").replace("\\", "/")
+    if not t:
+        return ""
+    if "$" in t or "`" in t:  # "$(pwd)" and ${HOME:?} as $PWD and $HOME
+        t = BRACED.sub(lambda m: braced(m, cwd), PWD_SUBSTITUTION.sub("$PWD", t))
+    stem = (t.rstrip("/") or "/").lower()
+    if stem in HOME_FORMS:
+        return "the home directory"
+    for form in CWD_FORMS:  # the directory the command runs in: $PWD/x is ./x
+        if stem == form or stem.startswith(form + "/"):
+            t = "." + t[len(form):]
+    below_home = next((form for form in HOME_FORMS if stem.startswith(form + "/")), "")
+    n = norm(os.path.expanduser("~") + t[len(below_home):] if below_home else t)
+    if n == "/" or re.fullmatch(r"[a-z]:", n):
+        return "a filesystem or drive root"
+    if n in (".", "..", "*") or n.startswith("../"):
+        return "the working directory itself or a path above it"
+    if n == ".git" or n.endswith("/.git"):
+        return "a .git directory"
+    if re.search(r"[$%`]", n):
+        return ""  # any other variable or substitution cannot be resolved: allowed
+    homes, project, temp = known or places(cwd)
+    relative = not re.match(r"([a-z]:)?/", n)
+    if relative and base == UNSURE:
+        return UNSURE_TARGET
+    if relative:
+        # After a cd the guard could not follow (base is None) the directory is unknown:
+        # the target is compared with the home and the project as if the cd had failed.
+        n = norm((cwd if base is None else base) + "/" + n)
+    # The home and the project are refused in every directory and under any spelling:
+    # themselves, everything in them, and the directories that hold them.
+    for home in homes:
+        if removes(n, home):
+            return "the home directory" if n in (home, home + "/*") else "a path above the home directory"
+    if removes(n, project):
+        return "the working directory itself or a path above it"
+    if relative and (base is None or norm(base) == project):
+        return ""  # relative path inside the project, or in a directory the guard does not know
+    if "/appdata/local/temp/" in n or any(n.startswith(d + "/") for d in temp + [project]):
+        return ""
+    return "an absolute path outside the working directory and the temp directories"
+
+
+def check_remove(word, args, base, cwd):
+    switches = [a.lower() for a in args if re.fullmatch(r"(/[sSqQ])+", a)]  # cmd.exe: /s /q /s/q
+    if word in ("rmdir", "rd") and any("/s" in s for s in switches):
+        targets = [a for a in args if a.lower() not in switches]
+    else:
+        recursive, force, targets, skip = False, False, [], False
+        for j, a in enumerate(args):
+            if a == "--":
+                targets += args[j + 1:]
+                break
+            if skip or not a.startswith("-"):
+                targets += [] if skip else [a]
+                skip = False
+                continue
+            opt, _, value = a.lower().partition(":")  # PowerShell -Recurse:$true
+            if value == "$false":
+                continue
+            unix = re.fullmatch(r"-[rRfivdI]+", a)  # rm short flags; else PowerShell prefixes
+            recursive |= bool(unix and "r" in opt) or opt == "--recursive" \
+                or (len(opt) > 1 and "-recurse".startswith(opt))
+            force |= bool(unix and "f" in a) or opt == "--force" \
+                or (len(opt) > 2 and "-force".startswith(opt))
+            skip = not unix and not value and len(opt) > 2 and any(p.startswith(opt) for p in PS_VALUES)
+        if not (recursive and force):
+            return
+    known = places(cwd)
+    for t in targets:
+        why = bad_target(t, base, cwd, known)
+        if why:
+            deny(f"5 (recursive forced deletion of {why}: {t[:80]})", UNSURE_ADVICE
+                 if why == UNSURE_TARGET else "Delete a specific "
+                 "relative path inside the project or a temp directory, or ask the user to run it.")
+
+
+def runs(word, args):
+    """What an interpreter executes: ("code", text), ("stdin", "") or ("file", path)."""
+    kind = "shell" if word in SHELLS else word
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "-":
+            return "stdin", ""
+        if not a.startswith(("-", "+")):
+            return "file", a
+        if kind == "shell" and not a.startswith("--") and "c" in a:  # -c, -lc
+            return "code", args[i] if i < len(args) else ""
+        if kind == "shell" and not a.startswith("--") and "s" in a:
+            return "stdin", ""
+        if kind == "python" and re.match(r"-[bBdEiIOPqsSuvx]*[cm]", a):  # -c, -m, -mjson.tool
+            return "code", ""
+        if kind == "node" and re.match(r"-[ep]|--(eval|print)\b", a):
+            return "code", ""
+        i += 1 if a in INTERPRETERS[kind] or (kind == "shell" and re.fullmatch(r"[-+]\w*[oO]", a)) else 0
+    return "stdin", ""
+
+
+def interpreter(word):
+    return word in SHELLS or word in INTERPRETERS
+
+
+# the command words the analysis looks at ("$" is what is left of $(...) as the command word)
+RULED = frozenset(("git", "eval", "cmd", "$", "popd", "pop-location") + SHELLS + tuple(INTERPRETERS) + EVALUATORS
+                  + DOWNLOADERS + SOURCERS + READERS + REMOVERS + CHDIR)
+
+
+def nested(word, args):
+    """Tokens of the script handed to a nested shell, or []."""
+    if word in SHELLS:
+        kind, text = runs(word, args)
+        return [text] if kind == "code" and text else []
+    for j, a in enumerate(args):
+        if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
+                (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
+            return args[j + 1:]
+    return args if word in ("eval",) + EVALUATORS else []
+
+
+def run(commands, cwd, base, level, ps):
+    # saved: base on entering each subshell; prev: the command before, under each reading;
+    # lost: the directories pushd saved are no longer known (see UNSURE)
+    pipes, saved, dirs, prev, lost = {}, [], [], [], False
+    for sep, toks, ins, depth in commands:
+        while len(saved) > depth:  # a subshell ended: its cd is undone
+            base = saved.pop()
+        for d in range(len(saved), depth):  # subshells opened by this command
+            saved.append(base)
+            pipes[d + 1] = pipes.get(d, False) if sep == "|" else False  # fed by the outer pipe
+            if sep == ";":
+                pipes[d] = False  # the subshell starts a new pipeline of the enclosing level
+        fed = pipes.get(depth, False) if sep == "|" else False  # a downloader feeds this pipeline
+        found, downloads = [], False  # the command under each reading of its wrappers
+        # where each reading leaves the shell: ("cd", "push", "pop" or "" for where it was, directory)
+        moves = set()
+        for start, outside in readings(toks):
+            word = name(toks[start]) if start < len(toks) else ""
+            if found and word not in RULED:
+                moves.add(("", base))
+                continue  # another reading, of a command no rule looks at
+            if found:  # another reading: these tokens are read again
+                CALL["reread"] = CALL.get("reread", 0) + len(toks) - start
+                if CALL["reread"] > MAX_REREAD:
+                    CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
+                    break
+            args = toks[start + 1:]
+            piped = fed and (word in EVALUATORS or (interpreter(word) and runs(word, args)[0] == "stdin"))
+            wrapped = word in DOWNLOADERS and any(  # bash <(curl ..), iex (irm ..), eval $(curl ..)
+                (sep == "<(" and interpreter(before) and runs(before, given) == ("file", PROCSUB))
+                or (sep == "<(" and before in SOURCERS and given[:1] == [PROCSUB])
+                or (sep in ("(", "$(") and before in ("eval",) + EVALUATORS)
+                or (sep == "$(" and before == "$")  # $(curl ..) as the command itself: its output is run
+                for before, given in prev)
+            inner = nested(word, args)
+            if piped or wrapped or (inner and word in SHELLS + ("eval",)
+                                    and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0])):
+                deny("6 (downloaded code piped straight into an interpreter)", "Download to a "
+                     "file, read it, then run the file; or ask the user to run it.")
+            if word in CHDIR:
+                dest = [a for a in args if not a.startswith("-") and a.lower() != "/d"]
+                moves.add(("push" if word.startswith("push") else "cd", resolve(base, dest[0]) if dest else None))
+            elif word in ("popd", "pop-location"):  # None: unknown directory, nothing is denied
+                moves.add(("pop", UNSURE if lost else dirs[-1] if dirs else None))
+            else:
+                outside = True
+            if outside:
+                moves.add(("", base))  # also behind sudo: the shell stays where it was
+            found.append((word, args))
+            downloads = downloads or word in DOWNLOADERS
+            if inner and level >= MAX_NESTING:
+                CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
+            elif inner:
+                # the nested script follows the syntax of the shell that runs it
+                sub = word in ("cmd", "powershell", "pwsh") or (ps and word not in SHELLS)
+                run(split(drop_heredocs(inner[0], sub), sub) if len(inner) == 1 else [(";", inner, [], 0)],
+                    cwd, base, level + 1, sub)
+            if word == "git":
+                check_git(args)
+            if word in REMOVERS:
+                check_remove(word, args, base, cwd)
+            if word in READERS and any(secret(a) for a in ins + [a for a in args if not a.startswith("-")]):
+                deny("7 (reading a secret file)", "Do not print secrets: check that the file "
+                     "exists or read its .example template, or ask the user for the value.")
+        pipes[depth] = fed or downloads
+        prev = found
+        if len(moves) > 1:  # the readings do not agree
+            base, lost = UNSURE, True
+        else:
+            how, where = moves.pop()
+            if how == "push":
+                dirs.append(base)
+            elif how == "pop" and dirs:
+                dirs.pop()
+            base = where if how else base
+
+
+def main():
+    data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
+    tool_input = data.get("tool_input") or {}
+    cwd = str(data.get("cwd") or os.getcwd())
+    CALL.update(data=data, subject=tool_input.get("file_path"))
+    if data.get("tool_name") == "Read" and secret(str(tool_input.get("file_path", ""))):
+        deny("7 (reading a secret file)", "Do not read secrets: read the .example template "
+             "instead, or ask the user for the value.")
+    command = tool_input.get("command")
+    if isinstance(command, str):
+        CALL["subject"] = command
+        if len(command) > MAX_COMMAND:
+            CALL["unanalysed"] = TOO_LONG
+            return
+        ps = "powershell" in str(data.get("tool_name")).lower()
+        try:
+            run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps)
+        except Exception:  # a denial leaves through sys.exit, which is not one
+            CALL["unanalysed"] = FAILED
+
+
+def entry():
+    try:
+        try:
+            main()  # a denial leaves from inside, through sys.exit
+        except Exception:
+            pass  # fails open, except that a confirmation already found is still asked for
+        if CALL.get("unanalysed") or CALL.get("ask"):
+            confirm()
+    except Exception:
+        pass
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    entry()

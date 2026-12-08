@@ -1,0 +1,167 @@
+# The command guard
+
+The guard is a hook of the plugin `rigor` (`command_guard.py`) that runs before every `Bash`, `PowerShell` or `Read` call. It denies a small set of destructive commands, and it asks you to confirm the git commands that discard uncommitted changes, delete untracked files or drop a stash, and any command it could not analyse (rule 8). This page is the reference; the short form is in the [README](../README.md#the-command-guard), and what to do about a denial day to day is in the [user guide](USER_GUIDE.md#8-the-command-guard-in-daily-use).
+
+**The guard is a seatbelt, not a barrier.** It parses the text of shell commands, so there will always be forms that escape it. It catches common accidents and obvious hostile commands. It is not a sandbox: what it is known to miss is listed in [`KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md), and that list is not complete.
+
+## What it denies and what it asks
+
+The guard reads the text of the command and nothing else. It starts no program, git included, and never looks into the repository or the folder a command names: such a place may be hostile, and asking git about it lets the repository's own configuration run code. It answers in one of two ways, and the rule number appears in both:
+
+- **A denial.** The call does not run. The reason begins `Blocked by command_guard rule N` and names a safe alternative.
+- **A request to confirm** (the `ask` decision of a hook). The reason begins `command_guard rule 2` or `command_guard rule 8`, and what happens next is up to Claude Code and to you ([below](#commands-that-are-asked-not-denied)).
+
+| Rule | What it does |
+|---|---|
+| 2 | Discarding work with git. It **asks you to confirm** `git reset --hard`, `git checkout .`, `git restore .`, a forced change of branch (`git checkout -f` or `--force`, `git switch -f`, `--force` or `--discard-changes`), `git clean -f` and `git stash drop`. It denies `git stash clear` and `git clean -f` with `-x` or `-X`. |
+| 3 | Denies `git push --force` (and `--force-with-lease` onto `main` or `master`). |
+| 4 | Denies skipping checks: `--no-verify`, `commit -n`, `core.hooksPath`. |
+| 5 | Denies recursive forced deletion of the home directory, of a root, of the project, of `.git` or of paths outside the project. The project is the directory of the session; the home is the one of the user the guard runs as (what `HOME` and `USERPROFILE` name in its environment). Both are denied whatever the directory of the session and however the path is written: by their absolute path, by a relative one from a directory the guard knows, as `~`, `$HOME`, `${HOME}`, `$USERPROFILE`, `%USERPROFILE%`, `$env:USERPROFILE` and `$env:HOME` (the home), and as `.`, `$PWD`, `${PWD}`, `$(pwd)`, `` `pwd` `` and `%CD%` (the project). Deleting everything in them (`~/*`, `"$PWD"/*`) or a directory that holds them counts as deleting them. A path under a temp directory is **allowed**: below `/tmp`, below the folder that `TEMP`, `TMP` or `TMPDIR` names in the guard's environment, and any path that contains `/AppData/Local/Temp/`. A `TEMP`, `TMP` or `TMPDIR` that names a root, the home, the project or a directory that holds one of them is ignored. A relative path inside the project (`./build`, `"$PWD/build"`) is allowed too, and so is a target the guard cannot resolve (another variable, another command substitution). |
+| 6 | Denies a download (`curl`, `wget`, `iwr`, `irm`, `Invoke-WebRequest` or `Invoke-RestMethod`) piped into a shell or an interpreter (`bash`, `sh`, `zsh`, `dash`, `ksh`, `mksh`, `ash`, `fish`, `python`, `node`, `perl`, `ruby`, `pwsh`, `powershell`, `iex`), handed to one as `bash <(curl ...)` or `bash -c "$(curl ...)"`, sourced with `source <(curl ...)` or `. <(curl ...)`, or run as a command of its own (`$(curl ...)`, also in the script of `bash -c`). |
+| 7 | Denies reading secret files: `.env`, private keys, and the credential stores of common tools at their usual paths ([the list](#what-rule-7-takes-for-a-secret-file)). |
+| 8 | **Asks you to confirm** a command the guard could not analyse: one longer than 100 000 characters, one that nests more than 5 shells inside one another, one whose wrapper options leave more readings than the guard follows, or one on which the analysis itself failed ([below](#commands-the-guard-cannot-analyse)). |
+
+A command is still read when it follows `sudo`, `doas`, `env`, `command`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` or `xargs`, named by a path too (`/usr/bin/sudo`), with the options of each and the values those options take (`sudo -Eu root ...`, `timeout --signal KILL 60 ...`, `xargs --max-procs 4 ...`). Whether such an option really takes the next word is not certain (the tool at hand may not have the option, an abbreviation such as `sudo --p` is ambiguous, the command line may be malformed), so the guard reads that word both as the value and as the command, and applies the rules to both: `xargs -S git push --force` is denied. It is also read inside `bash -c "..."`, `cmd /c`, `powershell -Command` and `eval`. The script that `env -S` (`--split-string`) takes as one string is not read: see [`KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md).
+
+## Commands that are asked, not denied
+
+These commands lose work only when there is work to lose, and the guard does not inspect the repository, so it cannot know: it asks every time, in a clean work tree too, and in a folder that is not a repository.
+
+| Command | What it would lose |
+|---|---|
+| `git reset --hard`; `git checkout .` and `git restore .` (and the other spellings that name the whole work tree: `./`, `:/`, `*`) | Uncommitted changes. `git restore --staged .` only unstages, and is not asked. |
+| `git checkout -f` or `--force`, with or without a branch; `git switch -f`, `--force` or `--discard-changes` | Uncommitted changes, overwritten by the forced change of branch. |
+| `git clean -f` (or `--force`) without `-x` or `-X` | Untracked files. With `-x` or `-X` it also deletes ignored files and is denied. A dry run (`git clean -n`) is allowed. |
+| `git stash drop` | One stash. `git stash clear`, which drops them all, is denied. |
+
+Each gets its own wording. The reason the guard gives for `git reset --hard` (the forced `checkout` and `switch` and `git restore .` read the same, with their own name):
+
+> command_guard rule 2 (git reset discards uncommitted changes, if there are any). The guard does not inspect the repository: check `git status`, or keep the changes with `git stash -u`, before you confirm.
+
+For `git clean -fd`:
+
+> command_guard rule 2 (git clean deletes untracked files, if there are any). The guard does not inspect the repository: preview with `git clean -n`, or keep the files with `git stash -u`, before you confirm.
+
+For `git stash drop`:
+
+> command_guard rule 2 (git stash drop deletes a stash). The guard does not inspect the repository: look at it with `git stash show -p` before you confirm.
+
+Whether it asks or denies depends on the permission mode of the call (the `permission_mode` field of the hook input):
+
+| Permission mode | The guard answers | What follows, according to the Claude Code documentation |
+|---|---|---|
+| `default`, `acceptEdits`, `plan`, `auto` | `ask` | You are shown a confirmation with one of the reasons above. |
+| `dontAsk` | `ask` | Claude Code denies a call that would prompt. |
+| `bypassPermissions`, no mode at all, or a mode the guard does not know | `deny` | Nothing: the call is denied by the guard itself. |
+
+In the last row the guard cannot rely on anyone being asked, so it denies, and its reason says so (here for `git reset --hard`):
+
+> Blocked by command_guard rule 2 (git reset discards uncommitted changes, if there are any). In this permission mode nobody is asked to confirm it, so the guard denies it. The person can run it themselves (in Claude Code: a prompt line starting with `!`).
+
+What to know about the question:
+
+- **Where nobody can answer, the call is denied.** In `dontAsk` mode and in a non-interactive run (`claude -p`) nobody answers a prompt, and Claude Code denies the call. That is what the Claude Code documentation says; it has **not been verified here** by running each mode. What the tests of this repository pin is the guard's own answer for each mode.
+- **A denial in the same command wins.** `git reset --hard && git push --force` is denied by rule 3, not asked.
+- **Another hook can still deny.** Among several hooks, Claude Code gives a denial precedence over a request to confirm.
+- **Two gaps have not been verified.** Whether an allow rule in your settings that matches the command (`Bash(git reset:*)`) pre-empts the confirmation, and how a subagent that runs in the background handles it, are not documented. If either skips the question, the command runs without it. Both are listed in [`KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md).
+
+## Commands the guard cannot analyse
+
+The guard does not stay silent about a command it has not read. Rule 8 answers in four cases:
+
+| Case | The reason says |
+|---|---|
+| The command is longer than 100 000 characters. The limit keeps the hook fast; nothing of such a command is analysed. | `it is longer than 100000 characters` |
+| The command hands a script to a shell that hands a script to a shell, more than 5 deep (`bash -c "bash -c ..."`, `eval eval ...`). The script of the sixth is not read; the rest of the command is. | `it nests more than 5 shells` |
+| The options of `sudo`, `xargs` and the other wrappers can be read in more ways than the guard follows: past 20 000 words read again as another reading, the remaining readings are not read. The first reading of every command always is. It takes a command built for it (`sudo -u git -u git ...` three hundred times); an ordinary one reads nothing again. | `the options of its wrappers leave too many readings` |
+| The analysis of the command failed (an error of the guard itself while it parsed the command or applied the rules). | `the guard failed while reading it` |
+
+The reason, here for the first case:
+
+> command_guard rule 8 (the command could not be analysed: it is longer than 100000 characters). The guard has not checked it against its rules: read the whole command before you confirm.
+
+It follows the same convention as the question of rule 2: `ask` in the permission modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`, and a denial in `bypassPermissions`, with no mode, or in a mode the guard does not know:
+
+> Blocked by command_guard rule 8 (the command could not be analysed: it is longer than 100000 characters). In this permission mode nobody is asked to confirm it, so the guard denies it. The person can run it themselves (in Claude Code: a prompt line starting with `!`).
+
+A denial that the guard found before the analysis stopped still wins. When the same command also earns the question of rule 2, the question of rule 8 is the one asked: it covers the whole command.
+
+Three things still pass in silence:
+
+- hook input that is not what the guard expects (not JSON, no command in it);
+- an error of the guard outside the analysis of the command;
+- a guard that does not run at all. [`hooks.json`](../plugins/rigor/hooks/hooks.json) declares the hook with `"onFailure": "continue"` and a timeout of 10 seconds, so that a hook that cannot run never stops the session. When the hook cannot be started (no `bash`, or no Python 3.8 or later on `PATH`: the launcher then exits with an error) or does not answer within its timeout, that setting asks Claude Code to go on with the call, which no rule has judged. This is the declared configuration: how Claude Code handles each of those failures has **not been verified here** by running them.
+
+In the first two cases there is no command the guard could have judged; in the third, every call passes for as long as the hook cannot run.
+
+## What rule 7 takes for a secret file
+
+Rule 7 applies to the `Read` tool and to the commands that print a file: `cat`, `type`, `more`, `less`, `head`, `tail`, `Get-Content` (`gc`), `bat`, `strings`, `xxd` and `base64`, a file given to one of them with `<` included. It knows a secret file by its name or by the end of its path, as the command writes it:
+
+| Recognized by | What |
+|---|---|
+| The file name | `.env` and `.env.<anything>`, except names that end in `.example`, `.sample`, `.template` or `.d.ts`; `id_rsa`, `id_ed25519`, `id_ecdsa`; `.netrc` and `_netrc`; `.npmrc`; `.pypirc`; `.git-credentials`; `credentials.json` and `.credentials.json`; `application_default_credentials.json`. |
+| The extension | `.pem`, `.key`, `.pfx`, `.p12`. |
+| The end of the path | `.aws/credentials`; `.kube/config`; `.docker/config.json`; `.config/gh/hosts.yml` and, on Windows, `GitHub CLI/hosts.yml`; under `.azure/`: `msal_token_cache.json`, `msal_token_cache.bin`, `accessTokens.json`, `service_principal_entries.json` and `service_principal_entries.bin`; `credentials.db` and `access_tokens.db` anywhere below a `gcloud` folder. |
+
+On Windows a file has other names, and the guard reads three of them as the same file: a trailing dot or space (`.env.`, `".env "`), a stream of the file (`.env::$DATA`) and a drive-relative path (`C:.env`). An 8.3 short name (`ENV~1`) is not recognized.
+
+The list is best effort: the usual places of common tools, not every store. A store read by a relative name after a `cd`, one moved by its tool's own variable (`KUBECONFIG`, `AWS_SHARED_CREDENTIALS_FILE`), other tools' stores, a command that prints a credential (`gh auth token`) and a reader that is not in the list (`grep`, `cp`, a script) all pass: see [`KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md), "Secret files the guard does not recognize". The rule only ever denies.
+
+## The known false denial
+
+A relative deletion after a `cd` to a directory outside the session directory is denied even when it is harmless: from a session started in your home directory, with the repository somewhere that is not under it, `cd /path/to/repo && rm -rf build` is denied by rule 5. The guard cannot know where a `cd` really lands, so a `cd` out of the session directory never unlocks a deletion. To avoid it, start the session in the repository, or in a directory that contains it.
+
+Some smaller ones follow from the same caution, and [`KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md) lists them all. Among them: `cd /tmp/x && rm -rf "$PWD"` is denied although the directory is a temp one (`$PWD` and `.` are always read as the project, because the `cd` may fail); an absolute path below the folder of `TEMP`, `TMP` or `TMPDIR` is denied when the session itself runs below that folder, unless the path is inside the project, below `/tmp` or contains `/AppData/Local/Temp/`; a `${PWD...}`, `${HOME...}` or `${USERPROFILE...}` expansion is read as a path above the directory, and denied with whatever follows it (`rm -rf "${HOME:+build}"`, `rm -rf "${PWD#x}/build"`), unless it gives the variable unchanged (`${PWD}`, `${PWD:-x}`, `${PWD:=x}`, `${PWD:?}`: the directory itself, so `"${PWD:?}/build"` is allowed) or is one of two forms of `${PWD...}` that are read as what they give (`${PWD:+word}` with a plain word, and `${PWD##*/}`); the word after a wrapper option that may take a value is also read as the command (`sudo -u git push --force` is denied); and after a `cd` given to a program such as `sudo` or `xargs`, which cannot move the shell, the guard is not sure of the directory and denies a relative deletion (`sudo cd sub; rm -rf build`); the advice of that denial is to give the path in full, as an absolute path inside the project or a temp directory, or to run a plain `cd` to an absolute path first.
+
+Earlier versions also denied a git discard in a clean work tree when they could not ask git about the repository safely. Those cases are gone: the guard no longer runs git, and asks instead.
+
+## How the hooks are launched
+
+Every hook of the plugin starts through [`run-python.sh`](../plugins/rigor/hooks/run-python.sh), which looks for a Python 3.8 or later (`python3`, `python`, `py -3`) and runs it in isolated mode (`-I`). The launcher looks the interpreter up from its own folder, not from the current directory, which is the project, and accepts only an absolute path, which is what it then runs: with an empty or relative entry in `PATH`, a `python3` planted in the project would otherwise be the one found. In that mode Python ignores `PYTHONPATH`, `PYTHONHOME`, `PYTHONSTARTUP` and the other `PYTHON*` variables, and neither the directory of the script, the current directory nor the user's site-packages is on the import path. A project cannot plant a module (a `json.py`, a `sitecustomize.py`) that the guard would import. The hooks import only the standard library.
+
+## What it is not
+
+> [!WARNING]
+> The guard is a seatbelt, not a barrier, and it is not a sandbox: it prevents the accidents of an unattended agent, it does not stop an adversary. It reads shell text, so some spellings will always get past it. If the hook's own input is malformed, or the hook fails outside the analysis of a command, it lets the call through, and so does the configuration when the hook cannot be started or exceeds its timeout (`"onFailure": "continue"`, [above](#commands-the-guard-cannot-analyse)). A command it cannot analyse is asked, and denied in `bypassPermissions`, with no permission mode or with a mode the guard does not know ([rule 8](#commands-the-guard-cannot-analyse)). The spellings it is known not to catch, the secret files it does not recognize, the known false denials and the two gaps that have not been verified are listed in [`plugins/rigor/hooks/KNOWN_GAPS.md`](../plugins/rigor/hooks/KNOWN_GAPS.md).
+
+The same file states the design principle (the approximate shell analysis may only ever be a reason to deny or to ask, never to allow, and the guard never starts a program to make a decision finer) and the rules any future hardening must follow. What counts as a vulnerability of the guard, and what does not, is in [`SECURITY.md`](../SECURITY.md).
+
+## Seeing it work
+
+To see the guard work without risk, in a new session ask Claude to read a file named `.env` in a scratch folder: the call is denied with a reason that begins `Blocked by command_guard rule 7 (reading a secret file)`, and one line is added to the denial log.
+
+By the rules, the agent does not work around a denial: it does not rephrase the command, split it, use another tool or ask another agent to run it. It does the rest of the task, tells you what was denied and why it wanted it, and leaves that step to you. Following the alternative that the denial itself proposes (for example `git clean -fd` where `git clean -fdx` was denied, which then asks you to confirm) is not a workaround: it is a new command, and the rules apply to it like to any other ([`rules/rigor-core.md`](../rules/rigor-core.md#workflow), "Denials").
+
+## The denial log
+
+A denial, and a confirmation the guard asked for, is appended as one JSON line to `command_guard.jsonl`, in `$CLAUDE_PLUGIN_DATA/logs` when Claude Code defines that variable for the plugin and, if not, in `<config>/hooks/logs`, where `<config>` is the Claude Code configuration directory (`$CLAUDE_CONFIG_DIR` or `~/.claude`). Past 5 MB the log is renamed to `command_guard.jsonl.1`.
+
+Each line holds the time (`ts`), the session, the agent, the tool, the working directory, the `decision` (`"deny"` or `"ask"`), the rule, the reason, the command or file path (`command`), and `truncated`. The first 2 000 characters of the command are redacted (below) and the result is cut at 500 characters; `truncated` is `true` exactly when the logged text is not the whole redacted command: when the redacted text was longer than 500 characters and was cut, or when the command is longer than the 2 000 characters that redaction reads. The log records what the guard answered, not what you then chose at the confirmation: the guard is not told.
+
+**The log is not always written.** The decision is sent before the log is touched and never depends on it, and a record is dropped without any message when:
+
+- the Claude Code configuration directory does not exist (the guard does not create one just to log, whichever of the two folders the log would go to);
+- another session or agent holds the lock that keeps writers apart (`command_guard.jsonl.lock`, next to the log) and it is not obtained within 0.2 seconds;
+- `command_guard.jsonl` exists and is not a regular file;
+- the folder or the file cannot be created or written, or anything else fails while logging.
+
+So a missing line does not prove that nothing was denied.
+
+**Redaction is best effort, and the log is still sensitive.** Before the command is written, what looks like a credential is replaced with `<redacted>`: the value of an `Authorization` header or of a bearer token, the value given to a name or option that contains `token`, `password`, `passwd`, `pwd`, `secret` or `api-key`, the password inside an address of the form `scheme://user:password@host`, the password of a `-u user:password`, `--user user:password` or `--proxy-user user:password` argument, the password given to `sshpass -p`, the password glued to `-p` in a `mysql`, `mysqldump`, `mysqladmin` or `mariadb` command (bare or in quotes: `-pX`, `-p'X'`, `-p"X"`), and tokens with a well-known prefix. A secret written in any other form is logged as it was typed, and so are your paths, file names and the rest of the command. On Linux and macOS the log file and a log folder the guard creates are made readable by their owner only; on Windows the mode the guard sets does not change access-control lists, so the file has whatever access its folder gives. The permissions of a log that already exists are left as they are. Treat the log as sensitive, and read a line before you share it.
+
+**Removing the marketplace may delete the log.** `claude plugin marketplace remove rigor` says of the plugins it uninstalls that "the removal also deletes their saved options, secrets and data where it can". A log kept in the plugin's data folder (`$CLAUDE_PLUGIN_DATA/logs`) may go with it: this is according to the command's own message, and has not been verified. Copy the log first if you want to keep it.
+
+## How to report a wrong denial
+
+1. Find the line of that denial in `command_guard.jsonl`.
+2. Review it before you share it: it holds the command (up to 500 characters) and the working directory, which may include paths, names or data of yours, and the redaction of secrets is only best effort. Replace them with placeholders.
+3. Open an issue in the repository with that line, the rule number, what you were trying to do and why the denial is wrong. State the operating system and the shell (Bash or PowerShell).
+
+Until it is corrected, run the command yourself outside Claude Code if it is really needed. Do not disable the whole plugin because of one denial.
+
+A command the guard should have denied and did not is a different matter: if a new version **allows** something the previous one denied, report it privately as [`SECURITY.md`](../SECURITY.md) says; a spelling it never caught is a known kind of gap and goes in a normal pull request.
+
+---
+
+Back to the [README](../README.md) · [Known gaps](../plugins/rigor/hooks/KNOWN_GAPS.md) · [User guide](USER_GUIDE.md#8-the-command-guard-in-daily-use)

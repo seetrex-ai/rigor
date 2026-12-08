@@ -1,0 +1,22 @@
+{
+  "name": "rigor",
+  "description": "A working method for Claude Code: agents, skills, commands and hooks that keep risky work planned, reviewed and verified.",
+  "owner": {
+    "name": "Seetrex AI"
+  },
+  "plugins": [
+    {
+      "name": "rigor",
+      "source": "./plugins/rigor",
+      "description": "A planner and a blind reviewer agent, six process skills, the commands /rigor:resume and /rigor:close, and three hooks: a guard against destructive commands, a reminder of the project's continuity file when a session starts, is resumed, is cleared or is compacted, and a check at startup that the rules and the plugin are at the same version.",
+      "version": "0.2.0"
+    },
+    {
+      "name": "rigor-agent-caps",
+      "source": "./plugins/rigor-agent-caps",
+      "description": "Optional hook: stops a subagent after 150 tool calls so that a fresh one takes over, and refuses a fourth review round. Starts disabled.",
+      "version": "0.2.0",
+      "defaultEnabled": false
+    }
+  ]
+}

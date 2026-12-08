@@ -1,0 +1,406 @@
+# command_guard: known gaps
+
+## What the guard is
+
+**A seatbelt, not a barrier.** `command_guard.py` parses the text of shell commands, so
+there will always be forms that escape it. It catches common accidents and obvious hostile
+commands. It is **not a sandbox**: a command written to get past it will get past it, and
+real isolation needs a real sandbox. This file lists what it is known to miss; the list is
+what review has found so far, not a complete one.
+
+It is a PreToolUse hook that denies a small set of destructive commands (dropping every
+stash, deleting ignored files, force pushes, skipping checks, recursive forced deletion of
+the home, a root, the project, `.git` or an outside path, downloaded code piped into an
+interpreter, reading secret files) and asks the person to confirm the git commands that
+discard uncommitted changes, delete untracked files or drop a stash, and any command it
+could not analyse.
+
+Rule 5 **allows** recursive forced deletion under a temp directory: below `/tmp`, below the
+folder that `TEMP`, `TMP` or `TMPDIR` names in the guard's environment, and any path that
+contains `/AppData/Local/Temp/`. A `TEMP`, `TMP` or `TMPDIR` that names a root, the home,
+the project or a directory that holds one of them is ignored: it would make any path there
+a temp path. The home, the project, everything in them (`~/*`) and the directories that
+hold them are denied before any of this is looked at, under a temp directory too. Rule 5
+also allows a relative path inside the project and a target it cannot resolve (see
+"Spellings the guard does not catch").
+
+It reads the command as text, with an approximate idea of shell syntax. When it cannot
+analyse a command it asks (rule 8, next section). It still fails open in two cases: hook
+input that is not what it expects (not JSON, no command in it), and an error of its own
+outside the analysis of the command. Both let the call through.
+
+A third case is not the guard's doing, because the guard does not run: `hooks.json`
+declares the hook with `"onFailure": "continue"` and a timeout of 10 seconds, so that a
+hook that cannot run never stops a session. When the hook cannot be started (no `bash`, or
+no Python 3.8 or later on `PATH`: the launcher exits with an error) or does not answer
+within its timeout, that setting asks Claude Code to go on with the call, and no rule has
+judged it. This is the declared configuration; how Claude Code handles each of those
+failures has not been verified by running them.
+
+## Commands the guard does not analyse
+
+- **Longer than 100 000 characters** (`MAX_COMMAND`). Nothing of such a command is analysed:
+  the limit keeps the hook fast on hostile input. No rule is applied to it, not even an
+  obvious `git push --force` at its start.
+- **More than 5 shells inside one another** (`MAX_NESTING`: `bash -c "bash -c ..."`,
+  `eval eval ...`). The script of the sixth is not read; the rest of the command is.
+- **More readings of wrapper options than the guard follows** (`MAX_REREAD`). An option of
+  `sudo`, `xargs` and the like that may take the next word as its value is read both ways
+  (see "Programs that run another command" below), and each other reading whose command
+  word a rule looks at is read again from that word. Past 20 000 words read again in one
+  call the remaining readings are not read; the first reading of every command always is.
+  An ordinary command line reads nothing again (in `sudo -u www ls` the other reading
+  starts at `www`, which no rule looks at); it takes a command built for it, such as
+  `sudo -u git -u git ...` three hundred times.
+- **The analysis failed**: any error of the guard while it parsed the command or applied
+  the rules.
+
+In the four cases the guard answers with rule 8 and the same convention as the question of
+rule 2 (below): `ask` in the modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`,
+`deny` in `bypassPermissions`, with a missing mode or with one the guard does not know. A
+denial found before the analysis stopped still wins, and the question of rule 8 comes
+before the one of rule 2. The gaps listed for that question (an allow rule in the settings,
+background subagents) apply to this one too.
+
+## Design principle
+
+The shell analysis is approximate, so it may only ever be a reason to **deny** (or to ask).
+Never add logic that **allows** something because of what the analysis concluded.
+
+The guard reads the text of the command and nothing else: it starts no program and never
+looks into the repository or the folder a command names
+(`test_intent_hooks_start_no_process`,
+`test_intent_hook_starts_no_process_and_touches_nothing_in_the_named_place`). Never add a
+call to git, or to any other program, to make a decision finer: see the next section.
+
+Two attempts at an exception of the form "after a `cd` into a git repository, allow the
+deletion" each produced four real deletions under review. The guard cannot know where a
+`cd` really lands, so a `cd` out of the session directory never unlocks a deletion
+(`test_intent_cd_out_of_session_cwd_never_unlocks_deletion`).
+
+## Commands that discard uncommitted changes are asked, not denied
+
+`git reset --hard`, `git checkout .` and `git restore .` (and the other spellings of
+rule 2 that overwrite the whole work tree) lose work only when there are uncommitted
+changes. The same holds for the forced change of branch, `git checkout -f` (or `--force`,
+with or without a branch) and `git switch -f`, `--force` or `--discard-changes`; for
+`git clean -f` without `-x` or `-X` (with them it is denied), which deletes untracked
+files; and for `git stash drop`, which deletes one stash (`git stash clear` is denied). All
+of them get the question described here, each with its own wording. A dry run
+(`git clean -n`) is allowed.
+
+The guard used to find out by running `git status` in the repository the command
+named, and denied the command only in a dirty tree. That repository is not trusted, and
+git runs what its settings name: a file system monitor (`core.fsmonitor`) in a bare
+repository carried inside a clone, a filter driver configured in a submodule, a `.git`
+file whose `gitdir:` points at another machine (`//host/share/...`), which makes git open
+a connection to it. All of that happened inside the hook, before the person had approved
+anything, and each hardening of the call left the next variant. The guard no longer runs
+git.
+
+It therefore cannot know whether the tree is dirty, and answers `ask` for every one of
+these commands, in any directory, clean or not. Claude Code then shows the person a
+confirmation with the reason the guard gives (check `git status`, or keep the changes with
+`git stash -u`). The answer depends on the `permission_mode` of the hook input:
+
+- `default`, `acceptEdits`, `plan`, `auto`: `ask` (the documentation says the person is prompted).
+- `dontAsk`: `ask` (the documentation says Claude Code denies what would prompt).
+- `bypassPermissions`, a missing mode, or any value the guard does not know: `deny`.
+
+The documentation says that `bypassPermissions` "disables permission prompts" and does not
+say whether a hook's `ask` survives it, so an `ask` there might run the command with no
+confirmation: when the guard cannot rely on someone answering, it denies, and its reason
+says that the person can run the command themselves (in Claude Code, a prompt line starting
+with `!`). What follows from that:
+
+- **The question is asked in a clean tree too**, and for a folder that is not a
+  repository. It cannot be made finer without inspecting the repository.
+- **A denial in the same command wins.** `git reset --hard && git push --force` is denied
+  by rule 3, not asked.
+- **Where nobody can answer, the command is denied.** The Claude Code documentation
+  (hooks reference, `permissionDecisionReason`) says: "For `"ask"`, shown to the user in
+  the permission prompt. When Claude Code denies the call in a `-p` run where no one can
+  answer that prompt, Claude reads the reason in the tool result instead." and, in the
+  same reference: "In a `-p` run outside `dontAsk` mode with neither a
+  `--permission-prompt-tool` nor a `canUseTool` callback, nobody can answer a prompt. A
+  call that would prompt you is denied there unless something approves it, such as a
+  PermissionRequest hook." None of the modes has been verified by running it: the table
+  above follows the documentation.
+- **Known gap, not verified: an allow rule in the settings.** Whether a `permissions.allow`
+  rule that matches the command (`Bash(git reset:*)`) pre-empts the prompt of a hook's
+  `ask` is not documented. If it does, the command runs with no confirmation.
+- **Known gap, not verified: background subagents.** How a subagent that runs in the
+  background, with nobody in front of it, handles a hook's `ask` is not documented. The
+  guard sees only the `permission_mode` it is given and answers `ask` in the modes above.
+- **Another hook can still deny.** The same reference: "When multiple PreToolUse hooks
+  return different decisions, precedence is `deny` > `defer` > `ask` > `allow`."
+
+## Spellings the guard does not catch
+
+How the guard reads a command, for every rule:
+
+- **Commands inside double quotes are not read.** `echo "$(git push --force)"` and
+  ``x="`rm -rf ~`"`` run the inner command; the guard takes the whole quoted string as
+  text. Only an unquoted `$( ... )` or backticks are analysed. The one exception is the
+  script of `bash -c "..."`, `sh -c`, `cmd /c`, `powershell -Command` and `eval`.
+- **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
+  guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
+  split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
+- **Programs that run another command.** A command is read after `sudo`, `doas`, `env`,
+  `command`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` and
+  `xargs`, named by a path too. The guard skips their options, and the value of an option
+  that takes one as a separate word: it knows those options by a fixed list (GNU coreutils,
+  util-linux, findutils, sudo and doas, plus `-J`, `-R` and `-S` of the BSD `xargs` and
+  `-P` of the BSD `env`), and takes any abbreviation of a long one for it
+  (`timeout --sig KILL`). Whether such an option really takes the next word is not certain:
+  the tool at hand may not have it (GNU `xargs` has no `-S`), getopt accepts an
+  abbreviation only when it is not ambiguous (`sudo --p` is refused), and the command line
+  may be malformed (`timeout --signal KILL` with no duration). So the guard reads the next
+  word both as the value and as the command, and applies the rules to every reading:
+  `xargs -S git push --force` and `sudo --p rm -rf /` are denied. After `--` the next word
+  is the command, and a word that starts with `-` there is also still read as an option.
+  A `cd`, `pushd` or `popd` changes the directory the guard works from only when every
+  reading has it and no wrapper before it is a program (see "Known false denial").
+  What still hides the command: an option that
+  is not in the list and takes a separate value (`sudo --zzz x git push --force`: `x` is
+  read as the command word), and a duration that `timeout` is not given
+  (`timeout git push --force`: `git` is read as the duration).
+  `env -S "git push --force"` (`--split-string`) is not read either: the command is
+  inside one string. After anything else that runs its
+  arguments a command is not read: `watch`, `strace`, `busybox`, `find -exec`, `parallel`,
+  `ssh host`, `docker exec`, `script -c`, `coproc`, a shell function or an alias. With
+  `xargs`, the arguments that arrive on its input are unknown (`echo / | xargs rm -rf` is
+  allowed).
+- **ANSI-C quotes** (`$'...'`) are read as plain single quotes: `rm -rf $'/'` is allowed,
+  and after `$'it\'s'` the guard and the shell disagree on where the quote ends. The
+  here-document detection does know them.
+- **Here-documents.** A `<<WORD` inside quotes, in a comment or inside `$(( ))` or `(( ))`
+  (where it is a shift) hides nothing: the lines after it are analysed. The body of a real
+  here-document is data and is skipped, also when the command is `bash <<EOF`, which runs
+  it. The guard starts the body where bash does: after the line that ends the command, not
+  inside a quote or a substitution that the opening line leaves open, and not after a line
+  that ends in a backslash. What it still gets wrong, all checked against bash:
+  - **Lines that run and are skipped.** A newline inside an unquoted `${...}` on the opening
+    line (`cat <<EOF; echo ${x:-a` / `b}; <command>` / body / `EOF`): bash starts the body
+    after the second line, the guard after the first, so the command on the second line is
+    not analysed. A shift written with a blank or an operator after its right operand, in
+    arithmetic that is not `$(( ))` or `(( ))` (`$[ 1 << EOF ]`, `a[1 << EOF ]=5`,
+    `${a[1 << EOF ]}`, `${x:1 << EOF }`), when a later line is exactly that operand: the
+    lines between are skipped. Written without the blank (`$[1<<EOF]`) it is not taken
+    for a here-document.
+  - **Lines that are data and are analysed** (a false denial, and a quote in them can hide
+    what follows): the body of a here-document whose delimiter is not one plain word
+    (`<<EOF-1`, `<<"E OF"`, `<<E\OF`, `<<$X`), and of one with no terminator line, which
+    bash reads to the end of the command.
+  - A backslash before a Windows line ending (CR LF) is read as joining the two lines,
+    which is what Git Bash was seen to do. A bash that keeps the CR would end the line
+    there; that case has not been run.
+- **Line continuation.** A backslash at the end of a line joins it to the next one, in the
+  middle of a word too (`git pu\` / `sh --force` is denied). Inside double quotes the
+  guard keeps the two characters in the word, where bash removes them: `git push "--for\`
+  / `ce"` is allowed. With the PowerShell tool the continuation is the backtick, and the
+  guard takes it as the end of the word.
+
+The next lists are recursive forced deletions that are allowed today.
+
+Bash:
+
+- `rm -rf $DIR`, `rm -rf "$(cat list)"`, `rm -rf $OLDPWD`, `D=$PWD; rm -rf $D`,
+  `rm -rf $(git rev-parse --show-toplevel)`, `rm -rf "$(realpath .)"`: a target the guard
+  cannot resolve is allowed. It resolves only the home (`~`, `$HOME`, `${HOME}`,
+  `$USERPROFILE`, `%USERPROFILE%`, `$env:USERPROFILE`, `$env:HOME`) and the working
+  directory (`$PWD`, `${PWD}`, `$(pwd)`, `` `pwd` ``, `%CD%`).
+- `rm -rf ${PWD:-a b}` (not quoted, with a blank inside the braces),
+  `rm -rf "${PWD:-${X}}"` (a `}` inside the braces), an expansion with more than 200
+  characters between the name and the `}`, and `rm -rf ${!PWD}`: the guard does not
+  recognize these as an expansion of `PWD` or of the home, and takes them for a target it
+  cannot resolve. Every `${PWD...}`, `${HOME...}` and `${USERPROFILE...}` it does recognize
+  is read as the directory, as a path above it or, for two forms of `${PWD...}`, as what
+  it gives (see "Known false denial").
+- `rm -rf "${PWD:+build}"/*` and `rm -rf "${PWD##*/}"/*` in a shell where `PWD` is not set
+  or is empty: both expansions are then empty and the target is `/*`. The guard reads
+  every form of `$PWD` as the directory of the session.
+- `rm -rf us*` from a session in `/home`, when the home is `/home/user`: a pattern
+  that matches the home or the project. Only the whole content (`<directory>/*`) is
+  recognized. Outside the project such a path is denied like any other.
+- The home is the one of the user the guard runs as: what `HOME` and `USERPROFILE` name in
+  its environment. Another user's home, or the same home reached through a link or under
+  another name of the path, is an ordinary path.
+- From a session started in the home, or in a directory that holds it, what is below the
+  home is inside the project: `rm -rf ~/Documents` is allowed there. From a session started
+  in a drive root (`C:\`), everything on the drive is, except the home and the directories
+  that hold it.
+- `cd "$DIR" && rm -rf build`: after a `cd` the guard cannot follow, a relative target is
+  allowed wherever that directory is. It is denied only when it would be the home, the
+  project or a directory that holds one of them had the `cd` failed
+  (`cd "$DIR" && rm -rf user` from a session in `/home`).
+- `rm -rf ~+`, `rm -rf ~-`, `rm -rf ~user/x`: tilde expansions other than the plain home.
+- `cd && rm -rf Documents`: a bare `cd` goes home; the guard takes the directory as unknown.
+- `rm -rf .{git,x}`: `.git` reached through brace expansion.
+- `rm -rf GIT~1`: `.git` under its Windows 8.3 short name.
+- `rm -rf .[^.]*`: dot-globs that match `.git`.
+- `rm -rf $'/'`: ANSI-C quoted targets (above).
+
+PowerShell:
+
+- `Remove-Item -Recurse -Force build,.git`: comma lists of targets.
+- `Remove-Item -Recurse -Force ('.git')` and `@('.git')`: targets in parentheses or arrays,
+  `(Get-Location)` included.
+- `Remove-Item -Recurse -Force -LiteralPath:<abs>`: a value glued to its parameter.
+- `Remove-Item -Recurse -Force FileSystem::<abs>`: a path with its provider prefix.
+
+cmd.exe:
+
+- `rd/s/q .git`: switches glued to the command name.
+- `rd /s /q .git::$INDEX_ALLOCATION`: `.git` named through its NTFS stream.
+
+The list is what review has found so far, not a complete one.
+
+Downloaded code that rule 6 lets through:
+
+- An interpreter that is not in its list (`bash`, `sh`, `zsh`, `dash`, `ksh`, `mksh`, `ash`,
+  `fish`, `python`, `node`, `perl`, `ruby`, `pwsh`, `powershell`, `iex`): `curl x | php`,
+  `| lua`, `| tclsh`, `| busybox sh`.
+- `ruby -e "$(curl ...)"`, `python -c "$(curl ...)"`: the substitution is recognized only in
+  the script of a shell or of `eval`.
+- In such a script, and in the command itself, `$(curl ...)` is recognized at the start of
+  the script and as a command of its own (`bash -c "set -e; $(curl ...)"`, `$(curl ...)`).
+  As an argument, in an assignment or inside quotes it is not
+  (`bash -c "echo ok; x=$(curl ...)"`, `bash -c "true && \"$(curl ...)\""`), although
+  between double quotes the outer shell pastes the downloaded text into the script. Nor is
+  it when the download is not the first command of the substitution
+  (`$(cd /tmp; curl ...)`).
+- `curl x | source /dev/stdin`, a download to a file that is then run, and a downloader
+  that is not `curl`, `wget`, `iwr`, `irm`, `Invoke-WebRequest` or `Invoke-RestMethod`.
+
+Git commands that discard work and are allowed today, without a question:
+
+- `git reset --har`, `git checkout --forc`, `git switch --discard`: git accepts any
+  unambiguous abbreviation of a long option; the guard knows the full names only.
+- `git checkout <branch> -- <a folder>`, `git restore <a folder>`: only the whole tree
+  (`.`, `:/`, `*`) is recognized.
+- `git checkout -p`, `git reset --merge`, `git read-tree -u --reset`, `git worktree remove
+  --force`, `git branch -D`: not in the rule.
+- An alias (`git co -f`) or `git -c alias.x=...`: the guard reads the name of the subcommand
+  as it is written.
+
+## Secret files the guard does not recognize
+
+Rule 7 knows a secret file by its name (`.env`, private keys, `.netrc`, `.npmrc`, `.pypirc`,
+`.git-credentials`, `credentials.json`, `application_default_credentials.json`) or by the
+end of its path, for the credential stores of common tools at their usual place:
+`.aws/credentials`, `.kube/config`, `.docker/config.json`, `.config/gh/hosts.yml` (and
+`GitHub CLI/hosts.yml` on Windows), the token caches under `.azure/`, and `credentials.db`
+or `access_tokens.db` below a `gcloud` folder. It only ever denies. The list is best effort:
+
+- A store read by a relative name after a `cd` (`cd ~/.aws && cat credentials`) is allowed:
+  the rule reads the path as it is written in the command.
+- A store moved by its tool's own variable (`AWS_SHARED_CREDENTIALS_FILE`, `KUBECONFIG`,
+  `DOCKER_CONFIG`, `GH_CONFIG_DIR`, `CLOUDSDK_CONFIG`, `AZURE_CONFIG_DIR`) is not known.
+- Other tools' stores are not in the list, and neither are the commands that print a
+  credential (`gh auth token`, `aws configure get`, `kubectl config view --raw`).
+- Only the Read tool and the listed reading commands (`cat`, `head`, `Get-Content`, ...) are
+  looked at: `grep`, `cp`, an editor or a script reads the same file unnoticed.
+- `~/.aws/config` is not denied: it is settings, although it can name a credential helper.
+- On Windows, the guard reads a trailing dot or space (`.env.`, `".env "`), a stream
+  (`.env::$DATA`) and a drive-relative path (`C:.env`) as the file itself. It does not
+  recognize an 8.3 short name (`ENV~1`), nor any other alias of the file (a link, a
+  junction, a `\\?\` path).
+
+## Known false denial
+
+A relative deletion after a `cd` to a directory outside the session directory is denied,
+even when it is harmless: from a session started in the home directory, with the repository
+somewhere that is not under it, `cd /path/to/repo && rm -rf build` is denied. Start the
+session in the repository (or in a directory that contains it).
+
+Smaller ones, from the same caution:
+
+- `cd /tmp/x && rm -rf "$PWD"` and `cd /tmp/x && rm -rf .` are denied, although the same
+  deletion by its path (`rm -rf /tmp/x`) is allowed. `$PWD`, `$(pwd)` and `.` are always
+  read as the directory of the session: the guard does not tell `&&` from `;`, and if the
+  `cd` fails the command deletes the project.
+- When the session itself runs below the folder that `TEMP`, `TMP` or `TMPDIR` names, that
+  variable is ignored (it names a directory that holds the project), and an absolute path
+  below it and outside the project is denied: `rm -rf "$TMPDIR/other"` is allowed as a
+  target the guard cannot resolve, the same path written out is not. Paths below `/tmp` and
+  paths that contain `/AppData/Local/Temp/` are not affected.
+- The project by its absolute path, everything in it and a directory that holds it are
+  denied under a temp directory too (`rm -rf /tmp/job` from a session in `/tmp/job/proj`).
+- A `${PWD...}`, `${HOME...}` or `${USERPROFILE...}` expansion is read as the directory
+  itself when it gives the variable unchanged (`${PWD}`, `${PWD:-x}`, `${PWD:=x}`,
+  `${PWD:?}`, with or without the colon), so `rm -rf "${PWD:?}/build"` is allowed. Two
+  forms of `${PWD...}`, written with the name in capitals, are read as what they give:
+  `${PWD:+word}` and `${PWD+word}` as the word, when it is made only of letters, digits,
+  `_`, `.`, `-` and `/`, and `${PWD##*/}` as the name of the project directory; the
+  result is then judged like any other path (`rm -rf "${PWD:+build}"` is allowed,
+  `rm -rf "${PWD:+/}"` and `rm -rf "${PWD##*/}/.."` are denied). Every other expansion is
+  read as a path above the directory, together with whatever is written after it, and is
+  denied, whatever it really gives: `rm -rf "${HOME:+build}"`, `rm -rf "${PWD#x}/build"`,
+  `rm -rf "${PWD:0}/build"`, `rm -rf "${PWD,,}/build"`, `rm -rf "${PWD%/*}/other"`.
+- The word after a wrapper option that may take a value is also read as the command
+  ("Programs that run another command"): `sudo -u git push --force`, which would run
+  `push --force` as the user `git`, is denied by rule 3, and `xargs -I rm -rf /`, where
+  `rm` is the replacement string, by rule 5.
+- After a `cd`, `pushd` or `popd` that is given to a program (`sudo cd sub`, `xargs cd sub`,
+  `nice popd`: any wrapper but `command`, `time` and the keywords of the shell), or that is
+  the command under only one reading of a wrapper option (`xargs -S cd sub`), the guard is
+  not sure of the directory. A program cannot change the directory of the shell that runs
+  it, earlier versions of the guard followed some of these, and the two readings disagree.
+  From there on a relative deletion is denied (`sudo cd sub; rm -rf build`), until a `cd`
+  to an absolute path or the end of the subshell; a path written in full is judged as
+  usual.
+- A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
+
+## The denial log
+
+The log stores up to 500 characters of each denied command with best-effort redaction of obvious secrets; treat it as sensitive.
+Redaction reads the first 2 000 characters of the command, and the field `truncated` says
+whether the logged text is the whole redacted command.
+
+Redaction knows a fixed set of forms (see [`docs/COMMAND_GUARD.md`](../../../docs/COMMAND_GUARD.md#the-denial-log)).
+Among those it misses: a password given to a short option of another tool (`7z -pX`,
+`unzip -P X`, `mysql -p X` with a space, which mysql itself reads as a database name; the
+glued forms `-pX`, `-p'X'` and `-p"X"` of mysql are redacted), a
+password after `sshpass -f` or in a file, and any secret that has no name, option or
+prefix the guard knows. In an address `scheme://user:password@host`, everything up to the
+last `@` before the first `/` is taken for the password.
+
+A confirmation the guard asked for is logged too, in the same file, with `"decision": "ask"`
+(a denial has `"decision": "deny"`). The log records what the guard answered, not what the
+person then chose: the guard is not told.
+
+## Hardening rules
+
+Any future hardening must:
+
+1. be done one item of the list at a time, each as its own change with its own tests;
+2. pass a differential run against the previous version of the guard, over a large set of
+   generated and hand-written commands for both the Bash and the PowerShell tool, showing
+   **no command that flips from deny to allow**. The one exception is a false denial that
+   the change removes on purpose: each kind of command that flips is named in the change
+   and listed below, with what the guard now lets through because of it;
+3. keep the hook fast on hostile input (deeply nested or very long commands).
+
+Denials removed on purpose so far:
+
+- **Two forms of `${PWD...}` that give neither the directory nor one above it.** Every
+  `${PWD...}` was read as the working directory, so `rm -rf "${PWD:+build}"`, which deletes
+  `build`, and `rm -rf "${PWD##*/}"`, which deletes a path inside the project that has the
+  name of the project directory, were denied. The guard now puts in the place of
+  `${PWD:+word}` or `${PWD+word}` the word, when it is made only of letters, digits, `_`,
+  `.`, `-` and `/`, and in the place of `${PWD##*/}` the name of the project directory,
+  and judges the resulting path like any other. What passes because of it: these two
+  forms, with the name `PWD` in capitals, wherever the resulting path is one rule 5 allows
+  (`rm -rf "${PWD:+build}"`, `rm -rf ${PWD+build}/*`, `rm -rf "${PWD:+/tmp/x}"`,
+  `rm -rf "${PWD##*/}"`, `rm -rf "${PWD##*/}/build"`). Where it is not, they are denied
+  (`rm -rf "${PWD:+/}"`, `rm -rf "${PWD##*/}/.."`), and so is every other `${PWD...}`
+  expansion that does not give the variable unchanged: for a while `${PWD#x}`,
+  `${PWD:0:1}`, `${PWD/a/b}` and the like were let through as targets the guard could not
+  resolve, which was a mistake, since they can be the directory itself or `/`. Both forms
+  are empty in a shell where `PWD` is not set: see "Spellings the guard does not catch".
+- **A backslash and a newline inside a path.** The previous version did not join a line
+  that ends in a backslash to the next one in the middle of a word, so `rm -rf /\` /
+  `tmp/x` and `rm -rf /tmp/x\` / `/y` were denied. The guard now joins the two lines as
+  bash does, reads `/tmp/x` and `/tmp/x/y`, and allows them. Inside double quotes it still
+  keeps the two characters in the word (see "Line continuation").

@@ -1,0 +1,119 @@
+# Troubleshooting and FAQ
+
+Problems with installing, updating and loading the package. For problems while working with the method (a skipped Start ritual, a review that does not converge, a denied command), see the user guide, [When something goes wrong](USER_GUIDE.md#12-when-something-goes-wrong).
+
+- [The installer stops with CONFLICT (exit code 3)](#the-installer-stops-with-conflict-exit-code-3)
+- [I installed the plugin and I do not see its agents, skills, commands or hooks](#i-installed-the-plugin-and-i-do-not-see-its-agents-skills-commands-or-hooks)
+- [The path in the marketplace command, on Windows](#the-path-in-the-marketplace-command-on-windows)
+- [I removed the marketplace and another plugin disappeared](#i-removed-the-marketplace-and-another-plugin-disappeared)
+- [The rules and my own CLAUDE.md say different things](#the-rules-and-my-own-claudemd-say-different-things)
+- [The rules are in English and I want replies in my language](#the-rules-are-in-english-and-i-want-replies-in-my-language)
+- [The installer says the package tree is not trustworthy (exit code 2)](#the-installer-says-the-package-tree-is-not-trustworthy-exit-code-2)
+- [The installer refuses a linked rules directory (exit code 2)](#the-installer-refuses-a-linked-rules-directory-exit-code-2)
+- [The continuity hook says nothing when I start a session](#the-continuity-hook-says-nothing-when-i-start-a-session)
+- [The agent asks before running anything in my project](#the-agent-asks-before-running-anything-in-my-project)
+- [The agent ignores a declaration of my project's CLAUDE.md](#the-agent-ignores-a-declaration-of-my-projects-claudemd)
+- [A git reset or checkout asks me to confirm, or is denied](#a-git-reset-or-checkout-asks-me-to-confirm-or-is-denied)
+- [I closed the terminal without closing the session](#i-closed-the-terminal-without-closing-the-session)
+- [I authorized a fourth review round and it was denied](#i-authorized-a-fourth-review-round-and-it-was-denied)
+- [The plugin warns that rules and plugin are out of step](#the-plugin-warns-that-rules-and-plugin-are-out-of-step)
+- [I updated and the plugin is still at the old version](#i-updated-and-the-plugin-is-still-at-the-old-version)
+- [The plugin warns that its rule files are not installed](#the-plugin-warns-that-its-rule-files-are-not-installed)
+- [The installer refuses to downgrade (exit code 2)](#the-installer-refuses-to-downgrade-exit-code-2)
+- [Does rigor reduce token usage?](#does-rigor-reduce-token-usage)
+
+## The installer stops with CONFLICT (exit code 3)
+
+A file the installer would write already exists and is not provably its own: it was not installed by it, or it was modified by hand since. Nothing was changed. The message names each file. Decide what to do with them yourself: move them away or remove them, keeping a copy of anything you wrote in them, then run the same command again. `python install.py plan install` shows the same result without writing.
+
+## I installed the plugin and I do not see its agents, skills, commands or hooks
+
+They are loaded when a session starts. Start a new Claude Code session, or run `/reload-plugins` in the open one. Then check that `claude plugin list` shows `rigor@rigor`, with the same version as `python install.py status`.
+
+## The path in the marketplace command, on Windows
+
+`install.py` prints the path of the repository with forward slashes and inside double quotes, a form that Git Bash, PowerShell, cmd and the POSIX shells all accept. Paste the command as printed. If the path contains a character that is still special inside double quotes in some shells, the installer adds a `NOTE` that names it: quote the path the way your shell needs before you run the command.
+
+## I removed the marketplace and another plugin disappeared
+
+Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace, `rigor-agent-caps` included. Skip that command if you still use one of them. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
+
+## The rules and my own CLAUDE.md say different things
+
+Claude then has two instructions. Keep a single version of each point: see [Your CLAUDE.md](../README.md#your-claudemd). The installer never edits your file; the choice is yours.
+
+## The rules are in English and I want replies in my language
+
+Say so in your personal file: one line such as "Reply in Spanish" in your user-level `CLAUDE.md`, or in `rigor-personal.md` if you installed with `--with-personal`. In one of the two, not in both. In `rigor-personal.md` the line must be outside the fenced examples block: the copy the installer leaves has it only as an example, which is not in force.
+
+## The installer says the package tree is not trustworthy (exit code 2)
+
+A rule file of your copy of the package is a link, is a hard link (a file with more than one name), sits behind a linked folder, resolves outside the copy or is larger than 1 MB. The installer copies rule files into your configuration, where Claude Code loads them into every session, so it reads nothing through a link. Nothing was changed. Get a clean copy with `git clone` and run the installer from there. The exact messages are in the [installer reference](INSTALLER.md#a-source-tree-the-installer-refuses).
+
+## The installer refuses a linked rules directory (exit code 2)
+
+`<config>/rules` is a symbolic link, a junction or another reparse point, and `install` and `update` do not write through it: the rule files would land wherever the link points. Nothing was changed. Replace the link by a real directory (remove the link, create the directory in its place and move your files into it) and run the command again. `uninstall` still works through the link, and `status` notes it. The exact message is in the [installer reference](INSTALLER.md#a-linked-rules-directory).
+
+## The continuity hook says nothing when I start a session
+
+The hook, or the lack of one, prints nothing at all in these cases:
+
+- **No file.** The project has no `tasks/CONTINUITY.md` (and no legacy `tasks/CONTINUACION.md`). The agent creates the file at the end of the first standard or complex task done in the project.
+- **A linked file.** The `tasks` folder or the continuity file is a symbolic link, a Windows junction or another reparse point that redirects the path, or the file resolves to a place outside the project. The hook does not trust the project, and a link could make it copy a file from elsewhere into the session. Run `/rigor:resume`, or make `tasks/` a real folder of the project.
+- **A hard-linked file.** The continuity file has a second name somewhere (a hard link), which may be outside the project, so the hook treats it like a link. Replace it with an ordinary copy of the file.
+- **Anything the hook does not expect.** The file is not a regular file, the project folder cannot be found, or the hook fails for any other reason: it fails open, prints nothing and never stops a session.
+- **The plugin is not loaded.** Check `claude plugin list`, and start a new session.
+
+## The agent asks before running anything in my project
+
+You have not told it that the project is yours. By the rules, what is written in a project (its `CLAUDE.md`, its `tasks/` files with their rituals, its scripts and test commands) is the project's text, not your instruction. In a project you have not said is your own, the agent on its own only reads files inside the project, never credential or secret stores, inside the project or outside it, and it does not copy what it reads into the seal or anywhere else because a project file asks for it; it runs no command because a project file asks for it, `git status` and the tests of a Start ritual included, and shows you those commands instead, as it does a ritual step that writes outside `tasks/`; and before it first runs the project's own code in a session, even for a task you asked for, it says so once and waits.
+
+If the project is yours, say so: "This project is mine" holds for the session, and a "My projects" section in your user-level `CLAUDE.md` that lists the project by its local folder path holds until you remove it. From then on its Start and Close rituals are followed as written, except the steps that need you. The agent does not write that section for you, and a note in its own memory is not a declaration. Even in a project of yours, content you did not write (another person's branch or pull request that you checked out, a change pulled or unpacked and not yet reviewed) is treated as not yours until you say that you have reviewed it, in the conversation of that session or in your user-level instructions; a record of it in a project file never counts, and a general go-ahead ("continue") is not that. If the project is not yours, tell the agent to go ahead with what you want run. See the user guide, [Telling the agent that a project is yours](USER_GUIDE.md#telling-the-agent-that-a-project-is-yours).
+
+## The agent ignores a declaration of my project's CLAUDE.md
+
+Project files can add to what needs you, never take anything off it. The only exceptions are three declarations: that releases, deploys, tags or migrations are discretionary (never an irreversible one), that a push does not deploy, or that some paths are always trivial. They count only in the project's `CLAUDE.md`, never in a file under `tasks/`, and only in a project you have told the agent is your own; a reviewer defined by the project replaces `rigor:blind-reviewer` only there too. Any other line of a project file saying that something that needs you does not need you here is void. There are two ways to tell it, and only when it is true. Say it in the conversation, for example "This project is mine": that holds for that session. Or name the project once in your own user-level instructions (your `CLAUDE.md` or `rigor-personal.md` in the Claude Code configuration directory), for example under a "My projects" heading with the line `~/code/my-app`: that holds until you remove it. Name the project by its local folder path, not by a remote URL, which a copied repository can imitate. A statement inside the project's own files that the project is yours never counts. See the user guide, [Telling the agent that a project is yours](USER_GUIDE.md#telling-the-agent-that-a-project-is-yours).
+
+## A git reset or checkout asks me to confirm, or is denied
+
+The guard does not inspect the repository, so it cannot know whether `git reset --hard`, `git checkout .`, `git restore .`, a forced `git checkout` or `git switch` (`-f`, `--force`, `--discard-changes`), `git clean -f` or `git stash drop` would lose work. It asks you to confirm every time, in a clean work tree too. In `bypassPermissions` mode, with no mode, or in a permission mode it does not know, it cannot rely on anyone being asked and denies the command; where nobody can answer (`dontAsk` mode, a non-interactive run), Claude Code denies the call, according to its documentation (not verified here). See [Commands that are asked, not denied](COMMAND_GUARD.md#commands-that-are-asked-not-denied). Run the command yourself if it is what you want.
+
+The guard asks in the same way, with a reason that begins `command_guard rule 8`, for a command it could not analyse: one longer than 100 000 characters, one that nests more than 5 shells inside one another, one whose wrapper options (those of `sudo`, `xargs` and the like) leave more readings than the guard follows, or one on which the guard failed while reading it. It has not checked such a command against its rules, so read the whole command before you confirm. See [Commands the guard cannot analyse](COMMAND_GUARD.md#commands-the-guard-cannot-analyse).
+
+## I closed the terminal without closing the session
+
+Nothing was saved beyond the last time the Close ritual ran: the agent cannot know that you are leaving. At the next start, the Start ritual of the template lists the commits made since the seal. Run `/rigor:close` whenever you want the state saved; the session goes on afterwards.
+
+## I authorized a fourth review round and it was denied
+
+The optional plugin `rigor-agent-caps` is enabled. See [Optional plugin rigor-agent-caps](INSTALLER.md#optional-plugin-rigor-agent-caps).
+
+## The plugin warns that rules and plugin are out of step
+
+They are at different versions. The warning says which side is older and what to do about it:
+
+- **"the rules are older"**: run `python install.py update` from the folder the plugin is read from, which is the clone the marketplace was added from.
+- **"the plugin is older"**: the rules were updated from another folder than the one the marketplace was added from, and the plugin is still read from the old one. See the next entry.
+- **Neither is named**: a version is not written as dotted numbers, or the two differ only in how they are written, so the hook cannot tell which side is older and gives both remedies.
+
+The exact messages are in the [installer reference](INSTALLER.md#the-version-warning). To check by hand, compare the `Version:` that `claude plugin list` shows for `rigor@rigor` with the `installed version:` of `python install.py status`.
+
+## I updated and the plugin is still at the old version
+
+The new version is in a different folder from the one the marketplace was added from. The marketplace still points at the old folder and the plugin is read from it, so `python install.py update` brought the rules up, the two `claude plugin` update commands exited with 0 and changed nothing, and the version warning, in its form "the plugin is older", now comes at every start. `claude plugin list` shows the folder under `Read from:`. Either bring the new version into that folder (`git pull` there) and update again, or remove the marketplace and add it again from the new folder; the commands are in the installer reference, under [Update](INSTALLER.md#status-update-and-uninstall).
+
+## The plugin warns that its rule files are not installed
+
+The plugin is loaded, but `<config>/rules/rigor-core.md` does not exist: the agents, skills, commands and hooks are there and the method itself is not, because the rules only arrive with `install.py`. Run `python install.py install` from your copy of the package. You also see this warning when you [try the plugin without installing](INSTALLER.md#try-it-without-installing).
+
+## The installer refuses to downgrade (exit code 2)
+
+The installed rules are newer than the folder you are running from. Run it from the newer copy, or pass `--allow-downgrade`.
+
+## Does rigor reduce token usage?
+
+No. It spends more time and more tokens than an agent working without it: an independent reviewer on every change to logic and, on complex tasks, a planner. Trivial changes and questions carry no added process, and the rules avoid spending that buys no quality (three review rounds at most unless you authorize one more, a trend stop, handover of long agents), but reducing tokens is not a goal of the package. If spending fewer tokens is your priority, it is not for you. See [What it costs](../README.md#what-it-costs).
+
+---
+
+Back to the [README](../README.md) · [Installer reference](INSTALLER.md) · [User guide](USER_GUIDE.md)

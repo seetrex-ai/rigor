@@ -1,0 +1,41 @@
+name: Change proposal
+description: Propose a change to the method, a hook, the installer or the documentation before writing it.
+labels: ["proposal"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Agreeing on the direction here saves a pull request that cannot be merged. Read CONTRIBUTING.md first: some rules of this repository decide what can be accepted.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What goes wrong today, and for whom. A concrete case is worth more than a general statement.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: What you would change. For text under `rules/`, `plugins/rigor/agents`, `plugins/rigor/skills` or `plugins/rigor/commands`, say which agent behavior should change.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve it, and why you would not choose them.
+  - type: textarea
+    id: verification
+    attributes:
+      label: How it would be verified
+      description: The test or measurement that would show the change works and breaks nothing.
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This does not make the command guard allow anything it denies today.
+          required: true
+        - label: This does not make the installer run external programs or touch files that are not its own.
+          required: true

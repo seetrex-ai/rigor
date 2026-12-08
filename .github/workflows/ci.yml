@@ -1,0 +1,461 @@
+name: ci
+
+# This workflow runs code from pull requests, including pull requests from
+# forks, so it is written to be safe with code nobody has reviewed yet. Each
+# guard below says what it protects. tests/package pins the main ones
+# (test_intent_ci_is_safe_for_fork_pull_requests).
+#
+# Three rules shape the jobs:
+#   1. No job of a pull request receives a secret. The list of private strings
+#      (RIGOR_FORBIDDEN_STRINGS) is given only to the 'package-tests' job,
+#      which runs only on a push to main: that check guards what lands.
+#   2. A job that runs the code of a pull request ('test') decides nothing
+#      about the repository's own rules.
+#   3. The tests that guard the repository ('package-tests-pr') come from the
+#      base branch and run in a job where no code of the pull request has run
+#      before them, from a Python that cannot import anything the pull request
+#      planted.
+
+# Triggers: 'push' only for main (a branch of this repository is tested
+# through its pull request, not twice), and 'pull_request'. Never
+# 'pull_request_target': that event runs with the secrets and the write token
+# of this repository, and checking out and running the code of a fork under
+# it would hand both to the author of the pull request. Under 'pull_request',
+# a run for a fork gets no secrets and a read-only token.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# Least privilege: the token can read the repository contents and nothing
+# else. No job needs to write (no comments, no releases, no packages), so
+# even a compromised step cannot change the repository with it.
+permissions:
+  contents: read
+
+# One run per pull request (or per branch for a push). A new commit on a pull
+# request cancels the run of the commit it supersedes, which nobody needs any
+# more. Runs on main are never canceled: every commit there keeps its result.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Version of the Claude Code CLI used to validate the manifests. Bump it
+  # deliberately: a new CLI may add validation rules.
+  CLAUDE_CODE_VERSION: "2.1.337"
+
+jobs:
+  # Runs the code of the commit: the hooks, the installer and their tests. On
+  # a pull request that code is unreviewed, so this job gets no secret, and
+  # nothing that decides whether the repository's rules hold runs here: a
+  # step of this job could have changed PATH, the environment of later steps
+  # or any file of the working copy.
+  test:
+    name: test (${{ matrix.os }}, python ${{ matrix.python }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          # Python 3.8 is the oldest version the hooks support. It is end of
+          # life, and actions/python-versions builds it only for some runner
+          # images: Windows x64 (3.8.10), macOS arm64 (3.8.10) and Ubuntu up
+          # to 24.04 (3.8.18). Ubuntu is pinned to 24.04 for that reason:
+          # ubuntu-latest will move to an image with no 3.8 build.
+          - os: windows-latest
+            python: "3.8"
+          - os: macos-latest
+            python: "3.8"
+          - os: ubuntu-24.04
+            python: "3.8"
+    steps:
+      # Every action is pinned to a full commit SHA, with the version in a
+      # comment: a tag can be moved to other code, a commit cannot.
+      #
+      # On a pull request the head commit is checked out, not the merge commit
+      # that GitHub synthesizes. persist-credentials is off so that the token
+      # is not left in the git configuration, where the code under test could
+      # read it.
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Hook tests
+        run: python -m unittest discover -s tests/hooks -v
+
+      - name: Installer tests
+        run: python -m unittest discover -s tests/installer -v
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the Claude Code CLI
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      # 'claude plugin validate' needs no authentication, so no step of this
+      # job needs a credential of any kind.
+      - name: Validate the marketplace
+        run: claude plugin validate . --strict
+
+      - name: Validate plugin rigor
+        run: claude plugin validate plugins/rigor --strict
+
+      - name: Validate plugin rigor-agent-caps
+        run: claude plugin validate plugins/rigor-agent-caps --strict
+
+  # Push to main only: the package tests of the commit that landed, with the
+  # list of private strings. This is the only job that receives a secret, it
+  # never runs for a pull request (not even one from a branch of this
+  # repository, whose author could otherwise read the list by changing a
+  # test), and nothing else runs in it before the tests. Consequence: a
+  # private string in a pull request is found by the list only after the
+  # merge, so maintainers run the package tests with the list before merging
+  # (CONTRIBUTING.md, RELEASING.md); the built-in patterns run on every pull
+  # request, in the next job.
+  package-tests:
+    name: package tests (${{ matrix.os }}, python ${{ matrix.python }})
+    if: github.event_name == 'push'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    # The same matrix as the 'test' job (see the note on Python 3.8 there).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          - os: windows-latest
+            python: "3.8"
+          - os: macos-latest
+            python: "3.8"
+          - os: ubuntu-24.04
+            python: "3.8"
+    steps:
+      # Full history: the package tests read every commit's author and message.
+      - name: Check out with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      # RIGOR_FORBIDDEN_STRINGS is a repository secret (one string per line),
+      # so the list of private strings is never in the repository. This step
+      # only says in the log whether it is set; it receives 'true' or 'false',
+      # never the list.
+      - name: Report whether the private-strings list is available
+        env:
+          HAS_FORBIDDEN_LIST: ${{ secrets.RIGOR_FORBIDDEN_STRINGS != '' }}
+        run: |
+          if [ "${HAS_FORBIDDEN_LIST}" = "true" ]; then
+            echo "RIGOR_FORBIDDEN_STRINGS is set: the package tests check the list of private strings."
+          else
+            echo "::warning::RIGOR_FORBIDDEN_STRINGS is empty: the list check is SKIPPED in this run; only the built-in patterns run. Set the secret (see RELEASING.md)."
+          fi
+
+      # The only step of the workflow that receives the secret. With an empty
+      # list the test test_intent_package_has_no_private_strings still runs
+      # the built-in patterns and then reports itself as skipped, with the
+      # reason; with a list it fails on any match and names the entry by
+      # number, never by content, because the log is readable by more people
+      # than the secret. -I: see the next job.
+      - name: Package tests
+        env:
+          RIGOR_FORBIDDEN_STRINGS: ${{ secrets.RIGOR_FORBIDDEN_STRINGS }}
+          # Repository variable; set it to 1 after the first release
+          # (see RELEASING.md). Empty before that.
+          RIGOR_RELEASE: ${{ vars.RIGOR_RELEASE }}
+        run: python -I -m unittest discover -s tests/package -v
+
+  # Pull requests only: the tests that guard the repository, taken from the
+  # base branch and run against the tree of the pull request. They come from
+  # the base branch because a pull request could otherwise weaken or delete
+  # the very test that would have failed it; consequence: a change to
+  # tests/package itself only takes effect once it is on the base branch. In
+  # particular, a test file that a pull request adds under tests/package is
+  # NOT run by this job until it is on the base branch.
+  #
+  # Two files of tests/package are data, not tests, and come from the pull
+  # request: instruction_manifest.json, the hash of every file the manifest
+  # covers (the Markdown files under rules/, every file under plugins/ and
+  # the root .claude-plugin/, AGENTS.md, the root CLAUDE.md, SECURITY.md,
+  # the project template, and any CLAUDE.md, CLAUDE.local.md, AGENTS.md,
+  # .mcp.json or file of a .claude folder elsewhere in the tree),
+  # and instruction_pins.json, the sentences and paragraphs that the tests
+  # compare word for word. The tests (code) are the base branch's, the two
+  # data files are the pull request's. With the base branch's data, a pull
+  # request that changes an instruction file on purpose could never pass:
+  # its new text would be compared with the old hashes and the old
+  # sentences. The data does not judge a change. It forces a change to
+  # instruction text to come with a change to those files in the same pull
+  # request, and that change is what the code owner reviews. What the pull
+  # request cannot change is the logic: which pins must exist, of which kind
+  # and about which file, is a list in the base branch's test code. Both
+  # files are read as JSON and nothing in them is executed. Nothing else is
+  # taken from the pull request's tests/package, and never a .py file.
+  #
+  # What keeps the pull request from deciding its own result:
+  #   - No step before the tests runs anything from the pull request. Both
+  #     commits are only checked out, each into its own folder, and nothing
+  #     is started from either.
+  #   - git itself is kept from starting a program the pull request selects.
+  #     A .gitattributes of the pull request can name a filter, and git runs
+  #     the filter its settings define under that name: Git for Windows
+  #     defines 'lfs' for the whole machine, so a checkout started git-lfs,
+  #     which then contacted the address given in the pull request's
+  #     .lfsconfig. From the step that builds the tree onwards, every git
+  #     (the tests' own calls included) therefore ignores the settings of the
+  #     machine and of the user, and Git LFS never downloads in this job.
+  #   - The tests run in a tree built outside the workspace, whose .git is a
+  #     new repository made here (default settings, no hooks) that holds the
+  #     history and the index of the pull request: the tests read both.
+  #   - Python is started with -I from an empty folder, with the folder of
+  #     the base branch's tests as the only addition to its module path. Run
+  #     as 'python -m unittest' from the pull request's folder, a 'unittest'
+  #     folder or an 'ast.py' planted there would have been imported in place
+  #     of the real ones; the root of the pull request's tree is never on the
+  #     path here.
+  #   - The tests themselves execute nothing from the pull request: they read
+  #     its files as text (the hooks' source is parsed, never run) and its
+  #     history and index through git. And the job has no secret to lose.
+  package-tests-pr:
+    name: package tests of the base branch (${{ matrix.os }}, python ${{ matrix.python }})
+    if: github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    defaults:
+      run:
+        shell: bash
+    # The same matrix as the 'test' job (see the note on Python 3.8 there).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+        python: ["3.12"]
+        include:
+          - os: windows-latest
+            python: "3.8"
+          - os: macos-latest
+            python: "3.8"
+          - os: ubuntu-24.04
+            python: "3.8"
+    # For every step, the two checkouts included. Git LFS, when git starts it,
+    # leaves the pointer files as they are and downloads nothing, so it
+    # contacts no address; and git never waits for an answer at a prompt.
+    env:
+      GIT_LFS_SKIP_SMUDGE: "1"
+      GIT_TERMINAL_PROMPT: "0"
+    steps:
+      # Full history: the package tests read the author and the message of
+      # every commit the pull request brings.
+      #
+      # The two checkouts keep the settings of the machine, which
+      # actions/checkout needs to reach GitHub. What protects them: the
+      # action writes the repository's settings itself (nothing of the pull
+      # request is in them), it does not ask for Git LFS (lfs is false by
+      # default) and GIT_LFS_SKIP_SMUDGE above stops the download where the
+      # machine's settings start git-lfs all the same, and the token is not
+      # kept (persist-credentials) and can only read.
+      - name: Check out the pull request into pr/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: pr
+
+      - name: Check out the base branch into base/
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      # git reads the commits and writes the files. A new repository has no
+      # hooks, but that alone does not keep git from running a program: the
+      # settings of the machine can define a filter (Git for Windows defines
+      # 'lfs'), and the .gitattributes of the pull request chooses the files
+      # it runs on. So this step and the next read no settings but those of
+      # the new repository (GIT_CONFIG_NOSYSTEM, an empty file as the user's
+      # settings, GIT_ATTR_NOSYSTEM), and each git command here also blanks
+      # the 'lfs' filter on its own command line.
+      # 'tests' must be a real folder of the tree: were it a link, the tests
+      # copied below would sit elsewhere and inspect that place instead.
+      #
+      # After the base branch's tests/package is in place, the pull request's
+      # own instruction_manifest.json and instruction_pins.json replace the
+      # base branch's copies (see the comment of this job). Each is read from
+      # the commit, not from the files on disk, so no link in the pull request
+      # can lead the copy elsewhere: only an entry that is a regular file
+      # (mode 100644) of at most 1 MiB is written, as a regular file, and
+      # anything else stops the job. If the pull request lacks one of them,
+      # the base branch's copy stays, and the tests fail if any instruction
+      # text differs from it. If the base branch's tests do not read one of
+      # them yet, the copied file is read by no test.
+      - name: Build the tree to inspect, with the tests of the base branch
+        run: |
+          set -euo pipefail
+          : > "${GIT_CONFIG_GLOBAL}"
+          plain_git() {
+            git -c filter.lfs.smudge= -c filter.lfs.process= -c filter.lfs.clean= -c filter.lfs.required=false "$@"
+          }
+          tree="${RUNNER_TEMP}/rigor-pr-tree"
+          mkdir "${tree}" "${RUNNER_TEMP}/rigor-empty"
+          plain_git init --quiet "${tree}"
+          plain_git -C "${tree}" fetch --quiet --no-tags "${GITHUB_WORKSPACE}/pr" HEAD:refs/heads/pull-request
+          plain_git -C "${tree}" checkout --quiet pull-request
+          if [ -L "${tree}/tests" ] || [ ! -d "${tree}/tests" ]; then
+            echo "::error::tests is not a folder in this pull request: the package tests cannot be placed in it."
+            exit 1
+          fi
+          rm -rf -- "${tree}/tests/package"
+          cp -R "${GITHUB_WORKSPACE}/base/tests/package" "${tree}/tests/package"
+          test -n "$(ls "${tree}"/tests/package/test_*.py)"
+          for data in tests/package/instruction_manifest.json tests/package/instruction_pins.json; do
+            entry="$(plain_git -C "${tree}" ls-tree pull-request -- "${data}")"
+            if [ -z "${entry}" ]; then
+              echo "::notice::This pull request has no ${data}: the copy of the base branch, if there is one, is used."
+              continue
+            fi
+            read -r mode kind blob _ <<< "${entry}"
+            if [ "${mode}" != "100644" ] || [ "${kind}" != "blob" ]; then
+              echo "::error::${data} is not a regular file in this pull request (${mode} ${kind})."
+              exit 1
+            fi
+            size="$(plain_git -C "${tree}" cat-file -s "${blob}")"
+            if [ "${size}" -gt 1048576 ]; then
+              echo "::error::${data} is ${size} bytes in this pull request: the limit is 1048576."
+              exit 1
+            fi
+            rm -rf -- "${tree:?}/${data}"
+            plain_git -C "${tree}" cat-file blob "${blob}" > "${tree}/${data}"
+          done
+          echo "::notice::Package tests taken from the base branch (${BASE_SHA}), not from this pull request: changes to tests/package in the pull request are NOT what runs here, and a test file it adds there is not run until it is on the base branch. The exceptions are the two data files tests/package/instruction_manifest.json and tests/package/instruction_pins.json, taken from the pull request: the expected instruction texts are data, the checks are not. The list of private strings is not available to pull requests: only the built-in patterns run."
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_ATTR_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/rigor-empty-gitconfig
+
+      # No -t option: the top-level folder of the discovery is then the start
+      # folder itself, and that is what unittest adds to the module path. With
+      # '-t .' it would add the root of the pull request's tree.
+      # The tests call git on the tree of the pull request: the same three
+      # variables as in the step above keep the machine's settings out.
+      - name: Package tests of the base branch, against the pull request
+        env:
+          # Repository variable; set it to 1 after the first release
+          # (see RELEASING.md). Empty before that.
+          RIGOR_RELEASE: ${{ vars.RIGOR_RELEASE }}
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_ATTR_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/rigor-empty-gitconfig
+        run: |
+          set -euo pipefail
+          cd "${RUNNER_TEMP}/rigor-empty"
+          python -I -m unittest discover -s "${RUNNER_TEMP}/rigor-pr-tree/tests/package" -v
+
+  secret-scan:
+    name: secret scan (full history)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      # Pinned release binary, verified against the SHA-256 published in the
+      # release's checksums file. The official gitleaks action is not used
+      # because it asks for a license key on organization-owned repositories.
+      GITLEAKS_VERSION: "8.30.1"
+      GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
+    steps:
+      # On a pull request, scan the commits the request brings, not only the
+      # merge commit GitHub synthesizes.
+      - name: Check out with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Install gitleaks
+        run: |
+          set -euo pipefail
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --output "${RUNNER_TEMP}/${archive}" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  ${RUNNER_TEMP}/${archive}" | sha256sum --check --strict
+          mkdir -p "${RUNNER_TEMP}/gitleaks"
+          tar -xzf "${RUNNER_TEMP}/${archive}" -C "${RUNNER_TEMP}/gitleaks" gitleaks
+          echo "${RUNNER_TEMP}/gitleaks" >> "${GITHUB_PATH}"
+
+      # The scan must not be configurable by what it scans. gitleaks reads
+      # .gitleaks.toml and .gitleaksignore from the scanned folder, so a pull
+      # request could bring its own and silence the scan. Both are deleted
+      # from this job's working copy (the scan reads the commits, not these
+      # files), the configuration is given explicitly from a file created
+      # outside the checkout (the built-in rules and nothing else), the ignore
+      # file is looked for in an empty folder outside the checkout, and
+      # 'gitleaks:allow' comments in the scanned lines are not honored.
+      # tests/package also fails if either file is in the tree.
+      #
+      # Nor may it be blinded by what it scans. gitleaks reads the output of
+      # 'git log -p', and git prints "Binary files differ" in place of the
+      # content of a file whose attributes say so: a .gitattributes with
+      # '* -diff' in the checkout hid every planted token. The options given
+      # to git log close that: --text prints every file as text whatever its
+      # attributes; --no-textconv and --no-ext-diff keep a program named in
+      # the settings from standing in for the content; and
+      # --diff-merges=first-parent prints what a merge commit itself adds,
+      # which git log leaves out by default. The settings of the machine and
+      # of the user are not read either (no attributes file, no diff driver).
+      # tests/package refuses a .gitattributes that sets anything but line
+      # endings, and pins --text here.
+      - name: Scan every commit
+        env:
+          GIT_CONFIG_NOSYSTEM: "1"
+          GIT_ATTR_NOSYSTEM: "1"
+          GIT_CONFIG_GLOBAL: ${{ runner.temp }}/gitleaks-empty-gitconfig
+        run: |
+          set -euo pipefail
+          : > "${GIT_CONFIG_GLOBAL}"
+          unset GIT_EXTERNAL_DIFF GIT_DIFF_OPTS
+          for override in .gitleaks.toml .gitleaksignore; do
+            if [ -e "${override}" ] || [ -L "${override}" ]; then
+              echo "::warning::${override} found in the checkout: removed before the scan, it is never honoured."
+              rm -rf -- "${override}"
+            fi
+          done
+          unset GITLEAKS_CONFIG GITLEAKS_CONFIG_TOML
+          mkdir -p "${RUNNER_TEMP}/gitleaks-no-ignore"
+          printf '%s\n' '[extend]' 'useDefault = true' > "${RUNNER_TEMP}/gitleaks-default.toml"
+          gitleaks git --redact --no-banner --verbose \
+            --log-opts="--all --text --no-textconv --no-ext-diff --diff-merges=first-parent" \
+            --config "${RUNNER_TEMP}/gitleaks-default.toml" \
+            --gitleaks-ignore-path "${RUNNER_TEMP}/gitleaks-no-ignore" \
+            --ignore-gitleaks-allow .
