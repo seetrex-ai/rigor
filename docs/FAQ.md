@@ -100,7 +100,7 @@ The exact messages are in the [installer reference](INSTALLER.md#the-version-war
 
 ## I updated and the plugin is still at the old version
 
-`python install.py update` updates the rules only. The plugin is updated by the two commands you run yourself, `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`; run them, start a new session, and compare the `Version:` of `claude plugin list` with the `installed version:` of `python install.py status`. An update from an earlier version has not been measured yet: 0.2.0 is the first release.
+`python install.py update` updates the rules only. The plugin is updated by the two commands you run yourself, `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`; run them, start a new session, and compare the `Version:` of `claude plugin list` with the `installed version:` of `python install.py status`. Measured from 0.2.0 to 0.2.1, with Claude Code 2.1.339 on Windows: the second command answers `Plugin "rigor" updated from 0.2.0 to 0.2.1 for scope user. Restart to apply changes.` and `claude plugin list` then shows `Version: 0.2.1`.
 
 Then look at where the marketplace comes from: `claude plugin marketplace list` shows, for `rigor`, a `Source:` line that begins `GitHub` or one that reads `Folder (<path>)`. `claude plugin list` does not show a folder: with the pinned catalog the plugin is a copy in Claude Code's cache (measured with Claude Code 2.1.339 on Windows).
 

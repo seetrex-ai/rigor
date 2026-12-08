@@ -58,14 +58,17 @@ given with the state it was measured in:
   the plugin as `failed to load` and the two update commands exit with `1`.
   The details are in `docs/INSTALLER.md`, "What goes where".
 
-Not measured yet: what the documented update commands do when a newer
-release exists. 0.2.0 is the first release, so there was no earlier
-installation to update from; at the same version, `claude plugin
-marketplace update rigor` exits with `0` and `claude plugin update
-rigor@rigor --scope user` exits with `0` and answers that the plugin is
-already at the latest version. Step 7 of the release procedure measures the
-update at the next release, and step 8 corrects the documents if it
-differs from what they say.
+Measured at the second release, 0.2.1, with Claude Code 2.1.339 on Windows:
+what the documented update commands do when a newer release exists. With
+0.2.0 installed, `claude plugin marketplace update rigor` answers
+`Successfully updated marketplace: rigor` and `claude plugin update
+rigor@rigor --scope user` answers `Plugin "rigor" updated from 0.2.0 to
+0.2.1 for scope user. Restart to apply changes.`, with the marketplace
+added from GitHub and with it added from a clone that was then pulled;
+`claude plugin list` then shows `Version: 0.2.1`. At the same version the
+second command answers that the plugin is already at the latest version.
+Step 7 of the release procedure measures the update at each release, and
+step 8 corrects the documents if it differs from what they say.
 
 ## Before the first release
 
@@ -388,18 +391,19 @@ version.
    runs `claude`). Confirm that the `Version:` of `claude plugin list` and
    the `installed version:` of `python install.py status` are both `X.Y.Z`:
    compare the versions, the plugin being listed proves nothing. (The
-   update itself has not been exercised yet: at the first release, 0.2.0,
-   no machine had a previous version. What was measured then is the fresh
-   installation, both ways, and the update commands at the same version:
-   see "Why releases are pinned". Correct this file after the second
-   release if the update differs.)
+   update was first exercised at the second release, 0.2.1, from 0.2.0,
+   with Claude Code 2.1.339 on Windows: both ways ended at `Version: 0.2.1`
+   and, with the marketplace added from GitHub, the rules went from
+   `installed version:  0.2.0` to `0.2.1`; see "Why releases are pinned".
+   Linux and macOS were not measured. Correct this file if a later update
+   differs.)
 
 8. **Re-check what the documents say about the folder and the update.**
    A pinned catalog changes where the plugin is read from. At the first
    release these places were rewritten for the pinned catalog, with the
-   fresh installation measured and the update from an earlier version
-   marked as not measured; that mark is what the next release removes or
-   corrects:
+   fresh installation measured; at the second release, 0.2.1, the update
+   from 0.2.0 was measured and written into them. Each release re-checks
+   them against what step 7 measured:
 
    - `README.md`: the Quick start, the note and the warning under
      "Install", and "Updating" under "Status, update and uninstall";
