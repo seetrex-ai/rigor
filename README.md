@@ -15,6 +15,8 @@
 
 The aim is fewer errors, caught earlier; it is not a promise of none. The price is time and tokens: see [What it costs](#what-it-costs).
 
+**It is not a paper design.** The method is its author's own Claude Code configuration, in daily use on real projects since October 2026; this package is that configuration rewritten so that others can install it. The package is built under its own rules: release 0.2.1 exists because a blind reviewer reproduced, with git, a way round the push rule of 0.2.0, and in its three rounds of blind review every finding rated Important was fixed before the tag was made. Two limits, said plainly: the text you install is newer than that use, because sharing needed rules a private configuration did not (which projects are yours, which remotes are named); and use is not a measurement. The only numbers published are under [What it costs](#what-it-costs).
+
 **Short of time?** [rigor in 60 seconds](docs/IN_60_SECONDS.md) is the whole method on one screen.
 
 [Quick start](#quick-start) · [See it at work](#see-it-at-work) · [Why](#why) · [What it costs](#what-it-costs) · [How it works](#how-it-works) · [Install](#install) · [Documentation](#documentation)
