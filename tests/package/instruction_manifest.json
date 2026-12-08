@@ -10,7 +10,7 @@
   "plugins/rigor-agent-caps/hooks/run-python.sh": "16da9578cf6bf02650eb8e1afd4bf60367093e370ece9f41af2eab260d669378",
   "plugins/rigor/.claude-plugin/plugin.json": "eac5cfc2419a80e8341198aabef91c3c0b675acde6de376bd744a2a8864e49f6",
   "plugins/rigor/agents/blind-reviewer.md": "ac2e6fbe03fcfd3c811555b2dc78954b4106b5ba94c4e9ca8f2b6328213fefc3",
-  "plugins/rigor/agents/planner.md": "232e1f4ade1c60b43391a348e880946b2bdb0d3f09fe55c760d8fdd2613b8b37",
+  "plugins/rigor/agents/planner.md": "b57bd5601e06ae827c8b8d1db1d8b15dac837f612a670df292746cccef002400",
   "plugins/rigor/commands/close.md": "c5a648b09a7317aa85449cd79ae1c06e508d9372d238793b06b054e6289fe678",
   "plugins/rigor/commands/resume.md": "3e7daa53ecd8b6849bad4fba639b726a49fc1405ae5f92180a9065d4091aebed",
   "plugins/rigor/hooks/KNOWN_GAPS.md": "653cef69e0831969fb3afb3925880bbae56333e7154fe2972ac85be5fe6ebaae",
@@ -23,7 +23,7 @@
   "plugins/rigor/skills/falsifiability-check/SKILL.md": "b234fd2788d6f1993cfdc94df4e7b3d5d6c31d625e9b558b42f4885cc841643c",
   "plugins/rigor/skills/intent-tests/SKILL.md": "39313a8c152ee4e7a4beac180ec687659547a9753290f589788a23b84b8530b7",
   "plugins/rigor/skills/one-off-operation/SKILL.md": "4e101e780a56159e4b46f54de6a3e96e305784e39232bf8ac3a4707545e5b66a",
-  "plugins/rigor/skills/session-continuity/SKILL.md": "cd75eb98eb496d1054fc445600c0d588eb273d271badaf8c6e9f98305106719b",
+  "plugins/rigor/skills/session-continuity/SKILL.md": "9129952ab7abcf58a01643edcd24ba07059e6ec5d4bb03157b9a2b223b09119b",
   "plugins/rigor/skills/systematic-debugging/SKILL.md": "8955667e2bf166ef0d8acb5baa46cbcf0d3b3d0aeaf15534dc3d8e307b88ddb6",
   "plugins/rigor/skills/systematic-debugging/condition-based-waiting-example.ts": "40ae5ebe497fdf310200e43fe986552546d0a22837c0d39e855db1cfd33eb88e",
   "plugins/rigor/skills/systematic-debugging/condition-based-waiting.md": "e89fec8400d6cd50f43407cec9fab50976ba4d55d0ec2eb51c0bd68036b54c26",
@@ -32,5 +32,5 @@
   "plugins/rigor/skills/systematic-debugging/root-cause-tracing.md": "75b933b6a8c40bdb2031b10f21654395b56ec6ab6bc7b018c18d3fe57aeb7fb8",
   "rules/optional/rigor-personal.example.md": "e2d5b8c64c27109fc233c4bcb91d26a791409828d4a3c665d9348517d434ce9c",
   "rules/rigor-agents.md": "e7a367fa695a1bb0729ec2ab9c05aac76fdcbcd3f4d7e8fb41970759b85e666c",
-  "rules/rigor-core.md": "ac5be4dfaa1fa2737ace32fda65128fa3c2f82d236483a710b597a9c9dd5a38d"
+  "rules/rigor-core.md": "5017ff275690e82f33d708f6e08108e1f1d62aaa30e4ae02ffb6397efa2260e7"
 }

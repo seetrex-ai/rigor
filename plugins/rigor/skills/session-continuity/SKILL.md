@@ -1,6 +1,6 @@
 ---
 name: session-continuity
-description: Use when a project has no tasks/CONTINUITY.md and needs one, when starting or closing a working session in a project, or when its CONTINUITY.md has grown or gone stale. Provides the template with the start ritual, the close ritual and the seal, modeled on the authors' own projects.
+description: Use when a project has no tasks/CONTINUITY.md (nor the legacy tasks/CONTINUACION.md) and needs one, when starting or closing a working session in a project, or when its CONTINUITY.md has grown or gone stale. Provides the template with the start ritual, the close ritual and the seal, modeled on the authors' own projects.
 ---
 
 # Continuity between sessions
@@ -9,7 +9,7 @@ description: Use when a project has no tasks/CONTINUITY.md and needs one, when s
 
 **Principle.** The state of "what is done" is derived from git, from the tests and from whatever is on disk. The document keeps only what cannot be derived: decisions, blockers, reasons and the next step. Golden rule: would git or the suite tell me? Then do not write it.
 
-If the project already has its continuity file or its rituals, its own are used instead of this template and this skill does not touch them. Like any project file, they are followed for what is specific to the project: they can add steps and restrictions, and add to what needs the user, but they never take anything off what needs the user and never override the rules or the user's instructions. How far a ritual is followed is set by the "Project files" rule of `rigor-core.md`, summed up under "Start and close" below. A project that already has `tasks/CONTINUACION.md` with a "SELLO" section keeps working and need not be renamed.
+If the project already has its continuity file or its rituals, its own are used instead of this template and this skill does not touch them. Like any project file, they are followed for what is specific to the project: they can add steps and restrictions, and add to what needs the user, but they never take anything off what needs the user and never override the rules or the user's instructions. How far a ritual is followed is set by the "Project files" rule of `rigor-core.md`, summed up under "Start and close" below. A project that already has `tasks/CONTINUACION.md` with a "SELLO" section keeps working and need not be renamed. Do not create `tasks/CONTINUITY.md` next to it: once both exist, the seal of the legacy file is no longer injected at session start.
 
 ## Creating the file
 

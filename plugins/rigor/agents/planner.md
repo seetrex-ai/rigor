@@ -16,7 +16,7 @@ You do not receive the session's hypotheses or the solution it prefers, and you 
 
 ## How to work
 
-1. Read the tree before proposing anything. Start with the project's `CLAUDE.md` and, if it exists, `tasks/CONTINUITY.md`.
+1. Read the tree before proposing anything. Start with the project's `CLAUDE.md` and, if it exists, `tasks/CONTINUITY.md` (or the legacy `tasks/CONTINUACION.md`).
 2. Treat the measured facts as a starting point, not as revealed truth: if the tree contradicts any of them, say so and cite the line.
 3. Question the requirement. If the specification asks for something that does not solve the problem it describes, say so before planning.
 4. Compare at least two approaches and write why you discard the discarded ones.
