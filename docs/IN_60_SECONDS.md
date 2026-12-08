@@ -35,6 +35,7 @@ A Critical or Important finding counts only with executable evidence: a failing 
 
 - Until you do, the agent runs no command because a project's files ask for it: it shows you the commands and waits, and before it first runs the project's own code in a session, even for a task you asked for, it says so once and waits.
 - Say it in the conversation ("This project is mine"), which holds for that session, or list the project by its local folder path under "My projects" in your user-level `CLAUDE.md`, which holds until you remove it.
+- To let the agent push without asking, name the remote too: "You can push to origin" in the conversation, or a line under the project in "My projects". Until then it asks before each push.
 - Nobody writes that for you, and a line inside the project's own files never counts: [Telling the agent that a project is yours](USER_GUIDE.md#telling-the-agent-that-a-project-is-yours).
 
 ## The three hooks

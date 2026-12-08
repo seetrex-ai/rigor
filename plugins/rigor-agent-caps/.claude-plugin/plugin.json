@@ -1,6 +1,6 @@
 {
   "name": "rigor-agent-caps",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Optional hook for the rigor method: stops a subagent after 150 tool calls so that a fresh one takes over, and refuses a fourth review round. Starts disabled.",
   "author": {
     "name": "Seetrex AI"

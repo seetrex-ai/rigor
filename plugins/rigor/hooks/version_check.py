@@ -35,16 +35,15 @@ NOTICE = ("The rigor plugin is active, but its rule files are not installed, so 
           "is not in force. To install them, run `python install.py install` from a clone "
           "of https://github.com/seetrex-ai/rigor.")
 OUT_OF_STEP = "The rigor rules (version {rules}) and the rigor plugin (version {plugin}) are out of step"
-UPDATE_RULES = ("run `python install.py update` from the folder the plugin is read from (the clone of "
-                "https://github.com/seetrex-ai/rigor that the marketplace was added from)")
-OTHER_FOLDER = ('see docs/INSTALLER.md, "Status, update and uninstall", in '
-                "https://github.com/seetrex-ai/rigor (updating from another folder)")
+UPDATE_RULES = ("update your copy of https://github.com/seetrex-ai/rigor (`git pull` in a clone), then "
+                "`python install.py update` from it")
+UPDATE_PLUGIN = ("run `claude plugin marketplace update rigor`, then `claude plugin update rigor@rigor "
+                 "--scope user`; if it stays behind, see docs/INSTALLER.md in "
+                 "https://github.com/seetrex-ai/rigor")
 RULES_OLDER = OUT_OF_STEP + ": the rules are older. To update them, " + UPDATE_RULES + "."
-PLUGIN_OLDER = (OUT_OF_STEP + ": the plugin is older. The rules were updated from another folder than the "
-                "one the marketplace was added from, and the plugin is still read from that one: "
-                + OTHER_FOLDER + ".")
+PLUGIN_OLDER = OUT_OF_STEP + ": the plugin is older. To update it, " + UPDATE_PLUGIN + "."
 EITHER_OLDER = (OUT_OF_STEP + ". If the rules are the older side, " + UPDATE_RULES + ". If the plugin is, "
-                + OTHER_FOLDER + ".")
+                + UPDATE_PLUGIN + ".")
 
 
 def version(path):

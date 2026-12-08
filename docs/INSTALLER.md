@@ -36,7 +36,7 @@ claude plugin marketplace add seetrex-ai/rigor
 claude plugin install rigor@rigor --scope user
 ```
 
-Then restart Claude Code (or run `/reload-plugins`) so that the open session sees the plugin. When it finishes, the installer prints step 2 in another form, with the path of your folder in the first command: that is the alternative that adds the marketplace from the folder, described under [What goes where](#what-goes-where). Use one form or the other, not both.
+Then restart Claude Code (or run `/reload-plugins`) so that the open session sees the plugin. When it finishes, the installer prints these two commands and then the first one in another form, with the path of your folder: that is the alternative for a machine that cannot reach GitHub, which adds the marketplace from the folder, described under [What goes where](#what-goes-where). Use one form or the other, not both.
 
 After the two steps, declare your own projects: until you do, the agent shows you the commands a project's files ask for and waits before it runs anything in the project ([user guide](USER_GUIDE.md#telling-the-agent-that-a-project-is-yours)).
 
@@ -76,12 +76,12 @@ In cases `2` and `3` nothing is changed and the message says how to get out. `pl
 
 ## Sample output
 
-`<repo>` and `<config>` stand for the absolute paths that the real output shows. The two `claude plugin` lines the installer prints are the folder form of step 2; the main path replaces the first one with `claude plugin marketplace add seetrex-ai/rigor` ([The two steps](#the-two-steps)).
+`<repo>` and `<config>` stand for the absolute paths that the real output shows. Under "Next step" the installer prints step 2 in its main form, from GitHub, and then the folder form of its first command, the alternative for a machine that cannot reach GitHub ([The two steps](#the-two-steps)).
 
 `python install.py`, on a machine with no `<config>` directory yet:
 
 ```
-Plan for 'install' of rigor 0.2.0 (nothing is written by 'plan')
+Plan for 'install' of rigor 0.2.1 (nothing is written by 'plan')
   repository:       <repo>
   config directory: <config>  (would be created)
   installed now:    nothing
@@ -92,8 +92,11 @@ Rule files:
 Manifest:
   new    <config>/rigor-install.json
 Next step, for YOU to run (this installer never runs 'claude'):
-  claude plugin marketplace add "<repo>"
+  claude plugin marketplace add seetrex-ai/rigor
   claude plugin install rigor@rigor --scope user
+If this machine cannot reach GitHub, run this in place of the first command:
+  claude plugin marketplace add "<repo>"
+Use one form or the other, not both: the folder form ties the marketplace to this folder, which must then stay where it is.
 Then restart Claude Code (or run /reload-plugins) so that it loads the plugin.
 Result: no conflicts. Run 'python install.py install' with the same options to apply.
 ```
@@ -101,14 +104,17 @@ Result: no conflicts. Run 'python install.py install' with the same options to a
 `python install.py install`:
 
 ```
-Installing rigor 0.2.0 into <config>
+Installing rigor 0.2.1 into <config>
 Rule files:
   installed <config>/rules/rigor-core.md
   installed <config>/rules/rigor-agents.md
 Done. Manifest: <config>/rigor-install.json
 Next step, for YOU to run (this installer never runs 'claude'):
-  claude plugin marketplace add "<repo>"
+  claude plugin marketplace add seetrex-ai/rigor
   claude plugin install rigor@rigor --scope user
+If this machine cannot reach GitHub, run this in place of the first command:
+  claude plugin marketplace add "<repo>"
+Use one form or the other, not both: the folder form ties the marketplace to this folder, which must then stay where it is.
 Then restart Claude Code (or run /reload-plugins) so that it loads the plugin.
 ```
 
@@ -117,8 +123,8 @@ Then restart Claude Code (or run /reload-plugins) so that it loads the plugin.
 ```
 rigor status
   config directory:   <config>
-  repository version: 0.2.0
-  installed version:  0.2.0
+  repository version: 0.2.1
+  installed version:  0.2.1
 Rule files:
   unmodified       <config>/rules/rigor-agents.md
   unmodified       <config>/rules/rigor-core.md
@@ -133,7 +139,7 @@ NOTE: there is a user-level CLAUDE.md in <config>. Claude Code loads it together
 
 The installer only checks that the file exists; what to do about it is in the README, [Your CLAUDE.md](../README.md#your-claudemd).
 
-**The path in the marketplace command.** `install.py` prints the path of the repository with forward slashes and inside double quotes, a form that Git Bash, PowerShell, cmd and the POSIX shells all accept. Paste the command as printed. If the path contains a character that is still special inside double quotes in some shells, the installer adds a `NOTE` that names it: quote the path the way your shell needs before you run the command.
+**The path in the marketplace command.** In the folder form of that command, `install.py` prints the path of the repository with forward slashes and inside double quotes, a form that Git Bash, PowerShell, cmd and the POSIX shells all accept. Paste the command as printed. If the path contains a character that is still special inside double quotes in some shells, the installer adds a `NOTE` that names it: quote the path the way your shell needs before you run the command.
 
 ## A source tree the installer refuses
 
@@ -203,7 +209,7 @@ A plugin cannot deliver user-level instructions: that is why the two rule files 
 - the plugin does not depend on your clone: with the clone moved away, `claude plugin list` shows the same, and `python install.py status` works from the moved folder;
 - it delivers nothing of the rules: with the plugin installed this way and no rule files, the plugin's version check answers with the notice that the rule files are not installed ([The version warning](#the-version-warning)), and it is silent once `python install.py install` has run.
 
-**Adding the marketplace from a folder** (`claude plugin marketplace add "<repo>"`, the command the installer prints). The marketplace then points at that folder: keep it where it is. Measured:
+**Adding the marketplace from a folder** (`claude plugin marketplace add "<repo>"`, the alternative the installer prints for a machine that cannot reach GitHub). The marketplace then points at that folder: keep it where it is. Measured:
 
 - the plugin is installed into the same cache directory, from the pinned commit, and is not read from the folder; `claude plugin list` prints the same four lines, and `claude plugin marketplace list` shows `Source: Folder (<repo>)`. So what you pull or edit in the folder does not change the installed plugin;
 - with the folder moved away, `claude plugin list` shows `rigor@rigor` with `Status: ✘ failed to load` (`claude plugin list --json` gives the reason as `Marketplace rigor failed to load: cache-miss`), `claude plugin marketplace update rigor` exits with `1` (`ENOENT`, naming the old path) and `claude plugin update rigor@rigor --scope user` exits with `1` (`Plugin "rigor" not found`). With the folder back in its place the status is `✔ enabled` again. Whether a session still loads the plugin while the folder is missing was not measured.
@@ -258,16 +264,18 @@ What is measured and what is not, for the pinned catalog and Claude Code 2.1.339
 - **Measured, at the same version:** with the marketplace added from GitHub and with it added from a folder, `claude plugin marketplace update rigor` exits with `0` and `claude plugin update rigor@rigor --scope user` exits with `0` and answers `rigor is already at the latest version (0.2.0)`. `python install.py plan update` exits with `0` and shows both rule files as `unchanged`.
 - **Measured:** with the marketplace added from GitHub, `python install.py status` and `python install.py plan update` work from a clone in any folder, so the clone you update the rules from need not be the one you installed from.
 
-**If the marketplace was added from a folder and the new version is in a different folder** (a second clone, a release unpacked next to the old one). The marketplace still points at the old folder. Measured before the release 0.2.0, with relative sources: run from the new folder, the three commands above all exit with `0`; the rules go up and the plugin stays at the old version, and from then on the version warning comes at every session start, in its form "the plugin is older". With the pinned catalog this case has **not been measured**, for the same reason as above; what is measured is that the two `claude plugin` update commands exit with `1` when the old folder no longer exists ([What goes where](#what-goes-where)). The way out, in either state, is to remove the marketplace and add it again, from GitHub. From the new folder:
+**If the marketplace was added from a folder and the new version is in a different folder** (a second clone, a release unpacked next to the old one). The marketplace still points at the old folder. Measured before the release 0.2.0, with relative sources: run from the new folder, the three commands above all exit with `0`; the rules go up and the plugin stays at the old version, and from then on the version warning comes at every session start, in its form "the plugin is older". With the pinned catalog this case has **not been measured**, for the same reason as above; what is measured is that the two `claude plugin` update commands exit with `1` when the old folder no longer exists ([What goes where](#what-goes-where)). The way out, in either state, is to remove the marketplace and add it again in the form it had, from the new folder. From the new folder:
 
 ```
 python install.py update
 claude plugin marketplace remove rigor
-claude plugin marketplace add seetrex-ai/rigor
+claude plugin marketplace add "<path of the new folder>"
 claude plugin install rigor@rigor --scope user
 ```
 
-Measured at the same version: after the last three commands `claude plugin list` shows `rigor@rigor` at `Version: 0.2.0`, `✔ enabled`, the same version as `python install.py status`. Three things to know. `claude plugin marketplace remove rigor` uninstalls every plugin installed from the marketplace, so install and enable `rigor-agent-caps` again if you use it. The command says that the removal "also deletes their saved options, secrets and data where it can", which may include the guard's log when it is kept in the plugin's data folder (according to the command's own message; not verified), so copy the log first if you want it. And `python install.py update` still prints, under "If you never installed the plugin, run these two instead", the folder form of the marketplace command: use the GitHub form above instead, unless you want the marketplace tied to the new folder.
+If you want the marketplace to come from GitHub from now on, the third command is `claude plugin marketplace add seetrex-ai/rigor` instead. After adding it from the new folder, that folder is the one that must stay where it is: the marketplace points at it. After adding it from GitHub, the folder is needed only for `install.py status`, `update` and `uninstall`. This is the case that the line `python install.py update` prints after the two update commands sends you here for (`If it was added from a folder other than this one, see docs/INSTALLER.md, 'Status, update and uninstall', before you run them.`).
+
+Measured at the same version, with the GitHub form: after the last three commands `claude plugin list` shows `rigor@rigor` at `Version: 0.2.0`, `✔ enabled`, the same version as `python install.py status`. Two things to know. `claude plugin marketplace remove rigor` uninstalls every plugin installed from the marketplace, so install and enable `rigor-agent-caps` again if you use it. The command says that the removal "also deletes their saved options, secrets and data where it can", which may include the guard's log when it is kept in the plugin's data folder (according to the command's own message; not verified), so copy the log first if you want it.
 
 **Uninstall.** In this order:
 
@@ -288,24 +296,22 @@ The two `claude` commands leave empty keys in `settings.json` and Claude Code's 
 When a session starts (not on a resume, a clear or a compaction), a hook of the plugin compares the version the installer recorded in `<config>/rigor-install.json` with the version in the plugin's `plugin.json`. When both are known and differ, it shows one of three warnings. A version written as numbers separated by dots is compared number by number, after dropping the zeros at its end: `0.2` and `0.2.0` compare as equal, and `0.10.0` is newer than `0.9.0`. Two strings that differ and compare as equal, such as those two, get the third warning below. `install.py` compares versions the same way when it refuses a downgrade. Here with rules at 0.1.0 and the plugin at 0.2.0:
 
 ```
-The rigor rules (version 0.1.0) and the rigor plugin (version 0.2.0) are out of step: the rules are older. To update them, run `python install.py update` from the folder the plugin is read from (the clone of https://github.com/seetrex-ai/rigor that the marketplace was added from).
+The rigor rules (version 0.1.0) and the rigor plugin (version 0.2.0) are out of step: the rules are older. To update them, update your copy of https://github.com/seetrex-ai/rigor (`git pull` in a clone), then `python install.py update` from it.
 ```
 
 With rules at 0.3.0 and the plugin at 0.2.0:
 
 ```
-The rigor rules (version 0.3.0) and the rigor plugin (version 0.2.0) are out of step: the plugin is older. The rules were updated from another folder than the one the marketplace was added from, and the plugin is still read from that one: see docs/INSTALLER.md, "Status, update and uninstall", in https://github.com/seetrex-ai/rigor (updating from another folder).
+The rigor rules (version 0.3.0) and the rigor plugin (version 0.2.0) are out of step: the plugin is older. To update it, run `claude plugin marketplace update rigor`, then `claude plugin update rigor@rigor --scope user`; if it stays behind, see docs/INSTALLER.md in https://github.com/seetrex-ai/rigor.
 ```
 
 And when one of the two is not written as dotted numbers, or they differ only in how they are written, the hook cannot tell which side is older and gives both remedies (here with a manifest whose version reads `abc`):
 
 ```
-The rigor rules (version abc) and the rigor plugin (version 0.2.0) are out of step. If the rules are the older side, run `python install.py update` from the folder the plugin is read from (the clone of https://github.com/seetrex-ai/rigor that the marketplace was added from). If the plugin is, see docs/INSTALLER.md, "Status, update and uninstall", in https://github.com/seetrex-ai/rigor (updating from another folder).
+The rigor rules (version abc) and the rigor plugin (version 0.2.0) are out of step. If the rules are the older side, update your copy of https://github.com/seetrex-ai/rigor (`git pull` in a clone), then `python install.py update` from it. If the plugin is, run `claude plugin marketplace update rigor`, then `claude plugin update rigor@rigor --scope user`; if it stays behind, see docs/INSTALLER.md in https://github.com/seetrex-ai/rigor.
 ```
 
-The procedure the second message points to is "If the marketplace was added from a folder and the new version is in a different folder", [above](#status-update-and-uninstall).
-
-The wording of the first three messages was written before the catalog was pinned, when the plugin was read from the folder the marketplace was added from. With the pinned catalog the plugin is a copy in Claude Code's cache ([What goes where](#what-goes-where)), so read "the folder the plugin is read from" as a clone of the repository at the plugin's version: `python install.py update` brings the rules to the version of the folder it is run from. And when the plugin is the older side, the first thing to run is the two `claude plugin` update commands of [Update](#status-update-and-uninstall), whose effect from an earlier version has not been measured yet.
+The two commands of the second message are the ones of [Update](#status-update-and-uninstall); their effect from an earlier version has not been measured yet. If the plugin stays behind after them, look at where the marketplace comes from: "If the marketplace was added from a folder and the new version is in a different folder", [above](#status-update-and-uninstall).
 
 Otherwise, when `<config>` exists and holds no `rules/rigor-core.md`, the hook shows a fourth message, at most once a day when Claude Code gives the plugin a data folder:
 

@@ -451,7 +451,16 @@ class ScenarioTests(InstallerTestCase):
         before = snapshot(self.cfg)
         # The path is printed with forward slashes, inside double quotes.
         repo = self.repo.replace(os.sep, os.altsep) if os.altsep else self.repo
-        add = '  claude plugin marketplace add "%s"\n  claude plugin install rigor@rigor --scope user\n' % repo
+        # The GitHub form first; the folder form as the alternative, with the line
+        # that says to use only one of them.
+        add = (
+            "  claude plugin marketplace add seetrex-ai/rigor\n"
+            "  claude plugin install rigor@rigor --scope user\n"
+            "If this machine cannot reach GitHub, run this in place of the first command:\n"
+            '  claude plugin marketplace add "%s"\n'
+            "Use one form or the other, not both: the folder form ties the marketplace to "
+            "this folder, which must then stay where it is.\n" % repo
+        )
 
         plan = self.ok("plan")
         self.assertIn(add, plan.stdout)
@@ -480,9 +489,13 @@ class ScenarioTests(InstallerTestCase):
         result = self.ok("update")
         for output in (plan.stdout, result.stdout):
             self.assertIn(
-                "  claude plugin marketplace update rigor\n  claude plugin update rigor@rigor --scope user\n",
+                "  claude plugin marketplace update rigor\n  claude plugin update rigor@rigor --scope user\n"
+                "These two read the marketplace from where it was added: GitHub, or a folder. ",
                 output,
             )
+            # Nothing says any more that the marketplace was added from this folder.
+            self.assertNotIn("These two work when this folder", output)
+            self.assertIn("If you never installed the plugin, run these two instead:\n" + add, output)
         self.assertEqual(read_bytes(self.cfg_path("rules", "rigor-core.md")), core_v2)
         self.assertEqual(read_bytes(self.cfg_path("rules", "rigor-agents.md")), AGENTS_V1)
         self.assertEqual(self.manifest()["version"], "0.2.0")
@@ -541,8 +554,11 @@ class BehaviourTests(InstallerTestCase):
         self.assertIn("nothing is written", default.stdout)
         for name in ("rigor-core.md", "rigor-agents.md"):
             self.assertRegex(default.stdout, r"(?m)^  new +\S.*%s$" % name)
-        self.assertIn("claude plugin marketplace add", default.stdout)
-        self.assertIn("claude plugin install rigor@rigor --scope user", default.stdout)
+        self.assertIn(
+            "  claude plugin marketplace add seetrex-ai/rigor\n  claude plugin install rigor@rigor --scope user\n",
+            default.stdout,
+        )
+        self.assertRegex(default.stdout, r'(?m)^  claude plugin marketplace add ".+"$')
         self.assertEqual(snapshot(self.cfg), {})
         self.assertEqual(self.calls(), [])
 

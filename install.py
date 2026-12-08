@@ -802,10 +802,6 @@ def print_plugin_commands(action):
     """Print the Claude Code commands that go with ``action``. They are text
     for the person to run: this installer executes no program."""
     word, special = shell_path(repo_dir())
-    add = [
-        "claude plugin marketplace add %s" % word,
-        "claude plugin install %s --scope user" % PLUGIN_ID,
-    ]
     say("Next step, for YOU to run (this installer never runs 'claude'):")
     if action == "uninstall":
         say("  claude plugin uninstall %s --scope user" % PLUGIN_ID)
@@ -818,18 +814,22 @@ def print_plugin_commands(action):
     if action == "update":
         say("  claude plugin marketplace update %s" % MARKETPLACE_NAME)
         say("  claude plugin update %s --scope user" % PLUGIN_ID)
-        say("These two work when this folder is the one the marketplace was added from. "
-            "From another folder, remove the marketplace and add it again from here: "
-            "see docs/INSTALLER.md, 'Status, update and uninstall'.")
+        say("These two read the marketplace from where it was added: GitHub, or a folder. "
+            "If it was added from a folder other than this one, see docs/INSTALLER.md, "
+            "'Status, update and uninstall', before you run them.")
         say("If you never installed the plugin, run these two instead:")
-    for command in add:
-        say("  %s" % command)
+    say("  claude plugin marketplace add seetrex-ai/rigor")
+    say("  claude plugin install %s --scope user" % PLUGIN_ID)
+    say("If this machine cannot reach GitHub, run this in place of the first command:")
+    say("  claude plugin marketplace add %s" % word)
     if special:
         say(
             "NOTE: that path contains %s, special inside double quotes in some shells: "
-            "quote the path the way your shell needs before you run the first command."
+            "quote the path the way your shell needs before you run that command."
             % " ".join(special)
         )
+    say("Use one form or the other, not both: the folder form ties the marketplace to "
+        "this folder, which must then stay where it is.")
     say("Then restart Claude Code (or run /reload-plugins) so that it loads the plugin.")
 
 

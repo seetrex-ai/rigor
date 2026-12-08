@@ -15,7 +15,7 @@
         "sha": "959f3bbb5679248ebd5402eb0fad33d2bb39ed23"
       },
       "description": "A planner and a blind reviewer agent, six process skills, the commands /rigor:resume and /rigor:close, and three hooks: a guard against destructive commands, a reminder of the project's continuity file when a session starts, is resumed, is cleared or is compacted, and a check at startup that the rules and the plugin are at the same version.",
-      "version": "0.2.0"
+      "version": "0.2.1"
     },
     {
       "name": "rigor-agent-caps",
@@ -27,7 +27,7 @@
         "sha": "959f3bbb5679248ebd5402eb0fad33d2bb39ed23"
       },
       "description": "Optional hook: stops a subagent after 150 tool calls so that a fresh one takes over, and refuses a fourth review round. Starts disabled.",
-      "version": "0.2.0",
+      "version": "0.2.1",
       "defaultEnabled": false
     }
   ]

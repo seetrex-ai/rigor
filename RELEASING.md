@@ -34,11 +34,11 @@ to keep all three:
 
    A user can still turn auto-update on for the `rigor` marketplace on their
    own machine. The pin is what protects that user: auto-update then follows
-   the catalog, and the catalog only moves in the follow-up commit of a
+   the catalog, and the catalog only moves in the pin commit of a
    release.
 
-What an installation added from a local clone reads, which is the command
-`install.py` prints, depends on the state of the catalog. Each statement is
+What an installation added from a local clone reads, which is the alternative
+form `install.py` prints, depends on the state of the catalog. Each statement is
 given with the state it was measured in:
 
 - **Before the first release** (relative sources). Measured with Claude Code
@@ -192,9 +192,18 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
 
 ## Release procedure
 
-`X.Y.Z` is the new version.
+`X.Y.Z` is the new version. A release is two commits on a release branch,
+the release commit (steps 1 to 3) and the pin commit on top of it (step 5),
+and they reach `main` together (step 6). `main` must never hold the first
+without the second: its catalog would then say `X.Y.Z` while still pinning
+the previous tag. Measured with the catalog at 0.2.1 pinned to
+`rigor--v0.2.0`: a user who installs then gets the rules at the new version
+and the plugin at the old one, the version warning at every session start,
+and `claude plugin update` answers that the plugin is already at the latest
+version.
 
-1. **Bump the version in the four places**, in one commit:
+1. **Bump the version in the four places**, in one commit, the release
+   commit, on a release branch cut from `main` (`release-X.Y.Z`):
    - `rules/VERSION`
    - `plugins/rigor/.claude-plugin/plugin.json` (`version`)
    - `plugins/rigor-agent-caps/.claude-plugin/plugin.json` (`version`)
@@ -210,9 +219,10 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    python tests/package/update_instruction_manifest.py
    ```
 
-   It must report those three files as changed and no other; anything else
-   in its output is a change that has not been reviewed (see "The
-   instruction manifest").
+   It must report those three files as changed, plus any instruction file
+   the release itself changes, each of them already reviewed; a file in its
+   output that no reviewer has read is a change that has not been reviewed
+   (see "The instruction manifest").
 
    In the same commit, update the version in the documents: the version
    badge at the top of `README.md` (`test_intent_versions_agree` fails if it
@@ -241,25 +251,40 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    of step 1 changes the `plugin.json` files and the catalog, and the pin of
    step 5 changes the catalog only. The manifest covers those files, and
    each of the two steps regenerates it as it says. Run the package tests
-   with the list on
-   `main` after merging, or with `main`'s copy of `tests/package`, never with
-   the tests of a pull request you have not read: the tests see the list (see
-   "One-time repository setup"). CI runs them with the list only on the push
-   to `main`.
+   with the list before step 6, on the release branch with `main`'s copy of
+   `tests/package`, never with the tests of a pull request you have not
+   read: the tests see the list (see "One-time repository setup"). CI runs
+   them with the list only on the push to `main`, and in step 6 that push
+   comes with the tag: a failure found then is found after the tag is
+   public.
 
-3. **Merge to `main`** and wait for CI to pass on the merged commit.
-
-4. **Tag that commit** and push the tag:
+3. **Open the pull request of the release branch** with the release commit
+   alone, and wait for its checks (`ci`) to pass on that commit:
 
    ```
-   git tag -a rigor--vX.Y.Z -m "rigor X.Y.Z" <commit>
-   git push origin rigor--vX.Y.Z
+   git push origin release-X.Y.Z
+   gh pr create --repo <owner>/<repo> --base main --head release-X.Y.Z
    ```
 
-   One tag covers both plugins: they are versioned together.
+   Do not merge it yet: merged alone, the release commit is the state
+   `main` must never serve.
 
-5. **Pin the catalog in a follow-up commit.** Get the commit the tag points
-   to (the commit, not the tag object):
+4. **Tag the release commit**, in your clone, without pushing the tag yet.
+   First check that `main` has not moved since the branch was cut
+   (`git fetch origin`, then `git merge-base --is-ancestor origin/main HEAD`
+   exits with `0`); if it has, rebase the release branch and repeat step 3
+   before tagging:
+
+   ```
+   git tag -a rigor--vX.Y.Z -m "rigor X.Y.Z" <release commit>
+   ```
+
+   One tag covers both plugins: they are versioned together. The tag is
+   pushed in step 6, together with the two commits.
+
+5. **Pin the catalog in a second commit on the release branch**, the pin
+   commit, on top of the release commit. Get the commit the tag points to
+   (the commit, not the tag object):
 
    ```
    git rev-list -n 1 rigor--vX.Y.Z
@@ -283,10 +308,11 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    ```
 
    Use `"path": "plugins/rigor-agent-caps"` for the second entry and keep its
-   `"defaultEnabled": false`. The pin has to be a follow-up commit: a commit
-   cannot contain its own hash. The tagged commit still has the previous
-   catalog; that is expected, because users read the catalog from `main`
-   and the plugin files from the pinned commit.
+   `"defaultEnabled": false`. The pin has to be a commit of its own: a
+   commit cannot contain its own hash. The tagged commit still has the
+   previous pin; that is expected, because users read the catalog from
+   `main` and the plugin files from the pinned commit, and `main` receives
+   the two commits together.
 
    The catalog is in the instruction manifest, so regenerate the manifest
    in this commit too, after writing `ref` and `sha`:
@@ -298,20 +324,63 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    It must report `.claude-plugin/marketplace.json` as changed and nothing
    else.
 
-6. **Check the pinned catalog** and merge it:
+6. **Check the pinned catalog, then land the two commits and the tag
+   together.** On the pin commit:
 
    ```
-   RIGOR_RELEASE=1 python -m unittest discover -s tests/package
+   RIGOR_RELEASE=1 RIGOR_RELEASE_FINAL=1 python -m unittest discover -s tests/package
    claude plugin validate . --strict
+   git rev-list -n 1 rigor--vX.Y.Z
+   git rev-parse HEAD^
    ```
 
    With `RIGOR_RELEASE=1`, `test_intent_catalog_pins_released_commit` fails if
-   any entry still uses a relative path. At the first release, also set the
-   repository variable `RIGOR_RELEASE` to `1` (Settings > Secrets and
-   variables > Actions > Variables) so that CI enforces it from then on.
+   any entry still uses a relative path. `RIGOR_RELEASE_FINAL=1` includes
+   that check, set with it or alone, and adds two. The `ref` of each catalog
+   entry must be `rigor--v` followed by that entry's `version`: the test
+   fails on a catalog that says `X.Y.Z` and still pins the previous tag. And
+   the `sha` of each entry must be the commit that tag points to in your
+   clone (`git rev-list -n 1 <ref>`): the test fails on any other commit,
+   and also when the tag is not in the clone, since step 4 comes before
+   this one. And that commit must be the parent of the commit you run the
+   test on: the test fails when the tag was put on any commit other than
+   the release commit. That switch is for the pin commit only: the
+   release commit fails it by construction, so it is not set for the checks
+   of step 3, and CI does not set it (the workflow passes `RIGOR_RELEASE`
+   and no other switch). The two `git` commands must print the same hash,
+   the `sha` written in both entries: the tag is on the release commit, and
+   the pin commit is its child.
+
+   Push the pin commit to the pull request and wait for its checks. Then
+   land the two commits and the tag in one push:
+
+   ```
+   git push --atomic origin release-X.Y.Z:main rigor--vX.Y.Z
+   ```
+
+   The ruleset of `main` requires a code-owner review, which a sole
+   maintainer cannot give to their own pull request. So the landing is the
+   maintainer's push to `main` under the ruleset's bypass, and the pull
+   request is there for the checks. Where another maintainer reviews it,
+   the pull request can be merged instead: push the tag first
+   (`git push origin rigor--vX.Y.Z`), so that `main` never names a tag that
+   does not exist; a tag pushed and not yet merged reaches nobody, because
+   users read the catalog from `main`. Merge with a merge commit, never by
+   squashing or rebasing: either gives the release commit another hash, and
+   the catalog would pin a commit that is not in `main`. If `main` moved
+   since the branch was cut, rebase the release branch before step 4,
+   before tagging, never after: once the tag exists, nothing goes between or
+   under the two commits. If the landing cannot be made after the tag is
+   pushed, do not move or delete the tag: see "If a release is wrong". Wait
+   for CI to pass on `main`.
+
+   At the first release, the repository variable `RIGOR_RELEASE` was set to
+   `1` (Settings > Secrets and variables > Actions > Variables) so that CI
+   enforces the pinned form from then on.
 
 7. **Verify as a user** on a machine that has the previous version, once
-   with the marketplace added from a local clone (what `install.py` prints)
+   with the marketplace added from a local clone (the folder form `install.py`
+   prints)
    and once with it added from the git repository. In the folder the
    marketplace was added from, `git pull`, then run `python install.py
    update` (the rules), `claude plugin marketplace update rigor` and `claude

@@ -335,6 +335,60 @@ def spanish_hits(text):
     return [m.group(0) for m in SPANISH_RE.finditer(SPANISH_ALLOWED_RE.sub("", text))]
 
 
+def stale_refs(entries):
+    """The plugin entries of a catalog whose git source is not pinned to the tag of the
+    entry's own version (`ref` other than "rigor--v" + `version`), as messages. An entry
+    with a relative path has no ref and is not judged here."""
+    problems = []
+    for entry in entries:
+        source = entry.get("source")
+        if not isinstance(source, dict):
+            continue
+        expected = "rigor--v%s" % entry.get("version")
+        if source.get("ref") != expected:
+            problems.append("%s: version %s is pinned to the ref %r, not to %r"
+                            % (entry.get("name"), entry.get("version"), source.get("ref"), expected))
+    return problems
+
+
+def tag_commit(ref):
+    """The commit the tag ``ref`` points to in the local repository (the commit, not the
+    tag object), or None: no such tag, no repository, no git."""
+    out = _git("rev-list", "-n", "1", "refs/tags/%s" % ref)
+    return out.strip() if out and out.strip() else None
+
+
+def off_release_commit(entries, parent):
+    """The plugin entries of a catalog whose `sha` is not ``parent``, the parent of the
+    commit that holds the catalog (the release commit), as messages. An entry with a
+    relative path is not judged here."""
+    return ["%s: the sha %r is not the parent of this commit, %r: the tag must be on the "
+            "release commit and the pin commit must be its child (RELEASING.md, steps 4 and 5)"
+            % (entry.get("name"), entry["source"].get("sha"), parent)
+            for entry in entries
+            if isinstance(entry.get("source"), dict) and entry["source"].get("sha") != parent]
+
+
+def mispinned_shas(entries, commit_of):
+    """The plugin entries of a catalog whose `sha` is not the commit their `ref` points
+    to, as messages. ``commit_of`` gives the commit of a tag, or None when the tag is not
+    there, which is a problem too: the tag is created before the catalog is pinned to it.
+    An entry with a relative path, or with a `ref` that is not text, is not judged here."""
+    problems = []
+    for entry in entries:
+        source = entry.get("source")
+        if not isinstance(source, dict) or not isinstance(source.get("ref"), str):
+            continue
+        ref, commit = source["ref"], commit_of(source["ref"])
+        if commit is None:
+            problems.append("%s: the tag %r is not in the local repository: create the tag first "
+                            "(RELEASING.md, step 4), then pin it" % (entry.get("name"), ref))
+        elif source.get("sha") != commit:
+            problems.append("%s: the sha %r is not the commit the tag %r points to, %s"
+                            % (entry.get("name"), source.get("sha"), ref, commit))
+    return problems
+
+
 def git_history_text(author_emails=False):
     """Author names and messages of every commit, or ''.
 
@@ -436,13 +490,23 @@ class IntentTests(unittest.TestCase):
         # test passes without RIGOR_RELEASE. Once the catalogue is pinned,
         # set RIGOR_RELEASE=1 (see RELEASING.md): from then on a relative
         # path fails the test.
+        #
+        # RIGOR_RELEASE_FINAL=1 is the check of the pin commit of a release
+        # (RELEASING.md, step 6): each entry's ref must be the tag of the
+        # entry's own version, and its sha the commit that tag points to in
+        # the local repository; a tag that is not there fails, because the
+        # tag is created (step 4) before the catalogue is pinned to it. It
+        # includes the checks of RIGOR_RELEASE=1. It is a switch of its own
+        # because the release commit, which the tag points to, still pins
+        # the previous tag: a commit cannot contain its own hash.
         catalog = load_json(".claude-plugin/marketplace.json")
         entries = catalog.get("plugins")
         self.assertIsInstance(entries, list, "marketplace.json has no plugins list")
         names = [entry.get("name") for entry in entries]
         for name in PLUGIN_NAMES:
             self.assertIn(name, names, "marketplace.json does not list %s" % name)
-        release = os.environ.get("RIGOR_RELEASE", "") == "1"
+        final = os.environ.get("RIGOR_RELEASE_FINAL", "") == "1"
+        release = final or os.environ.get("RIGOR_RELEASE", "") == "1"
         problems = []
         for entry in entries:
             name = entry.get("name")
@@ -460,7 +524,37 @@ class IntentTests(unittest.TestCase):
                 problems.append("%s: git source without a 40-hex lowercase sha" % name)
             if not (isinstance(ref, str) and ref.strip()):
                 problems.append("%s: git source without a ref" % name)
+        if final:
+            # The sha is compared once every ref is the tag of the release.
+            problems += stale_refs(entries) or mispinned_shas(entries, tag_commit)
+            if not problems:
+                # The tag is on the release commit, the parent of the pin commit: a tag put
+                # on another commit would pin the catalog to files of another version.
+                parent = (_git("rev-parse", "--verify", "HEAD^") or "").strip()
+                problems += off_release_commit(entries, parent)
         self.assertEqual(problems, [])
+        # Positive controls: the comparison accepts the tag of the version and no other.
+        pinned = {"name": "rigor", "version": "1.2.3", "source": {"ref": "rigor--v1.2.3", "sha": "0" * 40}}
+        stale = {"name": "rigor", "version": "1.2.3", "source": {"ref": "rigor--v1.2.2", "sha": "0" * 40}}
+        self.assertEqual(stale_refs([pinned, {"name": "local", "version": "1.2.3", "source": "./plugins/x"}]), [])
+        self.assertEqual(stale_refs([pinned, stale]),
+                         ["rigor: version 1.2.3 is pinned to the ref 'rigor--v1.2.2', not to 'rigor--v1.2.3'"])
+        self.assertEqual(len(stale_refs([{"name": "rigor", "version": "1.2.3", "source": {"sha": "0" * 40}}])), 1)
+        # And that commit is the parent of the commit that holds the catalog.
+        self.assertEqual(off_release_commit([pinned, {"name": "local", "source": "./plugins/x"}], "0" * 40), [])
+        self.assertEqual(len(off_release_commit([pinned], "1" * 40)), 1)
+        self.assertEqual(len(off_release_commit([pinned], "")), 1)
+        # And the sha is the commit of the tag named by the ref, which must be there.
+        tags = {"rigor--v1.2.3": "0" * 40}
+        moved = {"name": "rigor", "version": "1.2.3", "source": {"ref": "rigor--v1.2.3", "sha": "1" * 40}}
+        self.assertEqual(mispinned_shas([pinned, {"name": "local", "source": "./plugins/x"}], tags.get), [])
+        self.assertEqual(mispinned_shas([pinned, moved], tags.get),
+                         ["rigor: the sha %r is not the commit the tag 'rigor--v1.2.3' points to, %s"
+                          % ("1" * 40, "0" * 40)])
+        self.assertEqual(mispinned_shas([pinned, stale], tags.get),
+                         ["rigor: the tag 'rigor--v1.2.2' is not in the local repository: create the tag "
+                          "first (RELEASING.md, step 4), then pin it"])
+        self.assertIsNone(tag_commit("rigor--v0.0.0-no-such-tag"))
 
     def test_intent_package_has_no_private_strings(self):
         # Decision: nothing that identifies a person, a company or a machine

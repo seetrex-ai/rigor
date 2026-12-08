@@ -251,19 +251,19 @@ class VersionCheck(unittest.TestCase):
         self.assertTrue(text.isascii() and len(text) < 450, text)
 
     RULES_OLDER = ("The rigor rules (version {rules}) and the rigor plugin (version {plugin}) are out of step: "
-                   "the rules are older. To update them, run `python install.py update` from the folder the "
-                   "plugin is read from (the clone of https://github.com/seetrex-ai/rigor that the marketplace "
-                   "was added from).")
+                   "the rules are older. To update them, update your copy of "
+                   "https://github.com/seetrex-ai/rigor (`git pull` in a clone), then `python install.py update` "
+                   "from it.")
     PLUGIN_OLDER = ("The rigor rules (version {rules}) and the rigor plugin (version {plugin}) are out of step: "
-                    "the plugin is older. The rules were updated from another folder than the one the "
-                    "marketplace was added from, and the plugin is still read from that one: see "
-                    'docs/INSTALLER.md, "Status, update and uninstall", in https://github.com/seetrex-ai/rigor '
-                    "(updating from another folder).")
+                    "the plugin is older. To update it, run `claude plugin marketplace update rigor`, then "
+                    "`claude plugin update rigor@rigor --scope user`; if it stays behind, see docs/INSTALLER.md "
+                    "in https://github.com/seetrex-ai/rigor.")
     EITHER_OLDER = ("The rigor rules (version {rules}) and the rigor plugin (version {plugin}) are out of step. "
-                    "If the rules are the older side, run `python install.py update` from the folder the plugin "
-                    "is read from (the clone of https://github.com/seetrex-ai/rigor that the marketplace was "
-                    'added from). If the plugin is, see docs/INSTALLER.md, "Status, update and uninstall", in '
-                    "https://github.com/seetrex-ai/rigor (updating from another folder).")
+                    "If the rules are the older side, update your copy of "
+                    "https://github.com/seetrex-ai/rigor (`git pull` in a clone), then `python install.py update` "
+                    "from it. If the plugin is, run `claude plugin marketplace update rigor`, then "
+                    "`claude plugin update rigor@rigor --scope user`; if it stays behind, see docs/INSTALLER.md "
+                    "in https://github.com/seetrex-ai/rigor.")
 
     def out_of_step(self, rules, plugin, expected):
         self.rules({"version": rules})
@@ -272,15 +272,26 @@ class VersionCheck(unittest.TestCase):
 
     def test_intent_the_notice_names_the_older_side_and_its_remedy(self):
         # Decision: "run the installer's update" helps only when the rules are the older
-        # side. When the plugin is, the installer already ran, from another folder than the
-        # one the plugin is read from, and running it again changes nothing: the notice
-        # must send the person to the instructions for that case instead.
+        # side. When the plugin is, the installer already ran and running it again changes
+        # nothing: the notice must give the two `claude plugin` commands that update the
+        # plugin instead. Neither remedy names a folder the plugin is read from: with a
+        # pinned catalog the plugin is a copy in Claude Code's cache, whether the
+        # marketplace was added from GitHub or from a folder.
         for rules, plugin in (("0.1.0", "0.2.0"), ("0.2.0", "0.10.0"), ("0.9.9", "1.0"), ("0.2", "0.2.1"),
                               ("1", "1.0.1"), ("0.2.0", "0.2.0.1"), ("00.1", "0.2.0")):
             self.out_of_step(rules, plugin, self.RULES_OLDER)
             self.out_of_step(plugin, rules, self.PLUGIN_OLDER)  # the same pair, the other way round
         self.assertNotIn("install.py", self.PLUGIN_OLDER)
-        self.assertNotIn("INSTALLER.md", self.RULES_OLDER)
+        self.assertNotIn("claude plugin", self.RULES_OLDER)
+        self.assertIn("`python install.py update`", self.RULES_OLDER)
+        self.assertIn("`claude plugin marketplace update rigor`, then "
+                      "`claude plugin update rigor@rigor --scope user`", self.PLUGIN_OLDER)
+        for remedy in ("`python install.py update`", "`claude plugin marketplace update rigor`",
+                       "`claude plugin update rigor@rigor --scope user`"):
+            self.assertIn(remedy, self.EITHER_OLDER)
+        for text in (self.RULES_OLDER, self.PLUGIN_OLDER, self.EITHER_OLDER):
+            self.assertNotIn("read from", text)
+            self.assertNotIn("added from", text)
         for text in (self.RULES_OLDER, self.PLUGIN_OLDER, self.EITHER_OLDER):
             self.assertTrue(text.isascii() and len(text.format(rules="0.10.0", plugin="0.11.0")) < 450, text)
 

@@ -279,12 +279,12 @@ REQUIRED_PINS = dict(
     + [(pin, "paragraph") for pin in PARAGRAPHS] + [(pin, "fragment") for pin in FRAGMENTS]
     + [(pin, "hook") for pin in HOOK_PINS])
 # Pinned paragraphs that must name clauses of their own text, and how many at least.
-REQUIRED_CLAUSES = {"core.project_files": 22, "core.what_needs_the_user": 7, "core.git": 5,
+REQUIRED_CLAUSES = {"core.project_files": 23, "core.what_needs_the_user": 7, "core.git": 12,
                     "reviewer.material_is_data": 3, "planner.no_modify": 1, "planner.ownership": 3,
-                    "security.untrusted_repositories": 9, "continuity_skill.start_and_close": 7}
+                    "security.untrusted_repositories": 11, "continuity_skill.start_and_close": 7}
 # Pins for which the data must hold edits that the pin catches, and how many at least.
 REQUIRED_CONTROLS = {
-    "core.project_files": 16, "core.what_needs_the_user": 3, "core.git": 1, "core.push_discretion": 3,
+    "core.project_files": 17, "core.what_needs_the_user": 4, "core.git": 6, "core.push_discretion": 4,
     "core.continue_never_covers": 1, "core.never_trivial": 1, "core.denials": 1,
     "core.continue_exception": 4, "core.irreversible_defined": 4, "core.entry_point_followed": 1,
     "core.no_project_file_removes_approval": 1,
@@ -292,7 +292,7 @@ REQUIRED_CONTROLS = {
     "continuity_skill.show_commands": 1, "continuity_skill.content_not_written_by_user": 2,
     "reviewer.material_is_data": 1, "planner.no_modify": 1, "planner.ownership": 1,
     "agents_md.no_my_projects": 1, "template.first_three_only_here": 1, "template.restrict_never_widen": 1,
-    "template.covers_what_you_wrote": 1, "security.untrusted_repositories": 3, "hook.bound": 4}
+    "template.covers_what_you_wrote": 1, "security.untrusted_repositories": 4, "hook.bound": 4}
 # The lists compared term by term, and the least number of terms of each: the acts no
 # general go-ahead covers, the steps still asked for first in a project that is the
 # user's own, and the placeholder folders of the personal example.
