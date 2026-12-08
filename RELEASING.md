@@ -46,21 +46,35 @@ given with the state it was measured in:
   list` shows `Read from: <clone>/plugins/rigor`), so it changes when its
   owner pulls or edits the clone. There is no pin yet to protect anyone.
 - **With the catalog pinned** (`git-subdir` sources with `ref` and `sha`).
-  Measured in review, with the marketplace added from a local clone: the
-  plugin is installed into Claude Code's cache from the pinned commit; it is
-  not read from the clone. A pull then changes the clone's copy of the
-  catalog and of the rule files, not the installed plugin.
+  Measured with Claude Code 2.1.339 on Windows at the first release, with
+  the catalog pinned to `rigor--v0.2.0`, once with the marketplace added
+  from a local clone and once with it added from GitHub
+  (`claude plugin marketplace add seetrex-ai/rigor`): the plugin is
+  installed into Claude Code's cache
+  (`<config>/plugins/cache/rigor/rigor/0.2.0/`) from the pinned commit; it
+  is not read from the clone, and `claude plugin list` names no folder. A pull then changes the clone's copy of the catalog and of the
+  rule files, not the installed plugin. A marketplace added from a clone
+  still points at it: with the clone moved away, `claude plugin list` shows
+  the plugin as `failed to load` and the two update commands exit with `1`.
+  The details are in `docs/INSTALLER.md`, "What goes where".
 
-Not measured yet: what the documented update commands do for such an
-installation once the catalog is pinned. Step 7 of the release procedure
-measures it, and step 8 corrects the documents that describe the earlier
-state.
+Not measured yet: what the documented update commands do when a newer
+release exists. 0.2.0 is the first release, so there was no earlier
+installation to update from; at the same version, `claude plugin
+marketplace update rigor` exits with `0` and `claude plugin update
+rigor@rigor --scope user` exits with `0` and answers that the plugin is
+already at the latest version. Step 7 of the release procedure measures the
+update at the next release, and step 8 corrects the documents if it
+differs from what they say.
 
 ## Before the first release
 
-The catalog uses relative paths (`"source": "./plugins/rigor"`), so there is
-nothing to pin yet. `test_intent_catalog_pins_released_commit` passes in that
-state as long as `RIGOR_RELEASE` is not `1`.
+Until the first release, 0.2.0, the catalog used relative paths
+(`"source": "./plugins/rigor"`), and there was nothing to pin.
+`test_intent_catalog_pins_released_commit` passes in that state as long as
+`RIGOR_RELEASE` is not `1`. Since the follow-up commit of that release the
+catalog is pinned to `rigor--v0.2.0`, and the package tests pass with
+`RIGOR_RELEASE=1`.
 
 ## Commit hygiene (every commit, not only releases)
 
@@ -304,18 +318,24 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    plugin update rigor@rigor --scope user` (the plugin; the installer never
    runs `claude`). Confirm that the `Version:` of `claude plugin list` and
    the `installed version:` of `python install.py status` are both `X.Y.Z`:
-   compare the versions, the plugin being listed proves nothing. (This step
-   has not been exercised yet: no release exists. Correct this file after
-   the first one if it differs.)
+   compare the versions, the plugin being listed proves nothing. (The
+   update itself has not been exercised yet: at the first release, 0.2.0,
+   no machine had a previous version. What was measured then is the fresh
+   installation, both ways, and the update commands at the same version:
+   see "Why releases are pinned". Correct this file after the second
+   release if the update differs.)
 
-8. **Re-check what the documents say about the folder.** These statements
-   were measured with relative sources, before the first release, and a
-   pinned catalog changes where the plugin is read from:
+8. **Re-check what the documents say about the folder and the update.**
+   A pinned catalog changes where the plugin is read from. At the first
+   release these places were rewritten for the pinned catalog, with the
+   fresh installation measured and the update from an earlier version
+   marked as not measured; that mark is what the next release removes or
+   corrects:
 
-   - `README.md`: "Keep the folder where it is" in the Quick start, and the
-     warning under "Install" that the plugin is read from the folder;
-   - `docs/INSTALLER.md`: "A marketplace added from a folder points at that
-     folder" under "What goes where", and the two update procedures under
+   - `README.md`: the Quick start, the note and the warning under
+     "Install", and "Updating" under "Status, update and uninstall";
+   - `docs/INSTALLER.md`: "Where the plugin comes from" and the paragraphs
+     after it under "What goes where", and the two update procedures under
      "Status, update and uninstall";
    - `AGENTS.md`: "Preconditions" and "Update";
    - `docs/FAQ.md`: "I updated and the plugin is still at the old version".
@@ -324,9 +344,10 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    catalog, and for which Claude Code version it was measured.
 
 9. **Tell users.** Nothing reaches them until they update: the new version
-   pulled into the folder their marketplace was added from, then `python
-   install.py update` and the two `claude plugin` update commands of step 7
-   (`docs/INSTALLER.md`, "Status, update and uninstall").
+   pulled into their clone (the folder their marketplace was added from, if
+   it was added from a folder), then `python install.py update` and the two
+   `claude plugin` update commands of step 7 (`docs/INSTALLER.md`, "Status,
+   update and uninstall").
 
 ## If a release is wrong
 

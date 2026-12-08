@@ -25,7 +25,7 @@ Check them before anything else, and stop with a clear message if one fails:
    cd rigor
    ```
 
-   The folder must stay where it is after the installation: the marketplace points at it and, with the catalog as it is today, the plugin is read from it, so moving or deleting it breaks the plugin (for which state this was measured: [installer reference](docs/INSTALLER.md#what-goes-where)). If the copy is in a temporary location (a temporary directory, a download folder that gets cleaned, a scratch checkout), stop and have it moved to a stable place **before** you install anything, then work from there. Tell the person where the folder is and that they must not move or delete it.
+   The folder must stay where it is after the installation: `install.py status`, `update` and `uninstall` are run from it. The plugin itself does not depend on it when the marketplace is added from GitHub, as step 4 of [Install](#install) does: Claude Code installs the plugin into its own cache from the commit the catalog pins. If the person's marketplace was added from the folder instead, the marketplace points at it, and with the folder moved away `claude plugin list` shows the plugin as `failed to load`. Both were measured with Claude Code 2.1.339 on Windows and the catalog pinned to `rigor--v0.2.0` ([installer reference](docs/INSTALLER.md#what-goes-where)). If the copy is in a temporary location (a temporary directory, a download folder that gets cleaned, a scratch checkout), stop and have it moved to a stable place **before** you install anything, then work from there. Tell the person where the folder is and that they must not move or delete it.
 
 2. `python --version` reports Python 3.8 or later. On Linux and macOS the interpreter may be called `python3`; use that name in every command below.
 3. `claude --version` works: the `claude` command is on the `PATH`.
@@ -55,14 +55,16 @@ Check them before anything else, and stop with a clear message if one fails:
 
    Do not add `--with-personal` unless the person asked for the personal preferences file by name (see [The two optional parts](#the-two-optional-parts)). If you add it, add it to the plan of step 1 as well: the plan must be run with the same options.
 
-4. Install the plugin with the two `claude plugin` commands exactly as the installer printed them under "Next step, for YOU to run", with the path as printed:
+4. Install the plugin, with the marketplace added from GitHub:
 
    ```
-   claude plugin marketplace add "<path printed by the installer>"
+   claude plugin marketplace add seetrex-ai/rigor
    claude plugin install rigor@rigor --scope user
    ```
 
-   The installer never runs `claude` itself. If the person prefers to run these two commands themselves, give them the two lines and stop there. If the installer printed a `NOTE` about special characters in the path, quote the path as the shell in use needs.
+   The installer never runs `claude` itself. If the person prefers to run these two commands themselves, give them the two lines and stop there.
+
+   Under "Next step, for YOU to run" the installer prints the same step in another form, with the path of the folder in the first command (`claude plugin marketplace add "<path printed by the installer>"`). That form ties the marketplace to the folder. Use it only if the person asks for it or the machine cannot reach GitHub, and say which form you used; if the installer printed a `NOTE` about special characters in the path, quote the path as the shell in use needs. Never run both forms: after the GitHub form, the folder form exits with `0` and moves the marketplace to the folder (measured). If `claude plugin marketplace list` already shows a marketplace `rigor`, do not add it again: tell the person which source it has and apply [Update](#update).
 
    These two commands themselves add entries to the person's `settings.json` (the marketplace and the enabled plugin). That is Claude Code's own doing and is expected: the rule that you never edit `settings.json` is about editing the file by hand.
 
@@ -101,9 +103,9 @@ Hooks, agents, skills and commands are loaded when a session starts. They appear
 
 ## Update
 
-The marketplace points at the folder it was added from, so first find out where the new version is. `claude plugin list` shows the folder the plugin is read from.
+First find out where the marketplace comes from: `claude plugin marketplace list` shows, for `rigor`, a `Source:` line that begins `GitHub` or one that reads `Folder (<path>)`. `claude plugin list` names no folder: with the pinned catalog the plugin is a copy in Claude Code's cache.
 
-**The new version is in that same folder** (the person ran `git pull` there, or asks you to). From that folder:
+**The source is GitHub, or it is a folder and the new version is in that same folder** (the person ran `git pull` there, or asks you to). From the folder that holds the new version:
 
 ```
 python install.py plan update
@@ -112,15 +114,15 @@ claude plugin marketplace update rigor
 claude plugin update rigor@rigor --scope user
 ```
 
-Show the plan first, as in an installation. The first two commands deal with the rules; the last two refresh the plugin. Then verify as above, comparing the two versions. Nothing updates by itself.
+Show the plan first, as in an installation. The first two commands deal with the rules; the last two refresh the plugin. Then verify as above, comparing the two versions. Nothing updates by itself. An update from an earlier version has not been measured: 0.2.0 is the first release. Measured at the same version, with Claude Code 2.1.339 on Windows: the last two commands exit with `0` and the last one answers `rigor is already at the latest version (0.2.0)`. If the two versions still differ after the four commands, stop and report what each command printed; do not improvise another way.
 
-**The new version is in a different folder.** The four commands above would all exit with `0` and still leave the plugin at the old version, read from the old folder, with a version warning at every session start. Tell the person so, and that the way out removes the marketplace, which uninstalls every plugin installed from it (`rigor-agent-caps` included) and, by the command's own message, deletes their saved data where it can (not verified; the guard's log may be among it). With their go-ahead, from the new folder:
+**The source is a folder, and the new version is in a different folder or the old folder is gone.** Measured before the release 0.2.0, with relative sources: the four commands above all exit with `0` and still leave the plugin at the old version, with a version warning at every session start. With the pinned catalog that has not been measured; what is measured is that the last two commands exit with `1` when the old folder no longer exists. Tell the person so, and that the way out removes the marketplace, which uninstalls every plugin installed from it (`rigor-agent-caps` included) and, by the command's own message, deletes their saved data where it can (not verified; the guard's log may be among it). With their go-ahead, from the new folder:
 
 ```
 python install.py plan update
 python install.py update
 claude plugin marketplace remove rigor
-claude plugin marketplace add "<path printed by the installer>"
+claude plugin marketplace add seetrex-ai/rigor
 claude plugin install rigor@rigor --scope user
 ```
 
@@ -200,7 +202,7 @@ When you finish, tell the person:
 - any `CONFLICT`, `NOTE` or `WARNING` the installer printed, word for word;
 - whether a user-level `CLAUDE.md` exists and, if it does, the quoted passages that overlap with or contradict `rigor-core.md` (or that there are none);
 - the version `python install.py status` shows and the version `claude plugin list` shows for `rigor@rigor`, and whether they are equal;
-- where the package folder is, and that they must not move or delete it, because the marketplace points at it and the plugin is read from it;
+- where the package folder is, and that they must not move or delete it, because `status`, `update` and `uninstall` are run from it, and a marketplace added from that folder points at it;
 - that in a project they have not declared their own the agent will ask before it runs anything, and that they can declare their projects once in their own user-level `CLAUDE.md`, by local folder path, as [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md#telling-the-agent-that-a-project-is-yours) shows (you do not write that declaration);
 - the two optional parts, that you did not install them (or which one they asked for by name), and how to ask for them;
 - that they must start a new Claude Code session (or run `/reload-plugins` in the open one) to see the agents, the skills, the commands and the hooks;

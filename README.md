@@ -15,11 +15,17 @@
 
 The aim is fewer errors, caught earlier; it is not a promise of none. The price is time and tokens: see [What it costs](#what-it-costs).
 
+**Short of time?** [rigor in 60 seconds](docs/IN_60_SECONDS.md) is the whole method on one screen.
+
 [Quick start](#quick-start) · [See it at work](#see-it-at-work) · [Why](#why) · [What it costs](#what-it-costs) · [How it works](#how-it-works) · [Install](#install) · [Documentation](#documentation)
 
 ## Quick start
 
 You need Claude Code, Python 3.8 or later and, on Windows, Git for Windows ([requirements](#requirements-and-compatibility)).
+
+There are two steps, and each gives one half of the package.
+
+**1. The rule files**, which are the method itself. They are installed from a clone, because no plugin command can deliver them:
 
 ```
 git clone https://github.com/seetrex-ai/rigor
@@ -28,14 +34,32 @@ python install.py
 python install.py install
 ```
 
-`python install.py` on its own is a dry run: it prints the plan and writes nothing. `python install.py install` copies two rule files into your Claude Code configuration and prints the next two commands with the path of your folder filled in. Run them as printed:
+`python install.py` on its own is a dry run: it prints the plan and writes nothing. `python install.py install` copies two rule files into your Claude Code configuration. On Linux and macOS the interpreter may be called `python3`.
+
+**2. The plugin**: the agents, the skills, the commands and the hooks. It is installed straight from GitHub:
 
 ```
-claude plugin marketplace add "<path printed by the installer>"
+claude plugin marketplace add seetrex-ai/rigor
 claude plugin install rigor@rigor --scope user
 ```
 
-Then start a **new** Claude Code session and [verify the installation](#verify-the-installation). Keep the folder where it is: today Claude Code reads the plugin from it ([measured for which state](docs/INSTALLER.md#what-goes-where)). On Linux and macOS the interpreter may be called `python3`.
+Claude Code installs the plugin into its own cache at the released version, so the plugin does not depend on your clone (measured with Claude Code 2.1.339 on Windows: [Install](#install)). `install.py` ends by printing two `claude plugin` commands with the path of your folder: they are the other way of doing this step, which ties the marketplace to that folder. Run the two above and skip the first one it prints.
+
+You need both steps. With the plugin and without the rule files, the plugin warns at session start that the method is not in force; the rule files alone bring no agents, skills, commands or hooks.
+
+**3. Declare your own projects, or the agent will ask before running anything in them.** Paste this into your user-level `CLAUDE.md` (`~/.claude/CLAUDE.md` by default), with your own folders in place of the example:
+
+```markdown
+## My projects
+
+These projects are my own:
+
+- `~/code/my-app`
+```
+
+That holds until you remove it; saying it in the conversation ("This project is mine") holds for that session. Those are the two ways the rules accept, and nobody writes the declaration for you: neither the installer nor the agent. Until you have said it, in that project the agent runs no command because a project file asks for it (the Start ritual's `git status` and tests included): it shows you the commands and waits for your go-ahead; and before it first runs the project's own code in a session, even for a task you asked for, it says so once and waits. Name a project by its local folder path, and only when it is yours: [Telling the agent that a project is yours](docs/USER_GUIDE.md#telling-the-agent-that-a-project-is-yours).
+
+Then start a **new** Claude Code session and [verify the installation](#verify-the-installation).
 
 ### Or let your agent install it
 
@@ -239,15 +263,15 @@ The [Quick start](#quick-start) is the whole installation. This is what its two 
 | Step | What you run | What it installs | What it needs |
 |---|---|---|---|
 | 1 | `python install.py`, the plan, which writes nothing; then `python install.py install` | The rules `<config>/rules/rigor-core.md` and `<config>/rules/rigor-agents.md`, and the installer's manifest `<config>/rigor-install.json`. Nothing else. | A copy of the repository on your disk (the clone, or a downloaded and unpacked release) and Python. No plugin command can deliver them. |
-| 2 | The two `claude plugin` commands, which `install.py` prints with the path of your folder filled in and never runs itself | The plugin: agents, skills, commands and hooks. | The same folder, added as a marketplace, and the `claude` command. |
+| 2 | `claude plugin marketplace add seetrex-ai/rigor`, then `claude plugin install rigor@rigor --scope user`. `install.py` never runs `claude` itself. | The plugin: agents, skills, commands and hooks, as a copy in `<config>/plugins/cache/rigor/rigor/<version>/`. Nothing of the rules. | The `claude` command and network access to GitHub, from which Claude Code clones the repository itself. Not your clone. |
 
-With no subcommand `install.py` runs `plan`, and there are no interactive prompts: you read the plan and run it. After step 2, restart Claude Code (or run `/reload-plugins`) so that the open session sees the plugin.
-
-> [!WARNING]
-> A marketplace added this way points at your local copy. Keep it where it is. Measured with the catalog as it is today (plugin sources given as relative paths, before the first release): the plugin is read from that folder, not from a cached copy, so deleting or moving the folder breaks the plugin, and whatever you change in it applies in new sessions. Once a release pins the catalog this has to be measured again ([installer reference](docs/INSTALLER.md#what-goes-where)).
+With no subcommand `install.py` runs `plan`, and there are no interactive prompts: you read the plan and run it. After step 2, restart Claude Code (or run `/reload-plugins`) so that the open session sees the plugin. Then declare your own projects, as in the [Quick start](#quick-start): until you do, the agent shows you the commands a project's files ask for and waits before it runs anything in the project.
 
 > [!NOTE]
-> Adding the marketplace straight from GitHub (`claude plugin marketplace add seetrex-ai/rigor`) has **not been tested** for this repository, and the rule files would still need the clone and `install.py`.
+> **What was measured for step 2.** With Claude Code 2.1.339 on Windows, in an empty configuration directory, and the catalog pinned to the tag `rigor--v0.2.0`: both commands exit with 0; `claude plugin marketplace list` shows `rigor` with a `Source:` line that begins `GitHub`; `claude plugin list` shows `rigor@rigor` with `Version: 0.2.0` and `Status: ✔ enabled`; and the plugin's files are in `<config>/plugins/cache/rigor/rigor/0.2.0/`, identical to `plugins/rigor` at the tag. The plugin is not read from a clone: with the clone moved away afterwards, `claude plugin list` shows the same, and `python install.py status` still works from the moved folder. Not measured: Linux and macOS, and an update from an earlier version, because 0.2.0 is the first release ([Status, update and uninstall](#status-update-and-uninstall)).
+
+> [!WARNING]
+> **If you add the marketplace from your folder instead** (`claude plugin marketplace add "<path of your folder>"`, the command `install.py` prints), the marketplace points at that folder: keep the folder where it is. Measured with the same version and the pinned catalog: the plugin is still installed into Claude Code's cache from the pinned commit and is not read from the folder, so what you pull or change in the folder does not change the installed plugin; but with the folder moved away, `claude plugin list` shows `rigor@rigor` with `Status: ✘ failed to load`, and `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user` exit with 1. Whether a session still loads the plugin in that state was not measured. Do not run that command after step 2 either: measured, it exits with 0 and moves the marketplace `rigor` from GitHub to the folder.
 
 Sample output of every command, the options, the exit codes and exactly what is written: [installer reference](docs/INSTALLER.md). To load the plugin for one session without installing anything: [Try it without installing](docs/INSTALLER.md#try-it-without-installing).
 
@@ -330,7 +354,7 @@ When a user-level `CLAUDE.md` exists in `<config>`, one more line follows, which
 
 `python install.py status` says which rules are installed and whether anyone modified them; `python install.py plan update` and `python install.py plan uninstall` show what an update or a removal would do, without writing.
 
-**Updating.** Bring the new version into the **same folder** the marketplace was added from (`git pull`), and from it run `python install.py update`, then `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`. Then compare the versions as in [Verify the installation](#verify-the-installation). If the new version is in a **different folder**, those three commands all exit with 0, update the rules and leave the plugin at the old version, because the marketplace still points at the folder it was added from: remove the marketplace and add it again from the new folder, with the commands of the [installer reference](docs/INSTALLER.md#status-update-and-uninstall). Nothing updates by itself, and the plugin warns at session start if rules and plugin are at different versions.
+**Updating.** Bring the new version into your clone (`git pull`) and, from it, run `python install.py update`, which refreshes the rules; then `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`, which refresh the plugin. Then compare the versions as in [Verify the installation](#verify-the-installation). Nothing updates by itself, and the plugin warns at session start if rules and plugin are at different versions. An update from an earlier version has **not been measured**, because 0.2.0 is the first release and there is nothing earlier to update from; measured with Claude Code 2.1.339 on Windows, at the same version, both `claude plugin` commands exit with 0 and the second answers `rigor is already at the latest version (0.2.0)`. If you added the marketplace from a folder, that folder is the one to pull into, and a new version in a **different folder** is a separate case: see the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
 **Uninstalling** is `python install.py uninstall`, which removes only what the installer put there and keeps a rule you modified, followed by `claude plugin uninstall rigor@rigor --scope user` and `claude plugin marketplace remove rigor`; that last command uninstalls every plugin installed from the marketplace, so skip it if you still use another one. The details: [installer reference, "Status, update and uninstall"](docs/INSTALLER.md#status-update-and-uninstall).
 
@@ -399,6 +423,7 @@ Before you open a repository that is not yours with the agent, read [Using rigor
 
 | Page | What it answers |
 |---|---|
+| [rigor in 60 seconds](docs/IN_60_SECONDS.md) | What is the method, on one screen: the levels, the review, the hooks, the cost and the install commands? |
 | [User guide](docs/USER_GUIDE.md) | How do I work with the method day to day: opening and closing a session, the levels, review, my decisions, what to do when something goes wrong? |
 | [Installer reference](docs/INSTALLER.md) | What does `install.py` write and never touch, which options and exit codes does it have, how do I update or uninstall, and what are the optional parts? |
 | [What is in the box](docs/COMPONENTS.md) | What does each agent, skill, command, hook and rule file do, and when is it used? |

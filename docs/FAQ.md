@@ -92,15 +92,22 @@ The optional plugin `rigor-agent-caps` is enabled. See [Optional plugin rigor-ag
 
 They are at different versions. The warning says which side is older and what to do about it:
 
-- **"the rules are older"**: run `python install.py update` from the folder the plugin is read from, which is the clone the marketplace was added from.
-- **"the plugin is older"**: the rules were updated from another folder than the one the marketplace was added from, and the plugin is still read from the old one. See the next entry.
+- **"the rules are older"**: run `python install.py update` from a clone of the repository at the plugin's version (`git pull` in yours). The message says "the folder the plugin is read from": it was written before the catalog was pinned, and with the pinned catalog the plugin is a copy in Claude Code's cache, not a folder of yours.
+- **"the plugin is older"**: the rules were updated and the plugin was not. See the next entry.
 - **Neither is named**: a version is not written as dotted numbers, or the two differ only in how they are written, so the hook cannot tell which side is older and gives both remedies.
 
 The exact messages are in the [installer reference](INSTALLER.md#the-version-warning). To check by hand, compare the `Version:` that `claude plugin list` shows for `rigor@rigor` with the `installed version:` of `python install.py status`.
 
 ## I updated and the plugin is still at the old version
 
-The new version is in a different folder from the one the marketplace was added from. The marketplace still points at the old folder and the plugin is read from it, so `python install.py update` brought the rules up, the two `claude plugin` update commands exited with 0 and changed nothing, and the version warning, in its form "the plugin is older", now comes at every start. `claude plugin list` shows the folder under `Read from:`. Either bring the new version into that folder (`git pull` there) and update again, or remove the marketplace and add it again from the new folder; the commands are in the installer reference, under [Update](INSTALLER.md#status-update-and-uninstall).
+`python install.py update` updates the rules only. The plugin is updated by the two commands you run yourself, `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`; run them, start a new session, and compare the `Version:` of `claude plugin list` with the `installed version:` of `python install.py status`. An update from an earlier version has not been measured yet: 0.2.0 is the first release.
+
+Then look at where the marketplace comes from: `claude plugin marketplace list` shows, for `rigor`, a `Source:` line that begins `GitHub` or one that reads `Folder (<path>)`. `claude plugin list` does not show a folder: with the pinned catalog the plugin is a copy in Claude Code's cache (measured with Claude Code 2.1.339 on Windows).
+
+- **The source is a folder, and the new version is in a different folder.** The marketplace still points at the old folder. Before the release 0.2.0 this was measured to leave the plugin at the old version with every command exiting with 0; with the pinned catalog it has not been measured. Either bring the new version into that folder (`git pull` there) and update again, or remove the marketplace and add it again from GitHub.
+- **The source is a folder, and the folder was moved or deleted.** Measured with the folder moved away: `claude plugin list` shows `Status: ✘ failed to load` and both update commands exit with 1. Put the folder back, or remove the marketplace and add it again from GitHub.
+
+The commands for both are in the installer reference, under [Update](INSTALLER.md#status-update-and-uninstall).
 
 ## The plugin warns that its rule files are not installed
 

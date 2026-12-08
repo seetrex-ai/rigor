@@ -119,7 +119,7 @@ The package ships no settings file, and the installer does not install or mentio
 
 ### Versions
 
-`rules/VERSION`, both `plugin.json` files and both plugin entries of `.claude-plugin/marketplace.json` must hold the same version (`test_intent_versions_agree`). The version is what the rules and the plugin are compared by, and for a plugin installed into Claude Code's cache (what a pinned catalog gives) a user gets a new copy only when it changes; a plugin read from a marketplace added from a local folder, as today, follows the files of that folder whatever the version says. So the version is bumped by maintainers, at release time, and never in a contribution. See [RELEASING.md](RELEASING.md).
+`rules/VERSION`, both `plugin.json` files and both plugin entries of `.claude-plugin/marketplace.json` must hold the same version (`test_intent_versions_agree`). The version is what the rules and the plugin are compared by, and for a plugin installed into Claude Code's cache (what a pinned catalog gives) a user gets a new copy only when it changes; before the release 0.2.0, when the catalog used relative paths, a plugin read from a marketplace added from a local folder followed the files of that folder whatever the version said. So the version is bumped by maintainers, at release time, and never in a contribution. See [RELEASING.md](RELEASING.md).
 
 ### No private strings
 
