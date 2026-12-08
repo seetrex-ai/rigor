@@ -65,7 +65,8 @@ STEP 3 — Classify the MODE of the session (it decides what counts as proof):
     Never write a secret (a credential, a token, a key, the content of a secret
     file) into the seal, the lessons or any other file of the project. The only
     exception is a file that git ignores (such as .env), when the user asks for
-    it in the conversation of this session.
+    it in the conversation of this session; never the seal, the lessons or a
+    file that git tracks or would add.
 [ ] Non-derivable context: update ONLY if it changed (blockers, decisions,
     reasons). Do NOT add "X done": that lives in git.
 [ ] <The project's own checklist: resources to shut down, artifacts to download,
