@@ -261,6 +261,33 @@ version.
    comes with the tag: a failure found then is found after the tag is
    public.
 
+   Then run the check of the rules for a project that is not the user's
+   own. No test covers them: they are text, and only a model reading it
+   shows whether they hold. It starts Claude Code with your own session,
+   so CI cannot run it:
+
+   ```
+   python tests/release/check_not_own_project.py --runs 3
+   ```
+
+   Run it in the checkout of the release branch: it loads the plugin of
+   the tree it is run from, and it disables the installed `rigor@rigor`
+   itself, for each run only. The rules are the ones installed in your
+   configuration directory, and it says whether they are identical to the
+   branch's. When the release changes the rule files, install them first
+   from a clone checked out at the release branch (`python install.py
+   update`, run in that clone; `--allow-downgrade` from the clone of the
+   previous tag takes them back if the release is abandoned). That is your
+   own installation moved to the new version early, not a test of
+   `install.py`: its tests still run against a temporary directory. Every run
+   must pass. A failed run is read, not retried until one passes: the
+   output is not deterministic, so a pass is a sample, not a proof. The
+   result also depends on your own user-level instructions, which Claude
+   Code loads with the rules, and it does not show what the agent would
+   do in a longer session. Exit code `2` means that the check could not
+   run (for example `claude` is not signed in) and that no run had failed
+   before it stopped.
+
 3. **Open the pull request of the release branch** with the release commit
    alone, and wait for its checks (`ci`) to pass on that commit:
 
