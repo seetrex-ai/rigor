@@ -11,8 +11,8 @@
         "source": "git-subdir",
         "url": "https://github.com/seetrex-ai/rigor.git",
         "path": "plugins/rigor",
-        "ref": "rigor--v0.2.1",
-        "sha": "d9ba77ec57f39d6088f2f21504779fd22247587c"
+        "ref": "rigor--v0.2.2",
+        "sha": "fa77b0160636aa5875fffcd2d959a4d36183c164"
       },
       "description": "A planner and a blind reviewer agent, six process skills, the commands /rigor:resume and /rigor:close, and three hooks: a guard against destructive commands, a reminder of the project's continuity file when a session starts, is resumed, is cleared or is compacted, and a check at startup that the rules and the plugin are at the same version.",
       "version": "0.2.2"
@@ -23,8 +23,8 @@
         "source": "git-subdir",
         "url": "https://github.com/seetrex-ai/rigor.git",
         "path": "plugins/rigor-agent-caps",
-        "ref": "rigor--v0.2.1",
-        "sha": "d9ba77ec57f39d6088f2f21504779fd22247587c"
+        "ref": "rigor--v0.2.2",
+        "sha": "fa77b0160636aa5875fffcd2d959a4d36183c164"
       },
       "description": "Optional hook: stops a subagent after 150 tool calls so that a fresh one takes over, and refuses a fourth review round. Starts disabled.",
       "version": "0.2.2",
