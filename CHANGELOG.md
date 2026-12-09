@@ -2,6 +2,18 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## 0.3.0
+
+**Plugin**
+
+- The two agent caps run inside the plugin `rigor`, for every user, as a fourth hook (`agent_caps.py`, before every tool call), and they no longer deny anything. Launching a review labeled round 4 or later is answered `ask`, whatever the permission mode: Claude Code asks you to confirm, and approving that prompt is the explicit authorization the rule requires for a round beyond the cap. A subagent that goes past 150 tool calls keeps its tools and receives a handover reminder in its own context, at call 151 and every 25 calls after. The main session is never counted. The cost is one more process per tool call, about 130 ms measured on Windows. What has been measured of the prompt, and what has not (the terminal's own dialog, the mode `plan`), is in the [user guide](docs/USER_GUIDE.md#9-subagents-and-long-work) and under [Hooks](docs/COMPONENTS.md#hooks).
+- The optional plugin `rigor-agent-caps` is retired: its entry is out of the catalog and its files are gone. Before, it was off by default, it denied every further tool to a subagent past 150 calls, and it denied a review round beyond the third even when you had authorized it. If you had it installed, the update leaves it listed as `failed to load`, and one command removes it: [If you had rigor-agent-caps installed](docs/INSTALLER.md#if-you-had-rigor-agent-caps-installed).
+
+**Documents**
+
+- `AGENTS.md`: the optional part is now the personal preferences file alone; the prompt of the agent caps is the person's to answer, never the agent's to work around by relabeling or retrying the launch; "Update" says what to do with a retired `rigor-agent-caps`.
+- `RELEASING.md`: a change to the catalog's list of plugins, or to what the description of a plugin promises, reaches `main` only in the release that moves the pin.
+
 ## 0.2.2
 
 **Rules**

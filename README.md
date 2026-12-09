@@ -2,7 +2,7 @@
   <img src="docs/assets/banner.svg" width="100%" alt="rigor: a working method for Claude Code. Classify by risk, plan with an independent agent, build with tests, blind review with evidence, done when proven.">
 </h1>
 
-[![ci](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml?query=branch%3Amain) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![version: 0.2.1](https://img.shields.io/badge/version-0.2.2-blue)](rules/VERSION)
+[![ci](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml?query=branch%3Amain) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![version: 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)](rules/VERSION)
 
 **rigor is a working method for Claude Code, packaged so that it installs in minutes.** It is for people who let a coding agent do real work and want that work planned, reviewed and proven in proportion to its risk, and not more.
 
@@ -333,8 +333,8 @@ Depending on where you start from:
 ```
 rigor status
   config directory:   <config>
-  repository version: 0.2.2
-  installed version:  0.2.2
+  repository version: 0.3.0
+  installed version:  0.3.0
 Rule files:
   unmodified       <config>/rules/rigor-agents.md
   unmodified       <config>/rules/rigor-core.md
