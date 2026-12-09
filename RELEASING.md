@@ -71,6 +71,12 @@ Measured again at the third release, 0.2.2, from 0.2.1, with Claude Code
 2.1.340 on Windows: the same answers, with the marketplace added from
 GitHub and with it added from a clone that was then moved to the new
 version (the second in a temporary configuration directory).
+Measured again at the fourth release, 0.3.0, with Claude Code 2.1.340 on
+Windows, in temporary configuration directories: from 0.2.2 with the
+marketplace added from a clone that was then moved to the new version, and
+with the marketplace added from GitHub, where the plugin had been installed
+from the tag of the previous release (its files at 0.2.1) and the
+marketplace was then left to follow `main`. Both ended at `Version: 0.3.0`.
 Step 7 of the release procedure measures the update at each release, and
 step 8 corrects the documents if it differs from what they say.
 
@@ -459,7 +465,9 @@ change is opened. The first alone is not enough: without the second,
    and, with the marketplace added from GitHub, the rules went from
    `installed version:  0.2.0` to `0.2.1`; see "Why releases are pinned".
    At the third release, 0.2.2, from 0.2.1, with Claude Code 2.1.340 on
-   Windows, both ways ended at `Version: 0.2.2` again.
+   Windows, both ways ended at `Version: 0.2.2` again. At the fourth
+   release, 0.3.0, both ways ended at `Version: 0.3.0`, in temporary
+   configuration directories.
    Linux and macOS were not measured. Correct this file if a later update
    differs.)
 
@@ -482,6 +490,18 @@ change is opened. The first alone is not enough: without the second,
    GitHub. `AGENTS.md` is pinned text: update its pin in
    `tests/package/instruction_pins.json` and regenerate the instruction
    manifest in the same commit.
+
+   Measured at the release 0.3.0, with Claude Code 2.1.340 on Windows, in
+   a temporary configuration directory, with the marketplace added from
+   GitHub at the tag of the previous release, `rigor-agent-caps` installed
+   and enabled, and the marketplace then left to follow `main`: after
+   `claude plugin marketplace update rigor` the old plugin was listed as
+   `failed to load` with `Error: Plugin rigor-agent-caps not found in
+   marketplace rigor`, and `claude plugin uninstall rigor-agent-caps@rigor
+   --scope user` removed it. Not measured: that its `PreToolUse` hook no
+   longer runs in a session, and what an interactive session shows while
+   it is still listed (the temporary configuration has no signed-in
+   session).
 
 8. **Re-check what the documents say about the folder and the update.**
    A pinned catalog changes where the plugin is read from. At the first
