@@ -67,6 +67,10 @@ rigor@rigor --scope user` answers `Plugin "rigor" updated from 0.2.0 to
 added from GitHub and with it added from a clone that was then pulled;
 `claude plugin list` then shows `Version: 0.2.1`. At the same version the
 second command answers that the plugin is already at the latest version.
+Measured again at the third release, 0.2.2, from 0.2.1, with Claude Code
+2.1.340 on Windows: the same answers, with the marketplace added from
+GitHub and with it added from a clone that was then moved to the new
+version (the second in a temporary configuration directory).
 Step 7 of the release procedure measures the update at each release, and
 step 8 corrects the documents if it differs from what they say.
 
@@ -422,6 +426,8 @@ version.
    with Claude Code 2.1.339 on Windows: both ways ended at `Version: 0.2.1`
    and, with the marketplace added from GitHub, the rules went from
    `installed version:  0.2.0` to `0.2.1`; see "Why releases are pinned".
+   At the third release, 0.2.2, from 0.2.1, with Claude Code 2.1.340 on
+   Windows, both ways ended at `Version: 0.2.2` again.
    Linux and macOS were not measured. Correct this file if a later update
    differs.)
 
@@ -448,6 +454,21 @@ version.
    it was added from a folder), then `python install.py update` and the two
    `claude plugin` update commands of step 7 (`docs/INSTALLER.md`, "Status,
    update and uninstall").
+
+   Nothing in the package announces a new version: the version hook only
+   compares the rules and the plugin installed on the user's machine, and
+   makes no network call. So, once CI has passed on `main`, publish a
+   GitHub Release on the tag, with the section of `CHANGELOG.md` and the
+   update commands; whoever watches the repository's releases is told by
+   GitHub:
+
+   ```
+   gh release create rigor--vX.Y.Z --repo <owner>/<repo> --verify-tag --title "rigor X.Y.Z" --notes-file <file>
+   ```
+
+   `--verify-tag` makes the command fail instead of creating a tag: the
+   tag is the one step 6 pushed. A Release can be edited or deleted
+   without touching the tag. First done at the third release, 0.2.2.
 
 ## If a release is wrong
 
