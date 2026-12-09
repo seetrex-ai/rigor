@@ -11,9 +11,9 @@ def run(payload, home, **variables):
     env = dict(os.environ, USERPROFILE=home, HOME=home, CLAUDE_CONFIG_DIR=os.path.join(home, "config"),
                CLAUDE_PLUGIN_DATA=os.path.join(home, "data"))
     env.update(variables)
-    raw = payload if isinstance(payload, str) else json.dumps(payload)
-    p = subprocess.run([sys.executable, HOOK], input=raw.encode("utf-8"), capture_output=True, env=env,
-                       timeout=TIMEOUT)
+    raw = payload if isinstance(payload, (str, bytes)) else json.dumps(payload)  # bytes go in as they are
+    p = subprocess.run([sys.executable, HOOK], input=raw if isinstance(raw, bytes) else raw.encode("utf-8"),
+                       capture_output=True, env=env, timeout=TIMEOUT)
     out = p.stdout.decode("utf-8")
     # Whatever the test is about: the hook asks or reminds, and never refuses a call.
     if decision(out) not in (None, "ask") or p.stderr:
@@ -84,6 +84,38 @@ class Caps(unittest.TestCase):
         for i in range(160):
             self.assertEqual(self.call(), (0, ""), i)
         self.assertEqual(self.files(), [])  # and never counted
+
+    def test_an_empty_agent_id_is_the_main_session(self):
+        # An agent_id that says nothing ("", 0, [], null) names no subagent: no state, no output.
+        empty = ("", 0, [], None, False, {})
+        for agent in empty:
+            for i in range(3):
+                self.assertEqual(self.call(agent_id=agent), (0, ""), (agent, i))
+        self.assertEqual(self.files(), [])
+        # nor is it reminded where a counter with the name such an id would get stands at the cap
+        for agent in empty:
+            self.seed(150, agent=agent_caps.safe(agent))
+        seeded = self.files()
+        self.assertEqual(len(seeded), len(set(map(agent_caps.safe, empty))))
+        for agent in empty:
+            self.assertEqual(self.call(agent_id=agent), (0, ""), agent)
+        self.assertEqual(self.files(), seeded)
+        self.assertEqual([os.path.getsize(os.path.join(self.home, f)) for f in seeded], [150] * len(seeded))
+
+    def test_a_call_without_session_id_is_counted_under_nosession(self):
+        payload = {"agent_id": "a1", "tool_name": "Bash", "tool_input": {}}
+        self.assertEqual(run(payload, self.home), (0, ""))
+        nosession = os.path.join("data", "state", "nosession", "a1.count")
+        self.assertEqual(self.files(), [nosession])
+        # a session that is literally named "s1" has its own counter
+        self.assertEqual(self.call(agent_id="a1", session_id="s1"), (0, ""))
+        named = os.path.join("data", "state", "s1", "a1.count")
+        self.assertEqual(self.files(), [nosession, named])
+        self.seed(150, session="nosession")
+        rc, out = run(payload, self.home)
+        self.assertEqual(rc, 0)
+        self.assertEqual(answer(out), {"hookEventName": "PreToolUse", "additionalContext": REMINDER % 151})
+        self.assertEqual([os.path.getsize(os.path.join(self.home, f)) for f in (nosession, named)], [151, 1])
 
     def test_subagent_is_reminded_after_150(self):
         for i in range(150):
@@ -223,6 +255,19 @@ class Caps(unittest.TestCase):
         self.assertTrue(asked(self.spawn("Blind review round 4", "after round 1")))
         self.assertFalse(asked(self.spawn("Blind review", "x" * 300 + " round 4")))
         self.assertTrue(asked(self.spawn("Blind review", "this is round 4")))
+        # The window is the first 300 characters of the prompt, to the character: a label that
+        # ends at the 300th is seen, one whose number is the 301st is not.
+        inside, across = "x" * 292 + " round 4", "x" * 293 + " round 4"
+        self.assertEqual((len(inside), len(across)), (300, 301))
+        self.assertTrue(asked(self.spawn("Blind review", inside)))
+        self.assertTrue(asked(self.spawn("Blind review", inside + " and more text after the window")))
+        self.assertFalse(asked(self.spawn("Blind review", across)))
+        # and a number cut by the end of the window is read as far as the window goes
+        self.assertFalse(asked(self.spawn("Blind review", "x" * 292 + " round 12")))
+        self.assertTrue(asked(self.spawn("Blind review", "x" * 291 + " round 12")))
+        # the stem is looked for in the same window
+        self.assertTrue(asked(self.spawn("Round 4", "x" * 293 + " review")))
+        self.assertFalse(asked(self.spawn("Round 4", "x" * 294 + " review")))
 
     def test_round_3_and_unlabelled_allowed(self):
         self.assertFalse(asked(self.spawn("Blind review round 3")))
@@ -305,10 +350,20 @@ class Caps(unittest.TestCase):
             f.write("not a folder")
         self.variables = {"CLAUDE_PLUGIN_DATA": os.path.join(self.home, "file")}
         self.assertEqual(answer(self.call(**launch)[1]), only_ask)
-        # nor is the count lost to an input the round check cannot read
-        self.variables = {}
-        self.assertEqual(self.call(agent_id="a2", tool_name="Agent", tool_input="not an object"), (0, ""))
+
+    def test_round_check_error_keeps_the_count_and_the_reminder(self):
+        # The other way round: an input the round check cannot read loses neither the count...
+        unreadable = {"tool_name": "Agent", "tool_input": "not an object"}
+        self.assertEqual(self.call(agent_id="a2", **unreadable), (0, ""))
         self.assertEqual(os.path.getsize(os.path.join(self.home, "data", "state", "s1", "a2.count")), 1)
+        # ...nor a reminder that is due, which goes out alone, with no decision
+        self.seed(150)
+        rc, out = self.call(agent_id="a1", **unreadable)
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "additionalContext": REMINDER % 151}})
+        self.assertEqual(self.call(agent_id="a1", **unreadable), (0, ""))  # call 152
+        self.assertEqual(os.path.getsize(os.path.join(self.home, "data", "state", "s1", "a1.count")), 152)
 
     def counters(self, *folder):
         found = []
@@ -333,6 +388,24 @@ class Caps(unittest.TestCase):
     def test_bad_input_fails_open(self):
         self.assertEqual(run("not json", self.home), (0, ""))
         self.assertEqual(run("[]", self.home), (0, ""))
+
+    def test_input_that_is_not_utf8_is_still_answered(self):
+        # A byte that is not UTF-8 inside a string value does not silence the hook.
+        def raw(**kw):
+            payload = {"session_id": "s1", "tool_name": "Agent", "tool_input": {
+                "description": "Blind review round 4", "prompt": "see the file BADBYTE.txt"}}
+            payload.update(kw)
+            data = json.dumps(payload).encode("utf-8").replace(b"BADBYTE", b"caf\xe9 \xff\xfe")
+            with self.assertRaises(UnicodeDecodeError):
+                data.decode("utf-8")
+            return data
+        rc, out = run(raw(), self.home)
+        self.assertEqual((rc, answer(out)), (0, {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                                 "permissionDecisionReason": REASON % 4}))
+        self.seed(150)
+        rc, out = run(raw(agent_id="a1", tool_name="Read", tool_input={"file_path": "BADBYTE"}), self.home)
+        self.assertEqual((rc, answer(out)), (0, {"hookEventName": "PreToolUse",
+                                                 "additionalContext": REMINDER % 151}))
 
     # Names of the state files.
 

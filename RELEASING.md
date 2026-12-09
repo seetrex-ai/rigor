@@ -209,6 +209,32 @@ and the plugin at the old one, the version warning at every session start,
 and `claude plugin update` answers that the plugin is already at the latest
 version.
 
+Between releases the catalog on `main` describes the pinned release, not
+the tree next to it: users read the catalog from `main` and the plugin files
+from the commit the catalog pins. So a change to the catalog's list of
+plugins (an entry added or taken out), or to what the description of a
+plugin promises, reaches `main` only in the release that moves the pin: its
+commits sit on the release branch, under the release commit, and land in
+the one push of step 6. Landed earlier, the catalog would promise what the
+pinned commit does not hold. The case that set the rule is the change that
+moves the agent caps into the plugin `rigor`: it takes the entry of
+`rigor-agent-caps` out of the catalog and describes four hooks, while
+`rigor--v0.2.2` pins a plugin `rigor` with three hooks and no caps. With
+that catalog on `main` before the pin moves, a user who has
+`rigor-agent-caps` and updates the marketplace is left without the caps of
+the old plugin (measured with a marketplace added from a folder; see
+step 7) and gets none from `rigor` 0.2.2, and the documents that say its
+two caps run inside the plugin `rigor` are false for that user.
+
+A change that touches only the code of `tests/package` may land on `main`
+before the release, and the test code a change needs must: a pull request
+is tested with the base branch's `tests/package` code. For the change above
+that is two commits, `test(package): accept the agent caps inside the
+plugin rigor` and `test(package): the address mask reads wrapped pin text
+as it reads`, both on `main` before the pull request that carries the
+change is opened. The first alone is not enough: without the second,
+`test_intent_package_has_no_private_strings` fails on the new pins.
+
 1. **Bump the version in the three places**, in one commit, the release
    commit, on a release branch cut from `main` (`release-X.Y.Z`):
    - `rules/VERSION`
@@ -290,8 +316,10 @@ version.
    run (for example `claude` is not signed in) and that no run had failed
    before it stopped.
 
-3. **Open the pull request of the release branch** with the release commit
-   alone, and wait for its checks (`ci`) to pass on that commit:
+3. **Open the pull request of the release branch** without the pin commit:
+   the release commit, on top of the commits of any change that travels
+   with this release (see the rule at the top of this procedure), and wait
+   for its checks (`ci`) to pass on the release commit:
 
    ```
    git push origin release-X.Y.Z
@@ -428,8 +456,10 @@ version.
    Linux and macOS were not measured. Correct this file if a later update
    differs.)
 
-   At the release that takes the entry of `rigor-agent-caps` out of the
-   catalog, measure one thing more, on an installation that has
+   The entry of `rigor-agent-caps` leaves the catalog on `main` in the
+   release that carries that change, not before it (see the rule at the top
+   of this procedure). At that release, measure one thing more, on an
+   installation that has
    `rigor-agent-caps` 0.2.2 installed and enabled, with the marketplace
    added from GitHub: that after `claude plugin marketplace update rigor`
    the old plugin is listed as `failed to load` and its hook, a
