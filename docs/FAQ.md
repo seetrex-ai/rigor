@@ -37,7 +37,7 @@ In the folder form of the marketplace command, `install.py` prints the path of t
 
 ## I removed the marketplace and another plugin disappeared
 
-Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace: the plugin `rigor` and, if you still had it, the retired `rigor-agent-caps`. Skip that command if you still use the plugin. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
+Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Skip that command if you still use the plugin. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
 
 ## The rules and my own CLAUDE.md say different things
 
@@ -89,7 +89,7 @@ Nothing was saved beyond the last time the Close ritual ran: the agent cannot kn
 
 The prompt is there on purpose. The rules cap a task at three review rounds, and there is no fourth unless you explicitly authorize one. A hook of the plugin holds that cap by asking: when the agent launches a review labeled "review round N" with N above 3, Claude Code asks you to confirm, and approving the prompt is that authorization. The hook answers `ask` whatever the permission mode; what Claude Code does with that answer is measured as the next paragraph says. The hook recognizes the round by its label and cannot know what you said in the conversation, so it asks even when you have already authorized the round there. Nothing has to be disabled.
 
-If you decline, the round is not launched and the agent is told to report to you what was measured and which findings remain open. In an unattended run (`claude -p`) nobody can answer, so the launch does not happen and the agent is told the same. Measured with Claude Code 2.1.340 on Windows: unattended, in the permission modes `default`, `auto`, `acceptEdits`, `dontAsk` and `bypassPermissions`; and with the prompt answered by a program through Claude Code's permission-prompt protocol (`--permission-prompt-tool stdio`), in `default`, `auto` and `bypassPermissions`: the launch arrives as a permission request that carries the hook's reason, approving it launches the round, declining it does not, and a review labeled round 3 brings no request. The dialog of the terminal itself has not been measured, nor has the mode `plan`. More in the [user guide, section 9](USER_GUIDE.md#9-subagents-and-long-work).
+If you decline, the round is not launched and the agent receives your refusal, not the hook's reason: that it must not relabel or retry the round is then held by the rules' own text on denials (`rules/rigor-core.md`, "Denials": a denial is not worked around), not by the hook. In an unattended run (`claude -p`) nobody can answer, so the launch does not happen and the agent does receive the hook's reason, which tells it not to relabel or retry the launch and to report to you what was measured and which findings remain open. Measured with Claude Code 2.1.340 on Windows: unattended, in the permission modes `default`, `auto`, `acceptEdits`, `dontAsk` and `bypassPermissions`; and with the prompt answered by a program through Claude Code's permission-prompt protocol (`--permission-prompt-tool stdio`), in `default`, `auto` and `bypassPermissions`: the launch arrives as a permission request that carries the hook's reason, approving it launches the round, declining it does not and leaves the agent with the refusal alone, without the hook's reason, and a review labeled round 3 brings no request. The dialog of the terminal itself has not been measured, nor has the mode `plan`. More in the [user guide, section 9](USER_GUIDE.md#9-subagents-and-long-work).
 
 ## The plugin warns that rules and plugin are out of step
 
@@ -114,13 +114,13 @@ The commands for both are in the installer reference, under [Update](INSTALLER.m
 
 ## rigor-agent-caps is listed as failed to load
 
-`rigor-agent-caps` was an optional plugin of this marketplace and is retired: its two caps now run in a hook of the plugin `rigor`, which asks and reminds and never denies. If you had it installed or enabled, then after `claude plugin marketplace update rigor` the command `claude plugin list` shows it as `failed to load`, with `Plugin rigor-agent-caps not found in marketplace rigor`, and its hook no longer runs (measured with another kind of hook than the one it had: see the note below). Remove it, with the scope `claude plugin list` shows for it:
+`rigor-agent-caps` was an optional plugin of this marketplace and is retired: its two caps now run in a hook of the plugin `rigor`, which asks and reminds and never denies. If you had it installed or enabled, then after `claude plugin marketplace update rigor` the command `claude plugin list` shows it as `failed to load`, with an error that says the plugin is not found in the marketplace, and its hook no longer runs (measured with a marketplace added from a folder, with other names than the real ones and with a `SessionStart` hook, another kind than the one it had: see the note below). Remove it, with the scope `claude plugin list` shows for it:
 
 ```
 claude plugin uninstall rigor-agent-caps@rigor --scope <scope>
 ```
 
-Measured with Claude Code 2.1.340 on Windows, with the marketplace added from a folder and a `SessionStart` hook; not measured with the marketplace added from GitHub, nor with a `PreToolUse` hook, which is what the retired plugin had. The details: [If you had rigor-agent-caps installed](INSTALLER.md#if-you-had-rigor-agent-caps-installed).
+Measured with Claude Code 2.1.340 on Windows, with a marketplace added from a folder, a throwaway marketplace and plugins under other names (the error read `Plugin caps not found in marketplace probe`) and a `SessionStart` hook; not measured with the real names, with the marketplace added from GitHub, nor with a `PreToolUse` hook, which is what the retired plugin had. The details: [If you had rigor-agent-caps installed](INSTALLER.md#if-you-had-rigor-agent-caps-installed).
 
 ## The plugin warns that its rule files are not installed
 

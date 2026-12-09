@@ -177,7 +177,7 @@ One measurement, to show the size of the difference. It is a single run per cell
 What the method does avoid is spending that buys no quality:
 
 - **No process on trivial work.** A trivial task takes no plan and no reviewer, and the rules tell the agent not to delegate out of habit, because every handoff loses detail.
-- **A cap of three review rounds.** There is no fourth round unless you explicitly authorize one. A hook of the plugin holds the cap by asking: when a review labeled as round 4 or later is launched, Claude Code asks you to confirm, and approving that prompt is the authorization.
+- **A cap of three review rounds.** There is no fourth round unless you explicitly authorize one. A hook of the plugin holds the cap by asking: when a review labeled as round 4 or later is launched, Claude Code asks you to confirm, and approving that prompt is the authorization (what has been measured of that prompt: [user guide, section 9](docs/USER_GUIDE.md#9-subagents-and-long-work)).
 - **A trend stop.** When a round brings at least one confirmed Critical finding and no fewer than the round before, the agent stops fixing and the decision goes to you.
 - **Handover of long-running agents.** A subagent past about 150 calls or about 250k of context hands over what it has to a new agent, because a long agent carries its whole history in every call and works worse. The same hook reminds a subagent of it at call 151 and every 25 calls after; it stops nothing.
 

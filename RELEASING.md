@@ -199,9 +199,11 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
 
 ## Release procedure
 
-`X.Y.Z` is the new version. A release is two commits on a release branch,
+`X.Y.Z` is the new version. A release adds two commits on a release branch,
 the release commit (steps 1 to 3) and the pin commit on top of it (step 5),
-and they reach `main` together (step 6). `main` must never hold the first
+and they reach `main` together (step 6); when a change travels with the
+release (next paragraph), its commits are under them on the branch and
+land in the same push. `main` must never hold the first
 without the second: its catalog would then say `X.Y.Z` while still pinning
 the previous tag. Measured with the catalog at 0.2.1 pinned to
 `rigor--v0.2.0`: a user who installs then gets the rules at the new version
@@ -222,7 +224,8 @@ moves the agent caps into the plugin `rigor`: it takes the entry of
 `rigor--v0.2.2` pins a plugin `rigor` with three hooks and no caps. With
 that catalog on `main` before the pin moves, a user who has
 `rigor-agent-caps` and updates the marketplace is left without the caps of
-the old plugin (measured with a marketplace added from a folder; see
+the old plugin (measured with a marketplace added from a folder, under
+other names and with a `SessionStart` hook; see
 step 7) and gets none from `rigor` 0.2.2, and the documents that say its
 two caps run inside the plugin `rigor` are false for that user.
 
@@ -340,7 +343,8 @@ change is opened. The first alone is not enough: without the second,
    ```
 
    One tag covers the rules and the plugin: they are versioned together. The tag is
-   pushed in step 6, together with the two commits.
+   pushed in step 6, together with the two commits of the release and any
+   commits under them.
 
 5. **Pin the catalog in a second commit on the release branch**, the pin
    commit, on top of the release commit. Get the commit the tag points to
@@ -384,7 +388,9 @@ change is opened. The first alone is not enough: without the second,
    else.
 
 6. **Check the pinned catalog, then land the two commits and the tag
-   together.** On the pin commit:
+   together.** The two commits are the release commit and the pin commit;
+   the commits of a change that travels with the release are under them on
+   the branch and land in the same push. On the pin commit:
 
    ```
    RIGOR_RELEASE=1 RIGOR_RELEASE_FINAL=1 python -m unittest discover -s tests/package
@@ -411,7 +417,8 @@ change is opened. The first alone is not enough: without the second,
    the pin commit is its child.
 
    Push the pin commit to the pull request and wait for its checks. Then
-   land the two commits and the tag in one push:
+   land the two commits, with any commits under them, and the tag in one
+   push:
 
    ```
    git push --atomic origin release-X.Y.Z:main rigor--vX.Y.Z
@@ -469,8 +476,12 @@ change is opened. The first alone is not enough: without the second,
    before that release, with Claude Code 2.1.340 on Windows, is the same
    with a marketplace added from a folder and a `SessionStart` hook. Write
    the result into `docs/INSTALLER.md`, "If you had rigor-agent-caps
-   installed", and into the entry of `docs/FAQ.md` about the plugin listed
-   as `failed to load`.
+   installed", into the entry of `docs/FAQ.md` about the plugin listed
+   as `failed to load`, and into the Update section of `AGENTS.md`, which
+   carries the same sentence, not measured with a marketplace added from
+   GitHub. `AGENTS.md` is pinned text: update its pin in
+   `tests/package/instruction_pins.json` and regenerate the instruction
+   manifest in the same commit.
 
 8. **Re-check what the documents say about the folder and the update.**
    A pinned catalog changes where the plugin is read from. At the first

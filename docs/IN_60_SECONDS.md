@@ -43,7 +43,7 @@ A Critical or Important finding counts only with executable evidence: a failing 
 - **Command guard.** Denies a small set of destructive commands and the reading of secret files, and asks you to confirm the git commands that discard uncommitted changes, delete untracked files or drop a stash, and any command it could not analyse. A seatbelt, not a sandbox: [The command guard](COMMAND_GUARD.md).
 - **Continuity reminder.** When a session starts, is resumed, is cleared or is compacted, it points the agent at the project's `tasks/CONTINUITY.md` and hands it the seal, as data: [Session continuity](../README.md#session-continuity).
 - **Version check.** At startup, it warns when the rules and the plugin are at different versions, or when the rule files are not installed: [The version warning](INSTALLER.md#the-version-warning).
-- **Agent caps.** Before every tool call. It asks you to confirm when a review labeled as round 4 or later is launched, and reminds a subagent past 150 tool calls to hand over. It never denies a call: [Hooks](COMPONENTS.md#hooks).
+- **Agent caps.** Before every tool call. It asks you to confirm when a review labeled as round 4 or later is launched, and reminds a subagent past 150 tool calls to hand over. It never denies a call (what has been measured of that prompt: [Hooks](COMPONENTS.md#hooks)).
 
 ## What it costs
 

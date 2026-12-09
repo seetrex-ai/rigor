@@ -257,7 +257,7 @@ claude plugin update rigor@rigor --scope user
 
 The first command refreshes the rules to the version of the folder; the other two, which you run yourself, refresh the plugin. Then compare the versions: `claude plugin list` and `python install.py status` must show the same one. Nothing updates by itself: in Claude Code, automatic updating is off by default for marketplaces other than the official ones. If the rules and the plugin end up at different versions, the plugin warns about it when a session starts ([The version warning](#the-version-warning)).
 
-If you had the plugin `rigor-agent-caps` installed, the update of the marketplace leaves it listed as `failed to load`, and it is removed with one more command: [If you had rigor-agent-caps installed](#if-you-had-rigor-agent-caps-installed).
+If you had the plugin `rigor-agent-caps` installed, the update of the marketplace leaves it listed as `failed to load`, and it is removed with one more command (measured with a marketplace added from a folder and a `SessionStart` hook, with other names; not measured with the marketplace added from GitHub): [If you had rigor-agent-caps installed](#if-you-had-rigor-agent-caps-installed).
 
 What is measured and what is not, for the pinned catalog and Claude Code 2.1.339 on Windows:
 
@@ -346,16 +346,16 @@ With `--with-personal`, the installer copies the file once to `<config>/rules/ri
 
 If you never installed it, there is nothing to do. If you installed or enabled it:
 
-- After `claude plugin marketplace update rigor`, `claude plugin list` shows it as `failed to load`, with `Plugin rigor-agent-caps not found in marketplace rigor`, and its hook no longer runs.
+- After `claude plugin marketplace update rigor`, `claude plugin list` shows it as `failed to load`, with an error that says the plugin is not found in the marketplace, and its hook no longer runs. That is what was measured with a marketplace added from a folder, a throwaway marketplace and plugins under other names, and a `SessionStart` hook, where the error read `Plugin caps not found in marketplace probe`; the same with the real names, with the marketplace added from GitHub and with a `PreToolUse` hook, which is what the retired plugin had, has not been measured.
 - Remove it with the scope that `claude plugin list` shows for it (`user`, if you installed it as this page said):
 
   ```
   claude plugin uninstall rigor-agent-caps@rigor --scope <scope>
   ```
 
-- The call counters it kept in its own data folder are not read or migrated: the hook of the plugin `rigor` keeps its own, under `<config>/plugins/data/rigor-rigor/state`, and does not touch the old folder.
+- The call counters it kept in its own data folder, when Claude Code gave it one, are not read or migrated: the hook of the plugin `rigor` keeps its own, under `<config>/plugins/data/rigor-rigor/state`, and does not touch the old folder. When Claude Code gave it no data folder, the old hook kept them in `<config>/hooks/state`, which is also where the new hook keeps its own in that case: there the old counters are the same files, and they keep being counted and pruned as before (reproduced: three calls of the old script and one of the new, same session and agent, leave one counter of 4 bytes).
 
-What is measured and what is not, with Claude Code 2.1.340 on Windows. **Measured**, with the marketplace added from a folder and a plugin whose hook runs at session start: once its entry is out of the catalog the plugin is listed as `failed to load`, its hook stops running, and `claude plugin uninstall` removes it. **Not measured:** the same with the marketplace added from GitHub and with a hook that runs before a tool call, which is what the retired plugin had, and what an interactive session shows while the plugin is still listed. Linux and macOS were not measured.
+What is measured and what is not, with Claude Code 2.1.340 on Windows. **Measured**, with a marketplace added from a folder, under other names than the real ones, and a plugin whose hook runs at session start: once its entry is out of the catalog the plugin is listed as `failed to load`, its hook stops running, and `claude plugin uninstall` removes it. **Not measured:** the same with the real names, with the marketplace added from GitHub and with a hook that runs before a tool call, which is what the retired plugin had, and what an interactive session shows while the plugin is still listed. Linux and macOS were not measured.
 
 ---
 

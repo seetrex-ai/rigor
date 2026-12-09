@@ -136,14 +136,52 @@ class Caps(unittest.TestCase):
         with open(os.path.join(os.path.dirname(made), "a2.count"), "rb") as f:
             self.assertEqual(f.read(), counted)
 
+    def test_reminder_cadence_at_every_count(self):
+        # The runs of the hook as a process, in the test below, visit a stretch of counts and
+        # scattered points; a cadence wrong only between those points would pass them. Here the
+        # function that counts is called in this process once per call, 20,000 calls of one
+        # agent, and the reminder must come at 151 and every 25 calls after, and at no other.
+        state, agent_caps.STATE = agent_caps.STATE, os.path.join(self.home, "every", "state")
+        try:
+            got = [agent_caps.check_calls({"session_id": "s1", "agent_id": "a1"}) for _ in range(20000)]
+        finally:
+            agent_caps.STATE = state
+        due = set(range(151, 20001, 25))
+        self.assertEqual([n for n, text in enumerate(got, 1) if text is not None], sorted(due))
+        self.assertEqual([text for text in got if text is not None], [REMINDER % n for n in sorted(due)])
+        self.assertEqual(os.path.getsize(os.path.join(self.home, "every", "state", "s1", "a1.count")), 20000)
+
     def test_reminder_cadence(self):
-        self.seed(149)
-        got = [count for count in range(150, 202) if reminded(self.call(agent_id="a1")[1])]
-        self.assertEqual(got, [151, 176, 201])
-        self.assertEqual(agent_caps.REMIND_EVERY, 25)
-        self.seed(10000)
-        self.assertEqual(answer(self.call(agent_id="a1")[1]).get("additionalContext"), REMINDER % 10001)
-        self.assertEqual(self.call(agent_id="a1"), (0, ""))
+        # The series itself, not a few points of it: a reminder at call 151 and every 25 calls
+        # after, and silence at every other count. First a stretch of consecutive calls that
+        # spans several periods, each one a run of the hook on the counter the run before left.
+        self.assertEqual((agent_caps.CALL_CAP, agent_caps.REMIND_EVERY), (150, 25))
+        due = [151, 176, 201, 226, 251, 276, 301, 326]
+        self.seed(139)
+        got = []
+        for count in range(140, 331):
+            rc, out = self.call(agent_id="a1")
+            self.assertEqual(rc, 0)
+            if count not in due:
+                self.assertEqual(out, "", count)
+            got += [(count, answer(out).get("additionalContext"))] if out else []
+        self.assertEqual(got, [(count, REMINDER % count) for count in due])
+        self.assertEqual(os.path.getsize(os.path.join(self.home, "data", "state", "s1", "a1.count")), 330)
+        # Then far points, each with its neighbours: the cadence neither stops, nor changes its
+        # period, nor drifts, hundreds of periods later.
+        far = {1001: True, 1026: True, 5001: True, 5026: True, 9976: True, 10001: True, 10026: True,
+               1000: False, 1002: False, 1025: False, 1027: False, 1051: True, 1052: False,
+               5000: False, 5002: False, 5025: False, 5027: False,
+               9975: False, 9977: False, 9999: False, 10000: False, 10002: False, 10025: False, 10027: False}
+        for thousand in range(2000, 10000, 1000):  # and no gap of more than a thousand calls in between
+            far.update({thousand + 1: True, thousand + 2: False})
+        self.assertEqual(len(far), 38)
+        for count, is_due in sorted(far.items()):
+            self.seed(count - 1)
+            rc, out = self.call(agent_id="a1")
+            self.assertEqual(rc, 0)
+            self.assertEqual(answer(out), {"hookEventName": "PreToolUse", "additionalContext": REMINDER % count}
+                             if is_due else {}, count)
 
     def test_reminder_text(self):
         for count in (151, 176):
@@ -167,14 +205,14 @@ class Caps(unittest.TestCase):
         # a subagent that could not hand back, or could not finish a write, would lose work.
         tools = ("Bash", "Read", "Edit", "Write", "Agent", "Task", "SubagentHandback", "SendMessage",
                  "mcp__server__tool", "")
-        for count in (1, 150, 151, 152, 175, 176, 1000, 9999, 10000):
+        for count in (1, 150, 151, 152, 175, 176, 226, 227, 1000, 5001, 5002, 9999, 10000):
             for tool in tools:
                 self.seed(count - 1)
                 rc, out = self.call(agent_id="a1", tool_name=tool, tool_input={"description": "Fix round 9"})
                 self.assertEqual(rc, 0)
                 self.assertNotIn("permissionDecision", answer(out), (count, tool))
                 self.assertNotIn("permissionDecisionReason", answer(out), (count, tool))
-                self.assertEqual(reminded(out), count in (151, 176), (count, tool))
+                self.assertEqual(reminded(out), count in (151, 176, 226, 5001), (count, tool))
         # The one decision this hook has is about the launch itself, not about the count.
         self.seed(10000)
         self.assertTrue(asked(self.call(agent_id="a1", tool_name="Agent",
@@ -292,7 +330,7 @@ class Caps(unittest.TestCase):
         # Decision: a round beyond the cap is the user's to authorize, so the hook puts the
         # launch to them. It does not refuse it (the user could then never authorize one) and
         # it does not let it through in silence, in any permission mode, whoever launches it.
-        for number in (4, 5, 6, 10, 50, 99, 100):
+        for number in (4, 5, 6, 10, 50, 99, 100, 101, 500, 999):
             for mode in MODES:
                 for agent in (None, "a1"):
                     payload = {"tool_name": "Agent", "tool_input": {
