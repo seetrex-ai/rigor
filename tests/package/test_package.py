@@ -31,7 +31,16 @@ COMPONENTS = (
     "systematic-debugging",
 )
 NAMESPACE = "rigor"
-PLUGIN_NAMES = ("rigor", "rigor-agent-caps")
+# The agent caps are moving from a plugin of their own into the plugin 'rigor'. On a pull
+# request the code of these tests is the base branch's and the tree is the pull
+# request's, so for the length of that move the tests hold two states, each whole, and
+# the tree says which one it is held to, by one fact: whether anything named
+# plugins/rigor-agent-caps exists. The same switch is in test_repo_hygiene.py
+# (tree_state), which holds the two states value for value, and in test_rule_text.py
+# (package tests do not import one another).
+CAPS_PLUGIN = "rigor-agent-caps"
+CAPS_PLUGIN_PRESENT = os.path.lexists(os.path.join(str(ROOT), "plugins", CAPS_PLUGIN))
+PLUGIN_NAMES = ("rigor", CAPS_PLUGIN) if CAPS_PLUGIN_PRESENT else ("rigor",)
 
 SETTINGS_FILE_NAMES = {"settings.json", "settings.local.json", ".claude.json"}
 
@@ -419,9 +428,30 @@ class IntentTests(unittest.TestCase):
     def test_intent_agent_caps_not_enabled_by_default(self):
         # Decision: agent caps are a separate, opt-in plugin. The main plugin
         # must not wire the hook and the installer must not install it.
+        #
+        # That is the tree with two plugins. Once the folder of the opt-in plugin is
+        # gone, the caps are a hook of the main plugin, and then nothing of the opt-in
+        # plugin is left: the main plugin wires the hook once, the catalog lists the
+        # main plugin and no other, and no file of what Claude Code reads of a plugin
+        # holds a 'defaultEnabled' key. The installer mentions it in neither state.
         hooks = (ROOT / "plugins/rigor/hooks/hooks.json").read_text(encoding="utf-8")
-        for needle in ("agent_caps", "agent-caps"):
-            self.assertNotIn(needle, hooks.lower(), "plugins/rigor/hooks/hooks.json wires %s" % needle)
+        catalog = (ROOT / ".claude-plugin/marketplace.json").read_text(encoding="utf-8")
+        declared = (ROOT / "plugins/rigor/.claude-plugin/plugin.json").read_text(encoding="utf-8")
+        if CAPS_PLUGIN_PRESENT:
+            for needle in ("agent_caps", "agent-caps"):
+                self.assertNotIn(needle, hooks.lower(), "plugins/rigor/hooks/hooks.json wires %s" % needle)
+            self.assertFalse((ROOT / "plugins/rigor/hooks/agent_caps.py").exists(),
+                             "the hook is in the main plugin while the opt-in plugin is still there")
+        else:
+            self.assertEqual(hooks.lower().count("agent_caps"), 1, "plugins/rigor/hooks/hooks.json wires the caps once")
+            self.assertEqual(hooks.count('/hooks/agent_caps.py\\""'), 1)
+            self.assertNotIn("agent-caps", hooks.lower())
+            self.assertTrue((ROOT / "plugins/rigor/hooks/agent_caps.py").is_file())
+            self.assertEqual(sorted(p.name for p in (ROOT / "plugins").iterdir()), ["rigor"])
+            self.assertEqual([entry.get("name") for entry in json.loads(catalog)["plugins"]], ["rigor"])
+            for where, text in (("marketplace.json", catalog), ("plugin.json", declared)):
+                self.assertNotIn("defaultenabled", text.lower(), "%s still holds a defaultEnabled key" % where)
+                self.assertNotIn(CAPS_PLUGIN, text.lower(), "%s still names the retired plugin" % where)
         installer = (ROOT / "install.py").read_text(encoding="utf-8")
         self.assertNotIn("rigor-agent-caps", installer.lower(), "install.py mentions the opt-in plugin")
 
