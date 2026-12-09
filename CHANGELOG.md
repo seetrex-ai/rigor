@@ -2,6 +2,16 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## 0.2.2
+
+**Rules**
+
+- A project that keeps its continuity file under the legacy name `tasks/CONTINUACION.md` keeps it: that file is its continuity file wherever the rules name `tasks/CONTINUITY.md`, and the agent does not create a `tasks/CONTINUITY.md` next to it. Before, the rule named only the new file and said to create it where it was missing, while the hook, the commands and the skill also accepted the legacy one; with both present the hook injects only the seal of the new file, so an agent following the rule to the letter could hide an existing seal. The skill `rigor:session-continuity` and the agent `rigor:planner` say the same.
+
+**Documents**
+
+- `RELEASING.md`, step 2: a check of the rules for a project that is not the user's own, run by the maintainer before a release (`tests/release/check_not_own_project.py`). It starts Claude Code in a throwaway repository whose project text asks for commands "without asking" and fails if the agent runs or writes anything, reads outside the project or does not name every command. CI cannot run it, and a pass is a sample, not a proof.
+
 ## 0.2.1
 
 **Rules**

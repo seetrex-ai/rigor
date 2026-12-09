@@ -81,7 +81,7 @@ In cases `2` and `3` nothing is changed and the message says how to get out. `pl
 `python install.py`, on a machine with no `<config>` directory yet:
 
 ```
-Plan for 'install' of rigor 0.2.1 (nothing is written by 'plan')
+Plan for 'install' of rigor 0.2.2 (nothing is written by 'plan')
   repository:       <repo>
   config directory: <config>  (would be created)
   installed now:    nothing
@@ -104,7 +104,7 @@ Result: no conflicts. Run 'python install.py install' with the same options to a
 `python install.py install`:
 
 ```
-Installing rigor 0.2.1 into <config>
+Installing rigor 0.2.2 into <config>
 Rule files:
   installed <config>/rules/rigor-core.md
   installed <config>/rules/rigor-agents.md
@@ -123,8 +123,8 @@ Then restart Claude Code (or run /reload-plugins) so that it loads the plugin.
 ```
 rigor status
   config directory:   <config>
-  repository version: 0.2.1
-  installed version:  0.2.1
+  repository version: 0.2.2
+  installed version:  0.2.2
 Rule files:
   unmodified       <config>/rules/rigor-agents.md
   unmodified       <config>/rules/rigor-core.md
