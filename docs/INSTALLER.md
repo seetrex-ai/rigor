@@ -191,7 +191,7 @@ NOTE: <config>\rules is a link: 'install' and 'update' do not write through a li
 
 A plugin cannot deliver user-level instructions: that is why the two rule files are copied by `install.py` and not by the plugin.
 
-**Where the plugin comes from.** Since the release 0.2.0 the catalog (`.claude-plugin/marketplace.json`) names each plugin's source as a git source pinned to the release tag and its commit (`ref` and `sha`; see [RELEASING.md](../RELEASING.md)). Everything below was measured with Claude Code 2.1.339 on Windows, in an empty configuration directory, with the catalog pinned to `rigor--v0.2.0`. Linux and macOS were not measured.
+**Where the plugin comes from.** Since the release 0.2.0 the catalog (`.claude-plugin/marketplace.json`) names the plugin's source as a git source pinned to the release tag and its commit (`ref` and `sha`; see [RELEASING.md](../RELEASING.md)). Everything below was measured with Claude Code 2.1.339 on Windows, in an empty configuration directory, with the catalog pinned to `rigor--v0.2.0`. Linux and macOS were not measured.
 
 **Adding the marketplace straight from GitHub** (`claude plugin marketplace add seetrex-ai/rigor`), the main path. Measured:
 

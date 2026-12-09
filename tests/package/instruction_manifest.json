@@ -1,6 +1,6 @@
 {
   ".claude-plugin/marketplace.json": "ed9ba03de73f5920d4bb4f639fccd4b8953f9e135abce7e9096bd58382d58da4",
-  "AGENTS.md": "c55b2388c91ce830dc2dd4c1d4c88b71701dfca6ebf29d2af960a77eb9260504",
+  "AGENTS.md": "e2d3f56823d7e457b8f4fac382d63a5be7d7bd4e5185c412c5728e58ec33992c",
   "CLAUDE.md": "b4a2f2257a6375d9c34029d922108d4ffbba8342bfbbd218984b8fc7a174c88f",
   "SECURITY.md": "4183f1fa55742ef49260dc8514bccf1970adf2383b53132cce7dcbb05ce7ff94",
   "docs/PROJECT_CLAUDE_TEMPLATE.md": "5432df7bd7cd3cb859d0723da4955ffc0e7284f98371514348e7377f7118b291",
@@ -10,7 +10,7 @@
   "plugins/rigor/commands/close.md": "c5a648b09a7317aa85449cd79ae1c06e508d9372d238793b06b054e6289fe678",
   "plugins/rigor/commands/resume.md": "3e7daa53ecd8b6849bad4fba639b726a49fc1405ae5f92180a9065d4091aebed",
   "plugins/rigor/hooks/KNOWN_GAPS.md": "653cef69e0831969fb3afb3925880bbae56333e7154fe2972ac85be5fe6ebaae",
-  "plugins/rigor/hooks/agent_caps.py": "d1935a53f355efc240f6283620d0a034762018ae103429aac13919d9da9ad37c",
+  "plugins/rigor/hooks/agent_caps.py": "3ba2acecc87689b227d2ee82cc0178cfd3bbc699e6781aa97d5264265dba6983",
   "plugins/rigor/hooks/command_guard.py": "70cd14b4a79999b6fc8d7f7ed7fb289fc9aa956270b6e4706071fbc76286abdb",
   "plugins/rigor/hooks/continuity_reinject.py": "2f6dd50b7fe8c901c12f8de189ac14497d3b6274e1652d38cd3a685d7d43d993",
   "plugins/rigor/hooks/hooks.json": "78ad6f7239395bb0609f1895002bac50c2656fecec4b4700f39daab424abcac4",

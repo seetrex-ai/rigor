@@ -16,8 +16,10 @@ def run(payload, home, **variables):
                        capture_output=True, env=env, timeout=TIMEOUT)
     out = p.stdout.decode("utf-8")
     # Whatever the test is about: the hook asks or reminds, and never refuses a call.
-    if decision(out) not in (None, "ask") or p.stderr:
-        raise AssertionError("the hook answered %r (stderr %r) to %r" % (out, p.stderr, raw))
+    # An exit code other than 0 refuses too: Claude Code blocks the call on exit code 2.
+    if decision(out) not in (None, "ask") or p.stderr or p.returncode:
+        raise AssertionError("the hook answered %r (stderr %r, exit code %r) to %r"
+                             % (out, p.stderr, p.returncode, raw))
     return p.returncode, out
 
 
@@ -83,6 +85,8 @@ class Caps(unittest.TestCase):
     def test_main_session_never_capped(self):
         for i in range(160):
             self.assertEqual(self.call(), (0, ""), i)
+            # A main session started as an agent carries an agent_type and no agent_id.
+            self.assertEqual(self.call(agent_type="general-purpose"), (0, ""), i)
         self.assertEqual(self.files(), [])  # and never counted
 
     def test_an_empty_agent_id_is_the_main_session(self):

@@ -1,9 +1,10 @@
 """PreToolUse hook: two caps of the written rules, held by asking and by reminding.
 
-A. Round cap: launching a review agent labelled as a round beyond ROUND_CAP is put
-   to the user as a permission question, in every permission mode, for the main
-   session and for a subagent alike. Approving it is the user's authorization of
-   that round. The hook itself never refuses a launch.
+A. Round cap: launching a review agent labelled as a round beyond ROUND_CAP is
+   answered with "ask", whatever the permission mode, for the main session and for
+   a subagent alike, so that Claude Code puts it to the user as a permission
+   question. Approving it is the user's authorization of that round. The hook
+   itself never refuses a launch.
 B. Handover reminder: a subagent that has made more than CALL_CAP tool calls is
    reminded in its own context to hand over, at call CALL_CAP + 1 and every
    REMIND_EVERY calls after that. No tool is refused on account of the count, and

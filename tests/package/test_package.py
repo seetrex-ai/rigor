@@ -585,6 +585,16 @@ class IntentTests(unittest.TestCase):
                           "first (RELEASING.md, step 4), then pin it"])
         self.assertIsNone(tag_commit("rigor--v0.0.0-no-such-tag"))
 
+    def test_the_address_mask_keeps_a_bare_owner_mention_in_the_pins(self):
+        # The pins are read with their wrapped lines joined, so that a command cut in two by
+        # the wrapping is masked; a mention of the owner that is no address still shows.
+        slug = "%s/%s" % (REPO_OWNER, REPO_NAME)
+        cut = 'run `claude plugin marketplace",\n      "add %s` first' % slug
+        self.assertNotIn(REPO_OWNER, mask_repository_address(INSTRUCTION_PINS, cut))
+        self.assertIn(REPO_OWNER, mask_repository_address("README.md", cut))
+        for bare in ('written by %s",\n      "and others' % REPO_OWNER, "see %s on the web" % slug):
+            self.assertIn(REPO_OWNER, mask_repository_address(INSTRUCTION_PINS, bare), bare)
+
     def test_intent_package_has_no_private_strings(self):
         # Decision: nothing that identifies a person, a company or a machine
         # is published, neither in the files nor in the commit history.
