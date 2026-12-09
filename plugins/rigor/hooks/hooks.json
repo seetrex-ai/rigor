@@ -11,6 +11,16 @@
             "onFailure": "continue"
           }
         ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"${CLAUDE_PLUGIN_ROOT}/hooks/run-python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/agent_caps.py\"",
+            "timeout": 10,
+            "onFailure": "continue"
+          }
+        ]
       }
     ],
     "SessionStart": [

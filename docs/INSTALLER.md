@@ -1,6 +1,6 @@
 # Installer reference
 
-Everything about `install.py` and the commands that go with it: usage, options, exit codes, what it writes, sample output, updating, uninstalling and the two optional parts. The short form is in the [README](../README.md#install); an agent installing for you follows [`AGENTS.md`](../AGENTS.md).
+Everything about `install.py` and the commands that go with it: usage, options, exit codes, what it writes, sample output, updating, uninstalling, the optional personal preferences file and what to do if you had the retired plugin `rigor-agent-caps`. The short form is in the [README](../README.md#install); an agent installing for you follows [`AGENTS.md`](../AGENTS.md).
 
 `<config>` is the Claude Code configuration directory: `$CLAUDE_CONFIG_DIR` or, if that variable is not set, `~/.claude`. `<repo>` is the folder of your copy of the repository.
 
@@ -18,7 +18,7 @@ Everything about `install.py` and the commands that go with it: usage, options, 
 - [The version warning](#the-version-warning)
 - [Try it without installing](#try-it-without-installing)
 - [Optional personal preferences file](#optional-personal-preferences-file)
-- [Optional plugin rigor-agent-caps](#optional-plugin-rigor-agent-caps)
+- [If you had rigor-agent-caps installed](#if-you-had-rigor-agent-caps-installed)
 
 ## The two steps
 
@@ -187,7 +187,7 @@ NOTE: <config>\rules is a link: 'install' and 'update' do not write through a li
 |---|---|---|
 | Rules `rigor-core.md` and `rigor-agents.md` | `<config>/rules/` | `install.py` (a copy) |
 | Installer manifest `rigor-install.json` | `<config>/` | `install.py` |
-| Plugin `rigor`: agents `rigor:planner` and `rigor:blind-reviewer`, six skills, two commands and three hooks | `<config>/plugins/cache/rigor/rigor/<version>/`, a copy that Claude Code makes from the commit the catalog pins (see below) | you, with `claude plugin install rigor@rigor --scope user` |
+| Plugin `rigor`: agents `rigor:planner` and `rigor:blind-reviewer`, six skills, two commands and four hooks | `<config>/plugins/cache/rigor/rigor/<version>/`, a copy that Claude Code makes from the commit the catalog pins (see below) | you, with `claude plugin install rigor@rigor --scope user` |
 
 A plugin cannot deliver user-level instructions: that is why the two rule files are copied by `install.py` and not by the plugin.
 
@@ -236,7 +236,6 @@ A plugin cannot deliver user-level instructions: that is why the two rule files 
 - `install.py` does not read or change your `CLAUDE.md`: it only checks whether one exists and, if it does, refers you to the README section [Your CLAUDE.md](../README.md#your-claudemd).
 - The `claude plugin` commands that you run yourself do add entries to `settings.json`, and removing the plugin and the marketplace leaves empty keys in it.
 - The package ships no settings file.
-- `install.py` does not install the optional plugin `rigor-agent-caps`.
 
 ## Status, update and uninstall
 
@@ -258,6 +257,8 @@ claude plugin update rigor@rigor --scope user
 
 The first command refreshes the rules to the version of the folder; the other two, which you run yourself, refresh the plugin. Then compare the versions: `claude plugin list` and `python install.py status` must show the same one. Nothing updates by itself: in Claude Code, automatic updating is off by default for marketplaces other than the official ones. If the rules and the plugin end up at different versions, the plugin warns about it when a session starts ([The version warning](#the-version-warning)).
 
+If you had the plugin `rigor-agent-caps` installed, the update of the marketplace leaves it listed as `failed to load`, and it is removed with one more command: [If you had rigor-agent-caps installed](#if-you-had-rigor-agent-caps-installed).
+
 What is measured and what is not, for the pinned catalog and Claude Code 2.1.339 on Windows:
 
 - **Measured: an update from an earlier version, 0.2.0 to 0.2.1** ([RELEASING.md](../RELEASING.md), step 7). With the marketplace added from GitHub, `claude plugin marketplace update rigor` exits with `0` and answers `Successfully updated marketplace: rigor`, and `claude plugin update rigor@rigor --scope user` answers `Plugin "rigor" updated from 0.2.0 to 0.2.1 for scope user. Restart to apply changes.`; `claude plugin list` then shows `Version: 0.2.1` and `✔ enabled`, and the cache holds both folders, `0.2.0` and `0.2.1`. From a clone at the new version, `python install.py status` showed `installed version:  0.2.0  (differs from the repository: run 'update')`, `python install.py update` exited with `0`, and `status` then showed `installed version:  0.2.1`; the version hook of the updated plugin printed nothing. With the marketplace added from a folder and the new version pulled into that same folder, the two `claude plugin` commands gave the same answers and `Version: 0.2.1`. Linux and macOS have not been measured.
@@ -275,7 +276,7 @@ claude plugin install rigor@rigor --scope user
 
 If you want the marketplace to come from GitHub from now on, the third command is `claude plugin marketplace add seetrex-ai/rigor` instead. After adding it from the new folder, that folder is the one that must stay where it is: the marketplace points at it. After adding it from GitHub, the folder is needed only for `install.py status`, `update` and `uninstall`. This is the case that the line `python install.py update` prints after the two update commands sends you here for (`If it was added from a folder other than this one, see docs/INSTALLER.md, 'Status, update and uninstall', before you run them.`).
 
-Measured at the same version, with the GitHub form: after the last three commands `claude plugin list` shows `rigor@rigor` at `Version: 0.2.0`, `✔ enabled`, the same version as `python install.py status`. Two things to know. `claude plugin marketplace remove rigor` uninstalls every plugin installed from the marketplace, so install and enable `rigor-agent-caps` again if you use it. The command says that the removal "also deletes their saved options, secrets and data where it can", which may include the guard's log when it is kept in the plugin's data folder (according to the command's own message; not verified), so copy the log first if you want it.
+Measured at the same version, with the GitHub form: after the last three commands `claude plugin list` shows `rigor@rigor` at `Version: 0.2.0`, `✔ enabled`, the same version as `python install.py status`. Two things to know. `claude plugin marketplace remove rigor` uninstalls every plugin installed from the marketplace, which is why the last command installs `rigor` again. The command says that the removal "also deletes their saved options, secrets and data where it can", which may include the guard's log when it is kept in the plugin's data folder (according to the command's own message; not verified), so copy the log first if you want it.
 
 **Uninstall.** In this order:
 
@@ -287,7 +288,7 @@ claude plugin marketplace remove rigor
 
 1. `install.py uninstall` removes only what the installer put there: the rules, the manifest and the directories it created itself, if they are left empty. A rule you modified by hand is not deleted: it is left in place and you are told.
 2. `claude plugin uninstall` removes the plugin.
-3. `claude plugin marketplace remove rigor` removes the marketplace. Measured: that command uninstalls every plugin installed from that marketplace, so skip it if you still use another one (for example `rigor-agent-caps`). It also says that the removal deletes the plugins' saved data "where it can", which may include the guard's log (according to the command's own message; not verified).
+3. `claude plugin marketplace remove rigor` removes the marketplace. Measured: that command uninstalls every plugin installed from that marketplace. It also says that the removal deletes the plugins' saved data "where it can", which may include the guard's log (according to the command's own message; not verified).
 
 The two `claude` commands leave empty keys in `settings.json` and Claude Code's own leftovers in its `plugins/` folder; they are harmless and `install.py` does not touch them.
 
@@ -339,27 +340,22 @@ This gives you the agents, the skills, the commands and the hooks, but not the r
 
 With `--with-personal`, the installer copies the file once to `<config>/rules/rigor-personal.md`. From then on it is yours; updates do not refresh it. `uninstall` treats it like the rules: it deletes it if it is still identical to what was copied, and keeps it, with a warning, if you edited it. The installer prints the same `installed` line for it as for the rule files and adds no notice of its own.
 
-## Optional plugin rigor-agent-caps
+## If you had rigor-agent-caps installed
 
-It is a second plugin of the same marketplace, with a single hook that enforces two caps: it denies further tools to a subagent that has gone past 150 calls (so that it hands over and a new one takes its place), and it denies launching a fourth review round.
+`rigor-agent-caps` was an optional second plugin of this marketplace, off by default. Its single hook denied further tools to a subagent that had gone past 150 calls and denied launching a review labeled round 4 or later, even one you had authorized. It is retired: the catalog no longer lists it, and nothing has to be installed or enabled in its place. Its two caps run in a hook of the plugin `rigor` (`agent_caps.py`), for everyone who has the plugin, and that hook asks and reminds and never denies: a review labeled round 4 or later makes Claude Code ask you to confirm, and a subagent past 150 tool calls gets a handover reminder and keeps its tools. What the hook does is in [What is in the box](COMPONENTS.md#hooks) and in the [user guide](USER_GUIDE.md#9-subagents-and-long-work).
 
-It is off by default: `install.py` does not install it and the marketplace declares it disabled. To use it, with the marketplace already added:
+If you never installed it, there is nothing to do. If you installed or enabled it:
 
-```
-claude plugin install rigor-agent-caps@rigor --scope user
-claude plugin enable rigor-agent-caps@rigor
-```
+- After `claude plugin marketplace update rigor`, `claude plugin list` shows it as `failed to load`, with `Plugin rigor-agent-caps not found in marketplace rigor`, and its hook no longer runs.
+- Remove it with the scope that `claude plugin list` shows for it (`user`, if you installed it as this page said):
 
-When you install it, Claude Code warns with "This plugin is disabled by default" and leaves it off until you run the second command (or enable it from `/plugin`).
+  ```
+  claude plugin uninstall rigor-agent-caps@rigor --scope <scope>
+  ```
 
-The hook recognizes a review round by the label the agent puts in the task description ("review round N"). It denies every review labeled round 4 or later and has no way to know what you authorized.
+- The call counters it kept in its own data folder are not read or migrated: the hook of the plugin `rigor` keeps its own, under `<config>/plugins/data/rigor-rigor/state`, and does not touch the old folder.
 
-> [!IMPORTANT]
-> The rules let you authorize one more review round after the cap. With this plugin enabled, that fourth round is denied **even if you authorize it**, and the agent does not work around a denial. To allow the round, disable the plugin first and enable it again afterwards:
->
-> ```
-> claude plugin disable rigor-agent-caps@rigor
-> ```
+What is measured and what is not, with Claude Code 2.1.340 on Windows. **Measured**, with the marketplace added from a folder and a plugin whose hook runs at session start: once its entry is out of the catalog the plugin is listed as `failed to load`, its hook stops running, and `claude plugin uninstall` removes it. **Not measured:** the same with the marketplace added from GitHub and with a hook that runs before a tool call, which is what the retired plugin had, and what an interactive session shows while the plugin is still listed. Linux and macOS were not measured.
 
 ---
 

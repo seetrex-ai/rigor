@@ -1,7 +1,7 @@
-import json, os, re, shutil, subprocess, sys, tempfile, time, unittest
+import ast, json, os, re, shutil, subprocess, sys, tempfile, time, unittest
 
 HOOK = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                                     "..", "..", "plugins", "rigor-agent-caps", "hooks", "agent_caps.py"))
+                                     "..", "..", "plugins", "rigor", "hooks", "agent_caps.py"))
 sys.dont_write_bytecode = True  # importing the hook for its constants must not leave a __pycache__
 sys.path.insert(0, os.path.dirname(HOOK))
 import agent_caps
@@ -12,12 +12,46 @@ def run(payload, home, **variables):
                CLAUDE_PLUGIN_DATA=os.path.join(home, "data"))
     env.update(variables)
     raw = payload if isinstance(payload, str) else json.dumps(payload)
-    p = subprocess.run([sys.executable, HOOK], input=raw.encode("utf-8"), capture_output=True, env=env)
-    return p.returncode, p.stdout.decode("utf-8")
+    p = subprocess.run([sys.executable, HOOK], input=raw.encode("utf-8"), capture_output=True, env=env,
+                       timeout=TIMEOUT)
+    out = p.stdout.decode("utf-8")
+    # Whatever the test is about: the hook asks or reminds, and never refuses a call.
+    if decision(out) not in (None, "ask") or p.stderr:
+        raise AssertionError("the hook answered %r (stderr %r) to %r" % (out, p.stderr, raw))
+    return p.returncode, out
 
 
-def denied(out):
-    return bool(out) and json.loads(out)["hookSpecificOutput"]["permissionDecision"] == "deny"
+def answer(out):
+    """The hookSpecificOutput of an output, or {} for no output. An output is one JSON object."""
+    if not out:
+        return {}
+    spec = json.loads(out)
+    assert list(spec) == ["hookSpecificOutput"] and spec["hookSpecificOutput"]["hookEventName"] == "PreToolUse", out
+    return spec["hookSpecificOutput"]
+
+
+def decision(out):
+    return answer(out).get("permissionDecision")
+
+
+def asked(out):
+    return decision(out) == "ask"
+
+
+def reminded(out):
+    return "additionalContext" in answer(out)
+
+
+TIMEOUT = 30  # seconds: every child process is bounded, so a hang fails instead of blocking the suite
+MODES = ("default", "auto", "acceptEdits", "dontAsk", "bypassPermissions", "plan", None, "a-mode-of-tomorrow")
+REASON = ("Round cap: this launch is labelled review round %d, beyond the maximum of 3 per task. The rule: there "
+          "is no fourth round unless the user explicitly authorizes one. Approving this prompt is that "
+          "authorization. If it is declined, or nobody can answer, do not relabel or retry the launch: report to "
+          "the user what was measured and which findings remain open; the task stays open until they decide.")
+REMINDER = ("Handover reminder: this agent has made %d tool calls, past the 150 after which the rules ask a "
+            "subagent to hand over. No tool is denied. Finish the step in progress and hand back now: what is "
+            "done, what is left, and the exact state of any file you were editing, so that a fresh agent takes "
+            "over.")
 
 
 class Caps(unittest.TestCase):
@@ -33,51 +67,126 @@ class Caps(unittest.TestCase):
         base.update(kw)
         return run(base, self.home, **self.variables)
 
+    def seed(self, count, agent="a1", session="s1"):
+        """Leave the counter of an agent at `count` calls, as that many runs of the hook would."""
+        folder = os.path.join(self.home, "data", "state", session)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, agent + ".count"), "wb") as f:
+            f.write(b"." * count)
+
+    def files(self):
+        found = []
+        for where, _, files in os.walk(self.home):
+            found += [os.path.relpath(os.path.join(where, f), self.home) for f in files]
+        return sorted(found)
+
     def test_main_session_never_capped(self):
-        for _ in range(160):
-            rc, out = self.call()
-        self.assertEqual((rc, out), (0, ""))
+        for i in range(160):
+            self.assertEqual(self.call(), (0, ""), i)
+        self.assertEqual(self.files(), [])  # and never counted
 
-    def test_subagent_capped_after_150(self):
+    def test_subagent_is_reminded_after_150(self):
         for i in range(150):
-            rc, out = self.call(agent_id="a1")
-            self.assertFalse(denied(out), i)
+            self.assertEqual(self.call(agent_id="a1"), (0, ""), i)
         rc, out = self.call(agent_id="a1")
-        self.assertTrue(denied(out))
         self.assertEqual(rc, 0)
+        self.assertEqual(answer(out), {"hookEventName": "PreToolUse", "additionalContext": REMINDER % 151})
+        self.assertEqual(self.call(agent_id="a1"), (0, ""))  # call 152
 
-    def test_handback_allowed_past_cap(self):
-        for _ in range(151):
-            self.call(agent_id="a1")
-        for tool in ("SubagentHandback", "SendMessage", "SendMessageX"):
-            self.assertFalse(denied(self.call(agent_id="a1", tool_name=tool)[1]), tool)
-        self.assertTrue(denied(self.call(agent_id="a1", tool_name="Read")[1]))
+    def test_seeded_counter_is_the_counter_of_the_hook(self):
+        # The tests below seed the counter file instead of running the hook hundreds of times.
+        self.call(agent_id="a1")
+        self.call(agent_id="a1")
+        made = os.path.join(self.home, self.files()[0])
+        with open(made, "rb") as f:
+            counted = f.read()
+        self.seed(2, agent="a2")
+        with open(os.path.join(os.path.dirname(made), "a2.count"), "rb") as f:
+            self.assertEqual(f.read(), counted)
+
+    def test_reminder_cadence(self):
+        self.seed(149)
+        got = [count for count in range(150, 202) if reminded(self.call(agent_id="a1")[1])]
+        self.assertEqual(got, [151, 176, 201])
+        self.assertEqual(agent_caps.REMIND_EVERY, 25)
+        self.seed(10000)
+        self.assertEqual(answer(self.call(agent_id="a1")[1]).get("additionalContext"), REMINDER % 10001)
+        self.assertEqual(self.call(agent_id="a1"), (0, ""))
+
+    def test_reminder_text(self):
+        for count in (151, 176):
+            self.seed(count - 1)
+            rc, out = self.call(agent_id="a1", tool_name="Read")
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "additionalContext": REMINDER % count}})
 
     def test_counters_are_per_agent_and_session(self):
-        for _ in range(151):
-            self.call(agent_id="a1")
-        self.assertFalse(denied(self.call(agent_id="a2")[1]))
-        self.assertFalse(denied(self.call(agent_id="a1", session_id="s2")[1]))
+        self.seed(150)
+        self.assertEqual(self.call(agent_id="a2"), (0, ""))
+        self.assertEqual(self.call(agent_id="a1", session_id="s2"), (0, ""))
+        self.assertEqual(self.files(), [os.path.join("data", "state", *parts) for parts in
+                                        (("s1", "a1.count"), ("s1", "a2.count"), ("s2", "a1.count"))])
+        self.assertTrue(reminded(self.call(agent_id="a1")[1]))  # its own 151st call
+
+    def test_intent_the_call_cap_never_denies_a_tool(self):
+        # Decision: past the cap a subagent is reminded, and no tool is taken from it. The count
+        # alone never brings a permission decision, however high it is and whatever the tool:
+        # a subagent that could not hand back, or could not finish a write, would lose work.
+        tools = ("Bash", "Read", "Edit", "Write", "Agent", "Task", "SubagentHandback", "SendMessage",
+                 "mcp__server__tool", "")
+        for count in (1, 150, 151, 152, 175, 176, 1000, 9999, 10000):
+            for tool in tools:
+                self.seed(count - 1)
+                rc, out = self.call(agent_id="a1", tool_name=tool, tool_input={"description": "Fix round 9"})
+                self.assertEqual(rc, 0)
+                self.assertNotIn("permissionDecision", answer(out), (count, tool))
+                self.assertNotIn("permissionDecisionReason", answer(out), (count, tool))
+                self.assertEqual(reminded(out), count in (151, 176), (count, tool))
+        # The one decision this hook has is about the launch itself, not about the count.
+        self.seed(10000)
+        self.assertTrue(asked(self.call(agent_id="a1", tool_name="Agent",
+                                        tool_input={"description": "Blind review round 4"})[1]))
+
+    def test_scenario_a_long_subagent_is_reminded_and_the_main_session_is_not(self):
+        # A subagent works past 150 calls next to the main session and another subagent.
+        self.seed(148)
+        seen = []
+        for count in range(149, 178):
+            for tool in ("Read", "Edit"):
+                self.assertEqual(self.call(tool_name=tool), (0, ""), count)  # the main session, meanwhile
+            self.assertEqual(self.call(agent_id="a2"), (0, ""), count)  # a young subagent
+            rc, out = self.call(agent_id="a1", tool_name="Edit")
+            self.assertEqual(rc, 0)
+            self.assertIsNone(decision(out), count)  # the long one keeps every tool
+            seen += [(count, answer(out)["additionalContext"])] if reminded(out) else []
+        self.assertEqual(seen, [(151, REMINDER % 151), (176, REMINDER % 176)])
+        # it hands back, and nothing stands in the way
+        self.assertEqual(self.call(agent_id="a1", tool_name="SubagentHandback"), (0, ""))
+        # the main session was never counted: the two subagents have a counter, and nothing else
+        self.assertEqual(self.files(), [os.path.join("data", "state", "s1", name) for name in ("a1.count", "a2.count")])
+        self.assertEqual(os.path.getsize(os.path.join(self.home, self.files()[0])), 178)
+        self.assertEqual(os.path.getsize(os.path.join(self.home, self.files()[1])), 29)
 
     def spawn(self, description, prompt="", subagent_type="general-purpose"):
         return self.call(tool_name="Agent", tool_input={
             "description": description, "prompt": prompt, "subagent_type": subagent_type})[1]
 
-    def test_round_4_review_denied(self):
-        self.assertTrue(denied(self.spawn("Blind review round 4")))
-        self.assertTrue(denied(self.spawn("round 4 auth", subagent_type="blind-reviewer")))
-        self.assertTrue(denied(self.spawn("Blind review round: 100")))
+    def test_round_4_review_asked(self):
+        self.assertTrue(asked(self.spawn("Blind review round 4")))
+        self.assertTrue(asked(self.spawn("round 4 auth", subagent_type="blind-reviewer")))
+        self.assertTrue(asked(self.spawn("Blind review round: 100")))
         _, out = self.call(tool_name="Task", tool_input={"description": "Blind review round 4"})
-        self.assertTrue(denied(out))
+        self.assertTrue(asked(out))
 
     def test_requirement_ids_are_not_rounds(self):
-        self.assertFalse(denied(self.spawn("Blind review round 1: auth spec R1-R5")))
-        self.assertFalse(denied(self.spawn("Blind review round 2", "Check the diff against requirement R12.")))
-        self.assertFalse(denied(self.spawn("Implement page preview, round 4 layout")))
-        self.assertFalse(denied(self.spawn("r4 auth", subagent_type="blind-reviewer")))
-        self.assertFalse(denied(self.spawn("Review data around 4 pm")))
-        self.assertTrue(denied(self.spawn("Blind Review Round 4")))
-        self.assertTrue(denied(self.spawn("Round 4", subagent_type="Blind-Reviewer")))
+        self.assertFalse(asked(self.spawn("Blind review round 1: auth spec R1-R5")))
+        self.assertFalse(asked(self.spawn("Blind review round 2", "Check the diff against requirement R12.")))
+        self.assertFalse(asked(self.spawn("Implement page preview, round 4 layout")))
+        self.assertFalse(asked(self.spawn("r4 auth", subagent_type="blind-reviewer")))
+        self.assertFalse(asked(self.spawn("Review data around 4 pm")))
+        self.assertTrue(asked(self.spawn("Blind Review Round 4")))
+        self.assertTrue(asked(self.spawn("Round 4", subagent_type="Blind-Reviewer")))
 
     # The next three tests use an agent type without "review" in its name, so
     # that only the stems in the description and the prompt can match.
@@ -85,48 +194,121 @@ class Caps(unittest.TestCase):
     def test_english_stems_are_recognised(self):
         for description in ("Blind review round 4", "Reviewer, round 4", "Code reviewing: round #5",
                             "REVIEW ROUND-4", "Second opinion, round 4 of the review"):
-            self.assertTrue(denied(self.spawn(description)), description)
-        self.assertTrue(denied(self.spawn("Check the diff", "This is round 4 of the review.")))
-        self.assertFalse(denied(self.spawn("Blind review round 3")))
+            self.assertTrue(asked(self.spawn(description)), description)
+        self.assertTrue(asked(self.spawn("Check the diff", "This is round 4 of the review.")))
+        self.assertFalse(asked(self.spawn("Blind review round 3")))
 
     def test_spanish_stems_are_recognised(self):
         for description in ("Revisión ciega, ronda 5", "Revisor ciego: ronda 4", "REVISAR RONDA-4",
                             "Ronda 4 de la revisión"):
-            self.assertTrue(denied(self.spawn(description)), description)
+            self.assertTrue(asked(self.spawn(description)), description)
         # The two languages mix: an English label with a Spanish stem, and back.
-        self.assertTrue(denied(self.spawn("Revisión ciega, round 4")))
-        self.assertTrue(denied(self.spawn("Blind review, ronda 4")))
-        self.assertFalse(denied(self.spawn("Revisión ciega, ronda 3")))
+        self.assertTrue(asked(self.spawn("Revisión ciega, round 4")))
+        self.assertTrue(asked(self.spawn("Blind review, ronda 4")))
+        self.assertFalse(asked(self.spawn("Revisión ciega, ronda 3")))
 
     def test_descriptions_without_a_whole_stem_do_not_match(self):
         # No review stem at all: a round label alone is not a review round.
-        self.assertFalse(denied(self.spawn("Benchmark round 4")))
-        self.assertFalse(denied(self.spawn("Ronda 4 de pruebas")))
+        self.assertFalse(asked(self.spawn("Benchmark round 4")))
+        self.assertFalse(asked(self.spawn("Ronda 4 de pruebas")))
         # The stems only count at the start of a word, and the label only as a
         # whole word: "preview", "around", "rounding" and "rondas" are not them.
-        self.assertFalse(denied(self.spawn("Preview round 4")))
-        self.assertFalse(denied(self.spawn("Blind review around 4")))
-        self.assertFalse(denied(self.spawn("Blind review, rounding 4 values")))
-        self.assertFalse(denied(self.spawn("Revisión ciega, rondas 4")))
+        self.assertFalse(asked(self.spawn("Preview round 4")))
+        self.assertFalse(asked(self.spawn("Blind review around 4")))
+        self.assertFalse(asked(self.spawn("Blind review, rounding 4 values")))
+        self.assertFalse(asked(self.spawn("Revisión ciega, rondas 4")))
 
     def test_first_label_wins_and_prompt_window(self):
-        self.assertFalse(denied(self.spawn("Blind review round 2", "previous: round 4 of another task")))
-        self.assertTrue(denied(self.spawn("Blind review round 4", "after round 1")))
-        self.assertFalse(denied(self.spawn("Blind review", "x" * 300 + " round 4")))
-        self.assertTrue(denied(self.spawn("Blind review", "this is round 4")))
+        self.assertFalse(asked(self.spawn("Blind review round 2", "previous: round 4 of another task")))
+        self.assertTrue(asked(self.spawn("Blind review round 4", "after round 1")))
+        self.assertFalse(asked(self.spawn("Blind review", "x" * 300 + " round 4")))
+        self.assertTrue(asked(self.spawn("Blind review", "this is round 4")))
 
     def test_round_3_and_unlabelled_allowed(self):
-        self.assertFalse(denied(self.spawn("Blind review round 3")))
-        self.assertFalse(denied(self.spawn("Blind review")))
+        self.assertFalse(asked(self.spawn("Blind review round 3")))
+        self.assertFalse(asked(self.spawn("Blind review")))
 
     def test_non_review_numbers_ignored(self):
-        self.assertFalse(denied(self.spawn("Upload to R2 bucket, round 7 of benchmark")))
-        self.assertFalse(denied(self.spawn("Fix pack round 4")))
+        self.assertFalse(asked(self.spawn("Upload to R2 bucket, round 7 of benchmark")))
+        self.assertFalse(asked(self.spawn("Fix pack round 4")))
 
     def test_round_cap_text_names_the_user(self):
-        reason = json.loads(self.spawn("Blind review round 4"))["hookSpecificOutput"]["permissionDecisionReason"]
-        self.assertIn("Report to the user", reason)
+        for label, number in (("4", 4), ("5", 5), ("004", 4), ("100", 100)):
+            out = self.spawn("Blind review round " + label)
+            self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "ask",
+                "permissionDecisionReason": REASON % number}})
+        reason = REASON % 4
+        self.assertIn("unless the user explicitly authorizes one", reason)
+        self.assertIn("report to the user", reason)
         self.assertNotIn("founder", reason)
+
+    def test_intent_a_round_beyond_the_cap_asks_and_never_denies(self):
+        # Decision: a round beyond the cap is the user's to authorize, so the hook puts the
+        # launch to them. It does not refuse it (the user could then never authorize one) and
+        # it does not let it through in silence, in any permission mode, whoever launches it.
+        for number in (4, 5, 6, 10, 50, 99, 100):
+            for mode in MODES:
+                for agent in (None, "a1"):
+                    payload = {"tool_name": "Agent", "tool_input": {
+                        "description": "Blind review round %d" % number, "prompt": "", "subagent_type": "x"}}
+                    payload.update({"permission_mode": mode} if mode is not None else {})
+                    payload.update({"agent_id": agent, "agent_type": "general-purpose"} if agent else {})
+                    rc, out = self.call(**payload)
+                    self.assertEqual((rc, answer(out)), (0, {
+                        "hookEventName": "PreToolUse", "permissionDecision": "ask",
+                        "permissionDecisionReason": REASON % number}), (number, mode, agent))
+        for mode in MODES:  # and within the cap nobody is asked, in any mode
+            payload = {"permission_mode": mode} if mode is not None else {}
+            self.assertEqual(self.call(tool_name="Agent", tool_input={"description": "Blind review round 3"},
+                                       **payload), (0, ""), mode)
+        # The source has no refusal to give: no text and no name of it spells one.
+        with open(HOOK, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        texts = [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant)
+                 and isinstance(node.value, (str, bytes))]
+        names = [getattr(node, "id", None) or getattr(node, "name", None) or getattr(node, "attr", None) or
+                 getattr(node, "arg", None) for node in ast.walk(tree)]
+        self.assertGreater(len(texts), 20)
+        self.assertIn("ask", texts)
+        for text in texts + [name for name in names if isinstance(name, str)]:
+            text = text.decode("latin-1") if isinstance(text, bytes) else text
+            self.assertNotIn("deny", text.lower())
+        decisions = [node for node in ast.walk(tree) if isinstance(node, ast.Assign) and any(
+            isinstance(t, ast.Subscript) and "permissionDecision" in ast.dump(t.slice) and
+            "Reason" not in ast.dump(t.slice) for t in node.targets)]
+        self.assertEqual([isinstance(node.value, ast.Constant) and node.value.value for node in decisions], ["ask"])
+
+    def test_reminder_and_ask_share_one_output(self):
+        # A subagent on a reminder call that launches a round beyond the cap gets both, in one object.
+        self.seed(150)
+        rc, out = self.call(agent_id="a1", tool_name="Agent", tool_input={"description": "Blind review round 4"})
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out), {"hookSpecificOutput": {
+            "hookEventName": "PreToolUse", "permissionDecision": "ask",
+            "permissionDecisionReason": REASON % 4, "additionalContext": REMINDER % 151}})
+        # and the call after it, off the cadence, is asked alone
+        out = self.call(agent_id="a1", tool_name="Agent", tool_input={"description": "Blind review round 4"})[1]
+        self.assertEqual(sorted(answer(out)), ["hookEventName", "permissionDecision", "permissionDecisionReason"])
+
+    def test_counting_error_keeps_the_ask(self):
+        launch = {"agent_id": "a1", "tool_name": "Agent", "tool_input": {"description": "Blind review round 4"}}
+        only_ask = {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                    "permissionDecisionReason": REASON % 4}
+        # the counter cannot be written: a folder stands where its file would be
+        os.makedirs(os.path.join(self.home, "data", "state", "s1", "a1.count"))
+        rc, out = self.call(**launch)
+        self.assertEqual((rc, answer(out)), (0, only_ask))
+        self.assertEqual(self.call(agent_id="a1"), (0, ""))  # nothing to ask, nothing counted: silence
+        # the state folder cannot be made at all
+        with open(os.path.join(self.home, "file"), "w") as f:
+            f.write("not a folder")
+        self.variables = {"CLAUDE_PLUGIN_DATA": os.path.join(self.home, "file")}
+        self.assertEqual(answer(self.call(**launch)[1]), only_ask)
+        # nor is the count lost to an input the round check cannot read
+        self.variables = {}
+        self.assertEqual(self.call(agent_id="a2", tool_name="Agent", tool_input="not an object"), (0, ""))
+        self.assertEqual(os.path.getsize(os.path.join(self.home, "data", "state", "s1", "a2.count")), 1)
 
     def counters(self, *folder):
         found = []
@@ -168,12 +350,17 @@ class Caps(unittest.TestCase):
             self.assertRegex(name, r"\A(?:[A-Za-z0-9_-]{1,64}|[A-Za-z0-9_-]{0,48}\.[0-9a-f]{16})\Z")
         self.assertEqual([agent_caps.safe(i) for i in ("a1", "s-1_x", "a" * 64, 7)], ["a1", "s-1_x", "a" * 64, "7"])
         self.assertEqual(agent_caps.safe(long_a), agent_caps.safe(long_a))
-        # end to end: the cap of one agent is not reached through another id, in either folder level
-        for _ in range(151):
-            self.call(agent_id=long_a, session_id=long_a)
-        self.assertTrue(denied(self.call(agent_id=long_a, session_id=long_a)[1]))
+        # end to end: the count of one agent is not reached through another id, in either folder level
+        for i in range(150):
+            self.assertEqual(self.call(agent_id=long_a, session_id=long_a), (0, ""), i)
+        self.assertEqual(self.files(), [os.path.join("data", "state", agent_caps.safe(long_a),
+                                                     agent_caps.safe(long_a) + ".count")])
         for agent, session in ((long_b, long_a), (long_a, long_b), ("a" * 80, long_a), (long_a, "a" * 80)):
-            self.assertFalse(denied(self.call(agent_id=agent, session_id=session)[1]))
+            self.assertEqual(self.call(agent_id=agent, session_id=session), (0, ""))
+        self.assertEqual(len(self.files()), 5)
+        self.assertTrue(reminded(self.call(agent_id=long_a, session_id=long_a)[1]))  # its own 151st call
+        for agent, session in ((long_b, long_a), (long_a, long_b), ("a" * 80, long_a), (long_a, "a" * 80)):
+            self.assertEqual(self.call(agent_id=agent, session_id=session), (0, ""))
 
     def test_ids_cannot_leave_the_state_folder(self):
         for session, agent in (("../../../escape", "../../../../escape2"), ("..", ".."), ("", "x"),
@@ -277,14 +464,19 @@ class Caps(unittest.TestCase):
     def test_pruning_never_changes_the_decision(self):
         for n in range(3):
             self.session(f"old-{n}", 8)
+        self.seed(150)
         with open(self.state("old-0", "a1.count"), "ab"):
             if os.name == "nt":  # an open file cannot be removed there: the failure is swallowed
-                self.assertTrue(denied(self.spawn("Blind review round 4")))
-        self.assertTrue(denied(self.spawn("Blind review round 4")))
+                self.assertTrue(asked(self.spawn("Blind review round 4")))
+                self.assertEqual(self.spawn("Blind review round 3"), "")
+        self.assertTrue(asked(self.spawn("Blind review round 4")))
+        self.assertEqual(self.spawn("Blind review round 3"), "")
+        self.assertTrue(reminded(self.call(agent_id="a1")[1]))  # the reminder is due all the same
         self.variables = {"CLAUDE_PLUGIN_DATA": os.path.join(self.home, "file")}
         with open(os.path.join(self.home, "file"), "w") as f:
             f.write("not a folder")
-        self.assertTrue(denied(self.spawn("Blind review round 4")))
+        self.assertTrue(asked(self.spawn("Blind review round 4")))
+        self.assertEqual(self.spawn("Blind review round 3"), "")
         self.assertEqual(self.call(agent_id="a1"), (0, ""))  # state cannot be written: fails open
 
 

@@ -2,14 +2,16 @@
 
 - A hook that cannot run must never stop the session: explicit onFailure "continue",
   a timeout, and scripts that let the call through on input they do not understand.
-- The agent caps are optional: nothing in the main plugin may bring them in.
+- The agent caps are a hook of the plugin 'rigor', run for every tool call of every user:
+  there is no second plugin to install or to enable.
 """
 import json, os, re, shutil, subprocess, sys, tempfile, unittest
 
 from test_launcher import BASH
 
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
-PLUGINS = {name: os.path.join(REPO, "plugins", name) for name in ("rigor", "rigor-agent-caps")}
+PLUGINS = {name: os.path.join(REPO, "plugins", name) for name in ("rigor",)}
+RETIRED = "rigor-agent-caps"  # the plugin the agent caps used to be
 COMMAND = re.compile(r'bash "\$\{CLAUDE_PLUGIN_ROOT\}/hooks/run-python\.sh" '
                      r'"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/(\w+\.py)"')
 SOURCES = ("startup", "resume", "clear", "compact")  # every way a session can start
@@ -53,27 +55,88 @@ class HooksJson(unittest.TestCase):
                 self.assertIsNotNone(script(handler), f"{plugin} {event}: {handler['command']}")
                 self.assertTrue(os.path.isfile(os.path.join(root, "hooks", script(handler))), script(handler))
 
-    def test_intent_agent_caps_are_not_part_of_the_main_plugin(self):
+    def test_intent_agent_caps_run_in_the_main_plugin_for_every_tool(self):
+        # Decision: the caps are not a plugin of their own that a user has to enable. They are
+        # a hook of the plugin 'rigor', after the command guard, with no matcher: a matcher
+        # would keep the hook from counting every call of a subagent.
+        groups = load(PLUGINS["rigor"], "hooks", "hooks.json")["hooks"]["PreToolUse"]
+        self.assertEqual([(sorted(group), [script(h) for h in group["hooks"]]) for group in groups],
+                         [(["hooks", "matcher"], ["command_guard.py"]), (["hooks"], ["agent_caps.py"])])
+        self.assertTrue(os.path.isfile(os.path.join(PLUGINS["rigor"], "hooks", "agent_caps.py")))
+        # Nothing of the plugin they were is left: no folder, no entry of the catalog, and no
+        # key that starts a plugin disabled, in the catalog or in the plugin's own manifest.
+        self.assertFalse(os.path.lexists(os.path.join(REPO, "plugins", RETIRED)))
+        self.assertEqual(sorted(os.listdir(os.path.join(REPO, "plugins"))), ["rigor"])
+        catalog = load(REPO, ".claude-plugin", "marketplace.json")
+        manifest = load(PLUGINS["rigor"], ".claude-plugin", "plugin.json")
+        self.assertEqual([entry["name"] for entry in catalog["plugins"]], ["rigor"])
+        self.assertEqual(manifest.get("dependencies", []), [])
+        for name, value in (("marketplace.json", catalog), ("plugin.json", manifest)):
+            text = json.dumps(value).lower()
+            self.assertNotIn("defaultenabled", text, name)
+            self.assertNotIn("enabled", text, name)
+            self.assertNotIn(RETIRED, text, name)
         with open(os.path.join(PLUGINS["rigor"], "hooks", "hooks.json"), encoding="utf-8") as f:
-            self.assertNotIn("agent_caps", f.read().replace("-", "_").lower())
-        self.assertNotIn("agent_caps.py", os.listdir(os.path.join(PLUGINS["rigor"], "hooks")))
-        self.assertEqual(load(PLUGINS["rigor"], ".claude-plugin", "plugin.json").get("dependencies", []), [])
-
-    def test_intent_agent_caps_plugin_starts_disabled(self):
-        self.assertIs(load(PLUGINS["rigor-agent-caps"], ".claude-plugin", "plugin.json")["defaultEnabled"], False)
-        self.assertNotIn("defaultEnabled", load(PLUGINS["rigor"], ".claude-plugin", "plugin.json"))
-        listed = {p["name"]: p for p in load(REPO, ".claude-plugin", "marketplace.json")["plugins"]}
-        self.assertIs(listed["rigor-agent-caps"]["defaultEnabled"], False)  # the entry wins over plugin.json
-        self.assertNotIn("defaultEnabled", listed["rigor"])
+            self.assertNotIn(RETIRED, f.read().lower())
 
     def test_intent_registrations(self):
-        self.assertEqual(sorted((e, m, script(h)) for e, m, h in entries("rigor")),
+        # In the order of the file. No matcher on the caps: every tool call of a subagent counts.
+        self.assertEqual([(e, m, script(h)) for e, m, h in entries("rigor")],
                          [("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"),
-                          ("SessionStart", "startup", "version_check.py"),
-                          ("SessionStart", "startup|resume|clear|compact", "continuity_reinject.py")])
-        # no matcher: the call cap counts every tool call of a subagent
-        self.assertEqual([(e, m, script(h)) for e, m, h in entries("rigor-agent-caps")],
-                         [("PreToolUse", None, "agent_caps.py")])
+                          ("PreToolUse", None, "agent_caps.py"),
+                          ("SessionStart", "startup|resume|clear|compact", "continuity_reinject.py"),
+                          ("SessionStart", "startup", "version_check.py")])
+
+    def test_scenario_both_tool_hooks_run_from_their_registered_command(self):
+        # Two hooks answer to a subagent's Bash call: the guard decides about the command, the
+        # caps count the call and remind. Each does its own job when both are run, by the exact
+        # command line of hooks.json, and neither stands in the other's way.
+        if not BASH:
+            self.skipTest("needs bash")
+        tmp = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        project, config, data = (os.path.join(tmp, name) for name in ("project", "config", "data"))
+        os.makedirs(project)
+        os.makedirs(config)
+        env = dict(os.environ, HOME=tmp, USERPROFILE=tmp, CLAUDE_CONFIG_DIR=config, CLAUDE_PLUGIN_DATA=data,
+                   CLAUDE_PLUGIN_ROOT=PLUGINS["rigor"].replace(os.sep, "/"), CLAUDE_PROJECT_DIR=project)
+        counter = os.path.join(data, "state", "s1", "a1.count")
+
+        def both(command, **who):
+            stdin = json.dumps(dict({"hook_event_name": "PreToolUse", "session_id": "s1", "tool_name": "Bash",
+                                     "tool_input": {"command": command}, "cwd": project,
+                                     "permission_mode": "default"}, **who)).encode("utf-8")
+            got = {}
+            for event, matcher, handler in entries("rigor"):
+                if event == "PreToolUse" and (matcher is None or re.fullmatch(matcher, "Bash")):
+                    p = subprocess.run([BASH, "-c", handler["command"]], input=stdin, capture_output=True,
+                                       env=env, cwd=project, timeout=60)
+                    self.assertEqual((p.returncode, p.stderr), (0, b""), handler["command"])
+                    out = p.stdout.decode("utf-8")
+                    got[script(handler)] = json.loads(out)["hookSpecificOutput"] if out else {}
+            self.assertEqual(sorted(got), ["agent_caps.py", "command_guard.py"])
+            return got["command_guard.py"], got["agent_caps.py"]
+
+        subagent = {"agent_id": "a1", "agent_type": "general-purpose"}
+        self.assertEqual(both("ls", **subagent), ({}, {}))
+        self.assertEqual(os.path.getsize(counter), 1)
+        # a command the guard refuses: the refusal is the guard's, and the call is counted all the same
+        guard, caps = both("rm -rf /", **subagent)
+        self.assertEqual((guard["permissionDecision"], caps), ("deny", {}))
+        self.assertEqual(os.path.getsize(counter), 2)
+        # past the cap the caps remind the subagent, and still decide nothing about its command
+        with open(counter, "wb") as f:
+            f.write(b"." * 150)
+        guard, caps = both("ls", **subagent)
+        self.assertEqual((guard, sorted(caps)), ({}, ["additionalContext", "hookEventName"]))
+        self.assertIn("this agent has made 151 tool calls", caps["additionalContext"])
+        guard, caps = both("rm -rf /", **subagent)
+        self.assertEqual((guard["permissionDecision"], caps), ("deny", {}))
+        # the main session: the guard as before, and the caps neither count nor speak
+        self.assertEqual(both("ls"), ({}, {}))
+        self.assertEqual(os.listdir(os.path.join(data, "state")), ["s1"])
+        self.assertEqual(os.listdir(os.path.dirname(counter)), ["a1.count"])
+        self.assertEqual(os.path.getsize(counter), 152)
 
     def test_intent_continuity_hook_covers_every_session_start(self):
         # The continuity text is due when a session starts, is resumed, is cleared or is compacted.
@@ -172,8 +235,12 @@ class HooksJson(unittest.TestCase):
         self.assertEqual(os.listdir(tmp), [])
 
     def test_intent_one_version_everywhere(self):
-        listed = {p["name"]: p for p in load(REPO, ".claude-plugin", "marketplace.json")["plugins"]}
-        self.assertEqual(sorted(listed), sorted(PLUGINS))
+        # One plugin: the catalog lists it and no other, from its own folder, at the version
+        # its manifest gives.
+        catalog = load(REPO, ".claude-plugin", "marketplace.json")["plugins"]
+        self.assertEqual([p["name"] for p in catalog], list(PLUGINS))
+        self.assertEqual(sorted(os.listdir(os.path.join(REPO, "plugins"))), sorted(PLUGINS))
+        listed = {p["name"]: p for p in catalog}
         versions = {listed[name]["version"] for name in PLUGINS}
         for name, root in PLUGINS.items():
             manifest = load(root, ".claude-plugin", "plugin.json")
@@ -186,13 +253,15 @@ class HooksJson(unittest.TestCase):
             versions.add(manifest["version"])
         self.assertEqual(len(versions), 1, versions)
 
-    def test_intent_launcher_is_the_same_file_with_unix_line_endings(self):
-        copies = []
-        for root in PLUGINS.values():
-            with open(os.path.join(root, "hooks", "run-python.sh"), "rb") as f:
-                copies.append(f.read())
-        self.assertEqual(copies[0], copies[1])
-        self.assertTrue(copies[0].startswith(b"#!/bin/sh\n") and b"\r" not in copies[0])
+    def test_intent_one_launcher_with_unix_line_endings(self):
+        # Every hook is started by the one launcher of the plugin: there is no second copy to
+        # drift from it, anywhere under plugins.
+        found = [os.path.join(where, name) for where, _, names in os.walk(os.path.join(REPO, "plugins"))
+                 for name in names if name == "run-python.sh"]
+        self.assertEqual(found, [os.path.join(PLUGINS["rigor"], "hooks", "run-python.sh")])
+        with open(found[0], "rb") as f:
+            launcher = f.read()
+        self.assertTrue(launcher.startswith(b"#!/bin/sh\n") and b"\r" not in launcher)
 
 
 if __name__ == "__main__":

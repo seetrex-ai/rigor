@@ -63,7 +63,7 @@ A round is one review; the first is round 1. With two reviewers, a round is the 
 3. **Cap:** 3 rounds per task. There is no fourth round unless the user explicitly authorizes one.
 4. **Trend stop:** if a round brings at least one confirmed Critical and does not bring fewer Critical than the previous one, it stops there, without waiting for the cap.
 
-Every reviewer launch carries its round number in the task description ("review round 1", "review round 2", "review round 3"): the optional plugin `rigor-agent-caps` recognizes a round by that label.
+Every reviewer launch carries its round number in the task description ("review round 1", "review round 2", "review round 3"): that label is how the plugin's hook recognizes a round, and it asks the user to confirm before a round beyond the cap is launched.
 
 Keep the count in view: "round 2 of 3 · confirmed Critical: 2 → 1".
 

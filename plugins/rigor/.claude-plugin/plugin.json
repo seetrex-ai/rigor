@@ -1,7 +1,7 @@
 {
   "name": "rigor",
   "version": "0.2.2",
-  "description": "A working method for Claude Code: a planner and a blind reviewer agent, six process skills, the commands /rigor:resume and /rigor:close, and three hooks: a guard against destructive commands, a reminder of the project's continuity file when a session starts, is resumed, is cleared or is compacted, and a check at startup that the rules and the plugin are at the same version.",
+  "description": "A working method for Claude Code: a planner and a blind reviewer agent, six process skills, the commands /rigor:resume and /rigor:close, and four hooks: a guard against destructive commands, a reminder of the project's continuity file when a session starts, is resumed, is cleared or is compacted, a check at startup that the rules and the plugin are at the same version, and the agent caps, which ask the user before a review round beyond the third is launched and remind a subagent past 150 tool calls to hand over.",
   "author": {
     "name": "Seetrex AI"
   },

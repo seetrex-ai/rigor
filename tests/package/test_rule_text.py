@@ -175,20 +175,10 @@ TEMPLATE = "docs/PROJECT_CLAUDE_TEMPLATE.md"
 SECURITY = "SECURITY.md"
 AGENTS = "AGENTS.md"
 HOOK = "plugins/rigor/hooks/continuity_reinject.py"
-# The agent caps are moving from a plugin of their own into the plugin 'rigor'. On a pull
-# request the code of these tests is the base branch's and the tree is the pull
-# request's, so for the length of that move the controls of the manifest name the files
-# of the caps where the state of the tree has them: in the folder of their own plugin
-# while anything named plugins/rigor-agent-caps exists, and after that the one hook
-# script, in the plugin 'rigor'. The same switch is in test_repo_hygiene.py (tree_state),
-# which holds the two states value for value, and in test_package.py (package tests do
-# not import one another).
-CAPS_PLUGIN_FOLDER = "plugins/rigor-agent-caps"
-CAPS_HOOK_MOVED = "plugins/rigor/hooks/agent_caps.py"
-CAPS_PLUGIN_PRESENT = os.path.lexists(os.path.join(str(ROOT), *CAPS_PLUGIN_FOLDER.split("/")))
-# The last one is the hook script.
-CAPS_FILES = (CAPS_PLUGIN_FOLDER + "/hooks/hooks.json", CAPS_PLUGIN_FOLDER + "/.claude-plugin/plugin.json",
-              CAPS_PLUGIN_FOLDER + "/hooks/agent_caps.py") if CAPS_PLUGIN_PRESENT else (CAPS_HOOK_MOVED,)
+# The agent caps are a hook of the plugin 'rigor'. The plugin they used to be is retired:
+# the manifest holds the hook script, and nothing under the folder that plugin had.
+CAPS_HOOK = "plugins/rigor/hooks/agent_caps.py"
+RETIRED_PLUGIN_FOLDER = "plugins/rigor-agent-caps"
 
 # The first part of a pin's ID says which file the pin is about. A pin whose ID starts
 # with one of these cannot point anywhere else.
@@ -1062,14 +1052,10 @@ class RuleTextIntent(unittest.TestCase):
                                           "plugins/rigor/.claude-plugin/plugin.json",
                                           HOOK, "plugins/rigor/hooks/command_guard.py",
                                           "plugins/rigor/hooks/version_check.py",
-                                          "plugins/rigor/hooks/run-python.sh") + CAPS_FILES:
+                                          "plugins/rigor/hooks/run-python.sh", CAPS_HOOK):
             self.assertIn(expected, listed)
-        # The files of the agent caps are where the state of the tree has them, and
-        # nowhere else (CAPS_PLUGIN_PRESENT).
-        if CAPS_PLUGIN_PRESENT:
-            self.assertNotIn(CAPS_HOOK_MOVED, listed)
-        else:
-            self.assertEqual([path for path in listed if path.startswith(CAPS_PLUGIN_FOLDER + "/")], [])
+        # Nothing of the retired plugin is listed: its folder is gone.
+        self.assertEqual([path for path in listed if path.startswith(RETIRED_PLUGIN_FOLDER + "/")], [])
         self.assertNotIn(MANIFEST, listed)
         self.assertNotIn(PINS, listed)
         self.assertNotIn("rules/VERSION", listed)
@@ -1423,7 +1409,7 @@ class ManifestCoverage(unittest.TestCase):
         with a denial is text the agent follows), the launcher, a file of any type in
         any new folder of a plugin, a new plugin, and a deleted file."""
         for relative in (".claude-plugin/marketplace.json", "plugins/rigor/hooks/command_guard.py",
-                         "plugins/rigor/hooks/run-python.sh", CAPS_FILES[-1],
+                         "plugins/rigor/hooks/run-python.sh", CAPS_HOOK,
                          "plugins/rigor/hooks/KNOWN_GAPS.md"):
             path = os.path.join(self.tree, *relative.split("/"))
             with open(path, "rb") as handle:

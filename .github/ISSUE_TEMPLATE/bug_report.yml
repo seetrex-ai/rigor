@@ -33,7 +33,7 @@ body:
         - Continuity hook
         - Version check hook
         - Agents or skills
-        - Optional plugin rigor-agent-caps
+        - Agent caps hook
         - Documentation
         - Other
     validations:

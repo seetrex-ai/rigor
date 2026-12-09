@@ -32,7 +32,7 @@ python -m unittest discover -s tests/package
 claude plugin validate --strict .
 ```
 
-The last command needs the Claude Code CLI, but no account: it reads the manifests and changes nothing. CI runs the same checks on Windows, Ubuntu and macOS, and also validates each plugin folder and scans the history for secrets. The scan reads every file of every commit as text and ignores git attributes and diff drivers, so that a `.gitattributes` cannot hide content from it; for the same reason `tests/package` refuses a `.gitattributes` that sets anything but line endings.
+The last command needs the Claude Code CLI, but no account: it reads the manifests and changes nothing. CI runs the same checks on Windows, Ubuntu and macOS, and also validates the plugin folder and scans the history for secrets. The scan reads every file of every commit as text and ignores git attributes and diff drivers, so that a `.gitattributes` cannot hide content from it; for the same reason `tests/package` refuses a `.gitattributes` that sets anything but line endings.
 
 The tests never touch your real Claude Code configuration, and neither must you: to try `install.py` or a hook by hand, point `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` at a temporary directory.
 
@@ -75,7 +75,7 @@ What a pull request cannot change is the logic, because `test_rule_text.py` come
 
 `tests/package/instruction_manifest.json` holds the SHA-256, whole, of every file of these places: the Markdown files under `rules/`; every file under `plugins/` and under the root `.claude-plugin/`, whatever its type (each `plugin.json`, the catalog `marketplace.json`, the agents, the commands, the skills, `hooks.json`, the launcher, the hook scripts, `KNOWN_GAPS.md`); `AGENTS.md`, the root `CLAUDE.md`, `SECURITY.md` and `docs/PROJECT_CLAUDE_TEMPLATE.md`; and, wherever it is in the tree, a file named `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.mcp.json` and every file under a folder named `.claude`. The one exclusion is a `.pyc` file directly inside a `__pycache__` folder. The exact definition is `manifest_covers` in `tests/package/test_rule_text.py`. `test_intent_instruction_files_match_manifest` fails when a listed file changed, when a new file of those places is not listed and when a listed file is gone. The pins of the previous section each guard one sentence or one range; text added outside every pin passes them (a file that no range covers, such as a hook script, `KNOWN_GAPS.md` or a `plugin.json`), and the manifest is what makes it visible.
 
-So a change to any of those files comes with a regenerated manifest, in the same pull request. That includes a change to a hook script and a version bump, which changes both `plugin.json` files and the catalog:
+So a change to any of those files comes with a regenerated manifest, in the same pull request. That includes a change to a hook script and a version bump, which changes the `plugin.json` and the catalog:
 
 ```
 python tests/package/update_instruction_manifest.py
@@ -89,7 +89,7 @@ The test reads the files of your working copy, tracked or not. A stray untracked
 
 The manifest shows that a file of a plugin changed; `tests/package/test_repo_hygiene.py` also holds lists of what a plugin of this repository may be made of, and refuses what is not on them:
 
-- the keys of a `plugin.json` (`PLUGIN_KEYS`: `name`, `version`, `description`, `author`, `license` and `defaultEnabled`, each with the type of its value) and of the catalog (`CATALOG_KEYS`, `ENTRY_KEYS`, `SOURCE_KEYS`);
+- the keys of a `plugin.json` (`PLUGIN_KEYS`: `name`, `version`, `description`, `author` and `license`, each with the type of its value) and of the catalog (`CATALOG_KEYS`, `ENTRY_KEYS`, `SOURCE_KEYS`);
 - the folders of a plugin (`PLUGIN_FOLDERS`: `.claude-plugin`, `agents`, `commands`, `hooks`, `skills`), with nothing else at its top, only `plugin.json` in `.claude-plugin`, only Markdown files directly in `agents` and `commands`, and a `SKILL.md` in every folder of `skills`. In `hooks` no folder is accepted, with one exception: a `__pycache__` that holds nothing but `.pyc` files, which Python writes there when the hook tests run (git ignores it, and a tracked one is refused by another test);
 - the whole content of each `hooks.json`. It must be, value for value, what `REGISTERED_HOOKS` gives for that plugin: one line per hook with its event, its matcher and its script, in the order of the file, each started by the command of `HOOK_LAUNCH` (the launcher `run-python.sh` and a script directly in the plugin's own `hooks` folder), with the timeout of `HOOK_TIMEOUT` and the `onFailure` of `HOOK_ON_FAILURE`. A plugin with no line in `REGISTERED_HOOKS` has no `hooks.json`. So a new hook, a hook taken out, another matcher, a longer timeout or another `onFailure` is a failing test, not only a changed hash;
 - the launcher. The `run-python.sh` of every plugin that has a `hooks` folder is, byte for byte, the text held in the test file (`LAUNCHER_TEXT`): it is the one program a plugin starts that is not a hook, and it runs before each of them;
@@ -111,15 +111,19 @@ For a hardening change:
 - a differential run against the previous version of the guard, over generated and hand-written commands for both the Bash and the PowerShell tool, showing that no command flips from deny to allow, other than the false denials the change removes on purpose. Put the method and the counts in the pull request, name each command that flips, and list it in `KNOWN_GAPS.md`;
 - the hook stays fast on hostile input (deeply nested or very long commands). A command it cannot analyse is asked or denied (rule 8), never allowed in silence; the hook itself still fails open on malformed hook input and on an error outside the analysis of a command. A hook that cannot be started (no `bash`, no Python 3.8 or later) or that exceeds its timeout is not the hook failing open: `hooks.json` declares `"onFailure": "continue"` for it, so the call passes, judged by no rule.
 
+### The agent caps may only ask or remind
+
+`agent_caps.py` runs before every tool call. It holds the cap of three review rounds by asking the person to confirm, and the handover of a long subagent by a reminder in that subagent's context. No change may make it deny a call, stop a subagent or start a program, and on any error of its own it lets the call through. The intent tests in `tests/hooks` pin those decisions (`test_intent_a_round_beyond_the_cap_asks_and_never_denies`, `test_intent_the_call_cap_never_denies_a_tool`, `test_intent_agent_caps_run_in_the_main_plugin_for_every_tool`). Because it runs on every call, of any tool, it must stay cheap: what it costs per call is stated in [What is in the box](docs/COMPONENTS.md#hooks), and a change that makes it slower says by how much.
+
 ### The installer stays inside its own files
 
 `install.py` runs on a person's configuration directory. It never runs an external program (not `claude`, not `git`, nothing), and it never writes, overwrites or deletes a file that its manifest does not prove to be its own. The intent tests in `tests/installer` pin both decisions; a change that needs to weaken one of those tests will not be accepted.
 
-The package ships no settings file, and the installer does not install or mention the optional plugin.
+The package ships no settings file.
 
 ### Versions
 
-`rules/VERSION`, both `plugin.json` files and both plugin entries of `.claude-plugin/marketplace.json` must hold the same version (`test_intent_versions_agree`). The version is what the rules and the plugin are compared by, and for a plugin installed into Claude Code's cache (what a pinned catalog gives) a user gets a new copy only when it changes; before the release 0.2.0, when the catalog used relative paths, a plugin read from a marketplace added from a local folder followed the files of that folder whatever the version said. So the version is bumped by maintainers, at release time, and never in a contribution. See [RELEASING.md](RELEASING.md).
+`rules/VERSION`, the `plugin.json` and the plugin entry of `.claude-plugin/marketplace.json` must hold the same version (`test_intent_versions_agree`). The version is what the rules and the plugin are compared by, and for a plugin installed into Claude Code's cache (what a pinned catalog gives) a user gets a new copy only when it changes; before the release 0.2.0, when the catalog used relative paths, a plugin read from a marketplace added from a local folder followed the files of that folder whatever the version said. So the version is bumped by maintainers, at release time, and never in a contribution. See [RELEASING.md](RELEASING.md).
 
 ### No private strings
 

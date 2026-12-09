@@ -15,9 +15,10 @@ Problems with installing, updating and loading the package. For problems while w
 - [The agent ignores a declaration of my project's CLAUDE.md](#the-agent-ignores-a-declaration-of-my-projects-claudemd)
 - [A git reset or checkout asks me to confirm, or is denied](#a-git-reset-or-checkout-asks-me-to-confirm-or-is-denied)
 - [I closed the terminal without closing the session](#i-closed-the-terminal-without-closing-the-session)
-- [I authorized a fourth review round and it was denied](#i-authorized-a-fourth-review-round-and-it-was-denied)
+- [A fourth review round asks me to confirm](#a-fourth-review-round-asks-me-to-confirm)
 - [The plugin warns that rules and plugin are out of step](#the-plugin-warns-that-rules-and-plugin-are-out-of-step)
 - [I updated and the plugin is still at the old version](#i-updated-and-the-plugin-is-still-at-the-old-version)
+- [rigor-agent-caps is listed as failed to load](#rigor-agent-caps-is-listed-as-failed-to-load)
 - [The plugin warns that its rule files are not installed](#the-plugin-warns-that-its-rule-files-are-not-installed)
 - [The installer refuses to downgrade (exit code 2)](#the-installer-refuses-to-downgrade-exit-code-2)
 - [Does rigor reduce token usage?](#does-rigor-reduce-token-usage)
@@ -36,7 +37,7 @@ In the folder form of the marketplace command, `install.py` prints the path of t
 
 ## I removed the marketplace and another plugin disappeared
 
-Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace, `rigor-agent-caps` included. Skip that command if you still use one of them. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
+Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace: the plugin `rigor` and, if you still had it, the retired `rigor-agent-caps`. Skip that command if you still use the plugin. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
 
 ## The rules and my own CLAUDE.md say different things
 
@@ -84,9 +85,11 @@ The guard asks in the same way, with a reason that begins `command_guard rule 8`
 
 Nothing was saved beyond the last time the Close ritual ran: the agent cannot know that you are leaving. At the next start, the Start ritual of the template lists the commits made since the seal. Run `/rigor:close` whenever you want the state saved; the session goes on afterwards.
 
-## I authorized a fourth review round and it was denied
+## A fourth review round asks me to confirm
 
-The optional plugin `rigor-agent-caps` is enabled. See [Optional plugin rigor-agent-caps](INSTALLER.md#optional-plugin-rigor-agent-caps).
+The prompt is there on purpose. The rules cap a task at three review rounds, and there is no fourth unless you explicitly authorize one. A hook of the plugin holds that cap by asking: when the agent launches a review labeled "review round N" with N above 3, Claude Code asks you to confirm, in every permission mode, and approving the prompt is that authorization. The hook recognizes the round by its label and cannot know what you said in the conversation, so it asks even when you have already authorized the round there. Nothing has to be disabled.
+
+If you decline, the round is not launched and the agent is told to report to you what was measured and which findings remain open. In an unattended run (`claude -p`) nobody can answer, so the launch does not happen and the agent is told the same; that case is the measured one, with Claude Code 2.1.340 on Windows, in the permission modes `default`, `auto`, `acceptEdits`, `dontAsk` and `bypassPermissions`. More in the [user guide, section 9](USER_GUIDE.md#9-subagents-and-long-work).
 
 ## The plugin warns that rules and plugin are out of step
 
@@ -108,6 +111,16 @@ Then look at where the marketplace comes from: `claude plugin marketplace list` 
 - **The source is a folder, and the folder was moved or deleted.** Measured with the folder moved away: `claude plugin list` shows `Status: ✘ failed to load` and both update commands exit with 1. Put the folder back, or remove the marketplace and add it again, from a folder that stays where it is or from GitHub.
 
 The commands for both are in the installer reference, under [Update](INSTALLER.md#status-update-and-uninstall).
+
+## rigor-agent-caps is listed as failed to load
+
+`rigor-agent-caps` was an optional plugin of this marketplace and is retired: its two caps now run in a hook of the plugin `rigor`, which asks and reminds and never denies. If you had it installed or enabled, then after `claude plugin marketplace update rigor` the command `claude plugin list` shows it as `failed to load`, with `Plugin rigor-agent-caps not found in marketplace rigor`, and its hook no longer runs. Remove it, with the scope `claude plugin list` shows for it:
+
+```
+claude plugin uninstall rigor-agent-caps@rigor --scope <scope>
+```
+
+Measured with Claude Code 2.1.340 on Windows, with the marketplace added from a folder; not measured with the marketplace added from GitHub. The details: [If you had rigor-agent-caps installed](INSTALLER.md#if-you-had-rigor-agent-caps-installed).
 
 ## The plugin warns that its rule files are not installed
 

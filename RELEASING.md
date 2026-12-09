@@ -7,7 +7,7 @@ commands do. A change merged to `main` must not run on anyone's machine until
 that person decides to update. Three things make that true, and a release has
 to keep all three:
 
-1. **The catalog pins a commit.** After the first release, every plugin entry
+1. **The catalog pins a commit.** After the first release, the plugin entry
    in `.claude-plugin/marketplace.json` is a git source with a `ref` (the
    release tag) and a `sha` (the tagged commit). When both are set, Claude Code
    checks out the `sha`. Measured with Claude Code 2.1.337: with the pin
@@ -209,24 +209,23 @@ and the plugin at the old one, the version warning at every session start,
 and `claude plugin update` answers that the plugin is already at the latest
 version.
 
-1. **Bump the version in the four places**, in one commit, the release
+1. **Bump the version in the three places**, in one commit, the release
    commit, on a release branch cut from `main` (`release-X.Y.Z`):
    - `rules/VERSION`
    - `plugins/rigor/.claude-plugin/plugin.json` (`version`)
-   - `plugins/rigor-agent-caps/.claude-plugin/plugin.json` (`version`)
-   - `.claude-plugin/marketplace.json` (the `version` of both plugin entries)
+   - `.claude-plugin/marketplace.json` (the `version` of the plugin entry)
 
    `test_intent_versions_agree` fails if any of them differs.
 
-   The manifest covers three of those files (both `plugin.json` files and
-   the catalog; `rules/VERSION` is not in it), so regenerate it in the same
+   The manifest covers two of those files (the `plugin.json` and the
+   catalog; `rules/VERSION` is not in it), so regenerate it in the same
    commit, after the bump:
 
    ```
    python tests/package/update_instruction_manifest.py
    ```
 
-   It must report those three files as changed, plus any instruction file
+   It must report those two files as changed, plus any instruction file
    the release itself changes, each of them already reviewed; a file in its
    output that no reviewer has read is a change that has not been reviewed
    (see "The instruction manifest").
@@ -245,7 +244,6 @@ version.
    python -m unittest discover -s tests/package
    claude plugin validate . --strict
    claude plugin validate plugins/rigor --strict
-   claude plugin validate plugins/rigor-agent-caps --strict
    ```
 
    Run the package tests with `RIGOR_FORBIDDEN_STRINGS` set: without it the
@@ -255,7 +253,7 @@ version.
    differs from the manifest: find the change and have it reviewed (see "The
    instruction manifest"); a release does not regenerate the manifest on its
    own. The two exceptions are the release's own commits: the version bump
-   of step 1 changes the `plugin.json` files and the catalog, and the pin of
+   of step 1 changes the `plugin.json` and the catalog, and the pin of
    step 5 changes the catalog only. The manifest covers those files, and
    each of the two steps regenerates it as it says. Run the package tests
    with the list before step 6, on the release branch with `main`'s copy of
@@ -313,7 +311,7 @@ version.
    git tag -a rigor--vX.Y.Z -m "rigor X.Y.Z" <release commit>
    ```
 
-   One tag covers both plugins: they are versioned together. The tag is
+   One tag covers the rules and the plugin: they are versioned together. The tag is
    pushed in step 6, together with the two commits.
 
 5. **Pin the catalog in a second commit on the release branch**, the pin
@@ -324,7 +322,7 @@ version.
    git rev-list -n 1 rigor--vX.Y.Z
    ```
 
-   Then give both plugin entries in `.claude-plugin/marketplace.json` a git
+   Then give the plugin entry in `.claude-plugin/marketplace.json` a git
    source with that tag and that commit:
 
    ```json
@@ -341,8 +339,7 @@ version.
    }
    ```
 
-   Use `"path": "plugins/rigor-agent-caps"` for the second entry and keep its
-   `"defaultEnabled": false`. The pin has to be a commit of its own: a
+   The pin has to be a commit of its own: a
    commit cannot contain its own hash. The tagged commit still has the
    previous pin; that is expected, because users read the catalog from
    `main` and the plugin files from the pinned commit, and `main` receives
@@ -382,7 +379,7 @@ version.
    release commit fails it by construction, so it is not set for the checks
    of step 3, and CI does not set it (the workflow passes `RIGOR_RELEASE`
    and no other switch). The two `git` commands must print the same hash,
-   the `sha` written in both entries: the tag is on the release commit, and
+   the `sha` written in the entry: the tag is on the release commit, and
    the pin commit is its child.
 
    Push the pin commit to the pull request and wait for its checks. Then
@@ -430,6 +427,20 @@ version.
    Windows, both ways ended at `Version: 0.2.2` again.
    Linux and macOS were not measured. Correct this file if a later update
    differs.)
+
+   At the release that takes the entry of `rigor-agent-caps` out of the
+   catalog, measure one thing more, on an installation that has
+   `rigor-agent-caps` 0.2.2 installed and enabled, with the marketplace
+   added from GitHub: that after `claude plugin marketplace update rigor`
+   the old plugin is listed as `failed to load` and its hook, a
+   `PreToolUse` hook, no longer runs; what an interactive session shows
+   while it is still listed; and that `claude plugin uninstall
+   rigor-agent-caps@rigor --scope <scope>` removes it. What is measured
+   before that release, with Claude Code 2.1.340 on Windows, is the same
+   with a marketplace added from a folder and a `SessionStart` hook. Write
+   the result into `docs/INSTALLER.md`, "If you had rigor-agent-caps
+   installed", and into the entry of `docs/FAQ.md` about the plugin listed
+   as `failed to load`.
 
 8. **Re-check what the documents say about the folder and the update.**
    A pinned catalog changes where the plugin is read from. At the first

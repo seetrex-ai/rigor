@@ -116,9 +116,6 @@ jobs:
       - name: Validate plugin rigor
         run: claude plugin validate plugins/rigor --strict
 
-      - name: Validate plugin rigor-agent-caps
-        run: claude plugin validate plugins/rigor-agent-caps --strict
-
   # Push to main only: the package tests of the commit that landed, with the
   # list of private strings. This is the only job that receives a secret, it
   # never runs for a pull request (not even one from a branch of this

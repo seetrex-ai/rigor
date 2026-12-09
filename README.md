@@ -74,13 +74,13 @@ First run "python install.py plan install" and show me its full output.
 If it reports any CONFLICT, NOTE or WARNING, stop and ask me: do not delete, move or
 edit any file. If it reports none, go on with "python install.py install".
 Do not edit my CLAUDE.md or my settings.json.
-Do not install the optional personal preferences file or rigor-agent-caps: tell me
-what they are and I will ask for them by name if I want them.
+Do not install the optional personal preferences file: tell me
+what it is and I will ask for it by name if I want it.
 When you finish, tell me what was written, the exit code of each command, and that I
 must start a new Claude Code session to see the plugin.
 ```
 
-[`AGENTS.md`](AGENTS.md) holds the exact sequence, the meaning of each exit code and what an agent must never do. By it, an agent asked to install goes from the plan to the installation without waiting when the plan shows no `CONFLICT`, `NOTE` or `WARNING`; it may read your user-level `CLAUDE.md` to quote the passages that overlap with the rules, but it edits that file only after you approve the exact change; and "install everything" includes neither the optional personal preferences file nor `rigor-agent-caps`. Claude Code loads it by itself when it is started in this folder, through the repository's own `CLAUDE.md`, which is a project file of this repository and is not installed anywhere.
+[`AGENTS.md`](AGENTS.md) holds the exact sequence, the meaning of each exit code and what an agent must never do. By it, an agent asked to install goes from the plan to the installation without waiting when the plan shows no `CONFLICT`, `NOTE` or `WARNING`; it may read your user-level `CLAUDE.md` to quote the passages that overlap with the rules, but it edits that file only after you approve the exact change; and "install everything" does not include the optional personal preferences file. Claude Code loads it by itself when it is started in this folder, through the repository's own `CLAUDE.md`, which is a project file of this repository and is not installed anywhere.
 
 ## See it at work
 
@@ -162,7 +162,7 @@ What you type and what you see day to day is in the [user guide](docs/USER_GUIDE
 
 rigor spends more time and more tokens than an agent working without it, and it does not try to reduce them.
 
-- **What you pay.** An independent reviewer on every change to logic (two on a complex task) and, on complex tasks, a planner: each is a separate agent, so more time and more tokens. What each level takes, with its exceptions, is in [The four task levels](#the-four-task-levels).
+- **What you pay.** An independent reviewer on every change to logic (two on a complex task) and, on complex tasks, a planner: each is a separate agent, so more time and more tokens. What each level takes, with its exceptions, is in [The four task levels](#the-four-task-levels). And one of the plugin's hooks, the agent caps, runs before every tool call: one more process (bash and Python) per call, about 130 ms measured on Windows.
 - **What you do not pay.** Trivial changes and questions carry no added process: no plan and no reviewer.
 - **Who it is not for.** If your priority is spending fewer tokens, this package is not for you.
 
@@ -177,9 +177,9 @@ One measurement, to show the size of the difference. It is a single run per cell
 What the method does avoid is spending that buys no quality:
 
 - **No process on trivial work.** A trivial task takes no plan and no reviewer, and the rules tell the agent not to delegate out of habit, because every handoff loses detail.
-- **A cap of three review rounds.** There is no fourth round unless you explicitly authorize one.
+- **A cap of three review rounds.** There is no fourth round unless you explicitly authorize one. A hook of the plugin holds the cap by asking: when a review labeled as round 4 or later is launched, Claude Code asks you to confirm, and approving that prompt is the authorization.
 - **A trend stop.** When a round brings at least one confirmed Critical finding and no fewer than the round before, the agent stops fixing and the decision goes to you.
-- **Handover of long-running agents.** A subagent past about 150 calls or about 250k of context hands over what it has to a new agent, because a long agent carries its whole history in every call and works worse.
+- **Handover of long-running agents.** A subagent past about 150 calls or about 250k of context hands over what it has to a new agent, because a long agent carries its whole history in every call and works worse. The same hook reminds a subagent of it at call 151 and every 25 calls after; it stops nothing.
 
 The rules are in [`rules/rigor-core.md`](rules/rigor-core.md) and [`rules/rigor-agents.md`](rules/rigor-agents.md).
 
@@ -237,16 +237,16 @@ Every rule of the protocol is listed in [What is in the box, "The review protoco
 
 ### What is in the box
 
-It ships as a Claude Code plugin marketplace (plugin `rigor`, plus an optional plugin that starts disabled) and two rule files that `install.py` copies into your Claude Code configuration, because a plugin cannot deliver user-level instructions.
+It ships as a Claude Code plugin marketplace (plugin `rigor`) and two rule files that `install.py` copies into your Claude Code configuration, because a plugin cannot deliver user-level instructions.
 
 | | What | Details |
 |---|---|---|
 | **Agents** (2) | `rigor:planner` writes the plan of a complex task from the specification and the measured facts. `rigor:blind-reviewer` reviews a diff against its specification. | [Agents](docs/COMPONENTS.md#agents) |
 | **Skills** (6) | `rigor:adversarial-review`, `rigor:falsifiability-check`, `rigor:intent-tests`, `rigor:one-off-operation`, `rigor:session-continuity`, `rigor:systematic-debugging`. | [Skills](docs/COMPONENTS.md#skills) |
 | **Commands** (2) | `/rigor:resume` reads the project's continuity file and goes through its Start ritual; `/rigor:close` goes through its Close ritual. In a project you have said is your own the steps are followed as written, except those that need you; in any other, the agent shows you the commands and waits for your go-ahead. | [Commands](docs/COMPONENTS.md#commands) |
-| **Hooks** (3) | The command guard, the continuity reminder at session start, and a check at startup that rules and plugin are at the same version. | [Hooks](docs/COMPONENTS.md#hooks) |
+| **Hooks** (4) | The command guard, the continuity reminder at session start, a check at startup that rules and plugin are at the same version, and the agent caps, which ask you to confirm a review round beyond the third and remind a subagent past 150 tool calls to hand over. | [Hooks](docs/COMPONENTS.md#hooks) |
 | **Rules** (2) | [`rigor-core.md`](rules/rigor-core.md), the method, and [`rigor-agents.md`](rules/rigor-agents.md), the coordination of subagents. | [Rule files](docs/COMPONENTS.md#rule-files) |
-| **Optional** | A personal preferences file of examples, the plugin `rigor-agent-caps`, and a block for each project's `CLAUDE.md`. | [Optional parts](#optional-parts) |
+| **Optional** | A personal preferences file of examples, and a block for each project's `CLAUDE.md`. | [Optional personal preferences file](#optional-personal-preferences-file) |
 
 ## Requirements and compatibility
 
@@ -257,7 +257,7 @@ It ships as a Claude Code plugin marketplace (plugin `rigor`, plus an optional p
 
 The hooks look for a working Python 3.8 or later under the names `python3`, `python` and `py -3`, in that order, and run it in isolated mode (`-I`), so that a project cannot plant a module for a hook to import. The launcher looks the interpreter up from its own folder, not from the project's, and accepts only an absolute path, so that a `python3` planted in the project is not the one that runs.
 
-CI runs the three test suites on Windows, Ubuntu and macOS with Python 3.12 and with Python 3.8, and validates the marketplace and both plugins with Claude Code 2.1.337. The repository states no minimum Claude Code version; 2.1.337 is the one it is tested with.
+CI runs the three test suites on Windows, Ubuntu and macOS with Python 3.12 and with Python 3.8, and validates the marketplace and the plugin with Claude Code 2.1.337. The repository states no minimum Claude Code version; 2.1.337 is the one it is tested with.
 
 ## Install
 
@@ -359,19 +359,13 @@ When a user-level `CLAUDE.md` exists in `<config>`, one more line follows, which
 
 **Updating.** Bring the new version into your clone (`git pull`) and, from it, run `python install.py update`, which refreshes the rules; then `claude plugin marketplace update rigor` and `claude plugin update rigor@rigor --scope user`, which refresh the plugin. Then compare the versions as in [Verify the installation](#verify-the-installation). Nothing updates by itself, and the plugin warns at session start if rules and plugin are at different versions. Measured with Claude Code 2.1.339 on Windows: from 0.2.0 to 0.2.1 the second `claude plugin` command answers `Plugin "rigor" updated from 0.2.0 to 0.2.1 for scope user. Restart to apply changes.` and `claude plugin list` then shows `Version: 0.2.1`; at the same version both exit with 0 and the second answers `rigor is already at the latest version (0.2.0)`. If you added the marketplace from a folder, that folder is the one to pull into, and a new version in a **different folder** is a separate case: see the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
-**Uninstalling** is `python install.py uninstall`, which removes only what the installer put there and keeps a rule you modified, followed by `claude plugin uninstall rigor@rigor --scope user` and `claude plugin marketplace remove rigor`; that last command uninstalls every plugin installed from the marketplace, so skip it if you still use another one. The details: [installer reference, "Status, update and uninstall"](docs/INSTALLER.md#status-update-and-uninstall).
+**Uninstalling** is `python install.py uninstall`, which removes only what the installer put there and keeps a rule you modified, followed by `claude plugin uninstall rigor@rigor --scope user` and `claude plugin marketplace remove rigor`; that last command uninstalls every plugin installed from the marketplace. The details: [installer reference, "Status, update and uninstall"](docs/INSTALLER.md#status-update-and-uninstall).
 
-## Optional parts
+## Optional personal preferences file
 
-Neither is installed by default, and an agent installing for you does not add them unless you ask for them by name.
-
-### Optional personal preferences file
+It is not installed by default, and an agent installing for you does not add it unless you ask for it by name.
 
 `python install.py install --with-personal` copies [`rules/optional/rigor-personal.example.md`](rules/optional/rigor-personal.example.md) once to `<config>/rules/rigor-personal.md`: examples of preferences that are not part of the method, such as a reply language. The examples sit inside a fenced block, so an unedited copy changes nothing. From then on the file is yours and updates do not refresh it. More: [installer reference](docs/INSTALLER.md#optional-personal-preferences-file).
-
-### Optional plugin rigor-agent-caps
-
-A second plugin of the same marketplace, with a single hook that enforces two caps: it denies further tools to a subagent that has gone past 150 calls, and it denies launching a fourth review round. `install.py` does not install it and the marketplace declares it disabled. With it enabled, a fourth round is denied **even if you authorize it**: disable the plugin for that round. How to install, enable and disable it: [installer reference](docs/INSTALLER.md#optional-plugin-rigor-agent-caps).
 
 ## The command guard
 
@@ -414,7 +408,7 @@ Running the Close ritual saves the state and the session may go on. The agent ru
 
 ## Troubleshooting and FAQ
 
-The installer stops with `CONFLICT`, the plugin's agents or hooks do not show up, the path in the marketplace command on Windows, a fourth review round that was denied, rules and plugin out of step after an update: each has its entry in the [FAQ](docs/FAQ.md). Problems while working with the method (the agent asks before running anything, a review that does not converge, a denied command, another plugin's own process) are in the user guide, [When something goes wrong](docs/USER_GUIDE.md#12-when-something-goes-wrong).
+The installer stops with `CONFLICT`, the plugin's agents or hooks do not show up, the path in the marketplace command on Windows, a fourth review round that asks you to confirm, rules and plugin out of step after an update: each has its entry in the [FAQ](docs/FAQ.md). Problems while working with the method (the agent asks before running anything, a review that does not converge, a denied command, another plugin's own process) are in the user guide, [When something goes wrong](docs/USER_GUIDE.md#12-when-something-goes-wrong).
 
 ## Security
 
@@ -428,7 +422,7 @@ Before you open a repository that is not yours with the agent, read [Using rigor
 |---|---|
 | [rigor in 60 seconds](docs/IN_60_SECONDS.md) | What is the method, on one screen: the levels, the review, the hooks, the cost and the install commands? |
 | [User guide](docs/USER_GUIDE.md) | How do I work with the method day to day: opening and closing a session, the levels, review, my decisions, what to do when something goes wrong? |
-| [Installer reference](docs/INSTALLER.md) | What does `install.py` write and never touch, which options and exit codes does it have, how do I update or uninstall, and what are the optional parts? |
+| [Installer reference](docs/INSTALLER.md) | What does `install.py` write and never touch, which options and exit codes does it have, how do I update or uninstall, and what is the optional personal preferences file? |
 | [What is in the box](docs/COMPONENTS.md) | What does each agent, skill, command, hook and rule file do, and when is it used? |
 | [The command guard](docs/COMMAND_GUARD.md) | What does the guard deny or ask me to confirm, where is its log, and how do I report a wrong denial? ([Known gaps](plugins/rigor/hooks/KNOWN_GAPS.md)) |
 | [FAQ](docs/FAQ.md) | Why did the installation or the plugin not behave as I expected? |
@@ -446,7 +440,7 @@ Changes are proposed as pull requests from a fork, and a maintainer reviews each
 - [`SECURITY.md`](SECURITY.md): how to report a vulnerability privately. Do not open a public issue for one.
 - [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md): what is expected of everyone who takes part.
 
-**Development.** The three suites run with `python -m unittest discover -s tests/hooks`, `-s tests/installer` and `-s tests/package`. CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs them on Windows, Ubuntu and macOS, validates the marketplace and both plugins with `claude plugin validate`, and scans the whole history for secrets; on a pull request the package tests are taken from the base branch, in a job that executes no code of the pull request. Text that an agent obeys, and what Claude Code loads from the package (the Markdown files under `rules/`, every file under `plugins/` and the root `.claude-plugin/`, `AGENTS.md`, the root `CLAUDE.md`, `SECURITY.md`, the project template, and any `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` or `.claude` folder elsewhere in the tree) is pinned by hash in `tests/package/instruction_manifest.json`, and the wording of the rules, the agents, the commands, the skills, `AGENTS.md`, `SECURITY.md` and the project template word for word in `tests/package/instruction_pins.json`: a change to any of it, a version bump included, comes with the manifest regenerated by `python tests/package/update_instruction_manifest.py` ([`CONTRIBUTING.md`](CONTRIBUTING.md#the-instruction-manifest)). The release procedure is in [`RELEASING.md`](RELEASING.md). Instructions for agents working on this repository are at the end of [`AGENTS.md`](AGENTS.md). The documentation for people is this README, the [user guide](docs/USER_GUIDE.md) and the other pages of the [table above](#documentation).
+**Development.** The three suites run with `python -m unittest discover -s tests/hooks`, `-s tests/installer` and `-s tests/package`. CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs them on Windows, Ubuntu and macOS, validates the marketplace and the plugin with `claude plugin validate`, and scans the whole history for secrets; on a pull request the package tests are taken from the base branch, in a job that executes no code of the pull request. Text that an agent obeys, and what Claude Code loads from the package (the Markdown files under `rules/`, every file under `plugins/` and the root `.claude-plugin/`, `AGENTS.md`, the root `CLAUDE.md`, `SECURITY.md`, the project template, and any `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.mcp.json` or `.claude` folder elsewhere in the tree) is pinned by hash in `tests/package/instruction_manifest.json`, and the wording of the rules, the agents, the commands, the skills, `AGENTS.md`, `SECURITY.md` and the project template word for word in `tests/package/instruction_pins.json`: a change to any of it, a version bump included, comes with the manifest regenerated by `python tests/package/update_instruction_manifest.py` ([`CONTRIBUTING.md`](CONTRIBUTING.md#the-instruction-manifest)). The release procedure is in [`RELEASING.md`](RELEASING.md). Instructions for agents working on this repository are at the end of [`AGENTS.md`](AGENTS.md). The documentation for people is this README, the [user guide](docs/USER_GUIDE.md) and the other pages of the [table above](#documentation).
 
 ## License and credits
 

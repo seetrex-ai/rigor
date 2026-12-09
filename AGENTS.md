@@ -8,7 +8,7 @@ This file is for an AI agent that a person has asked to install, update or remov
 
 - Never delete, move or edit a file the installer reports as `CONFLICT`. Stop and ask the person.
 - Never edit, move or delete the person's `CLAUDE.md`, and never edit their `settings.json`, on your own initiative. Reading their `CLAUDE.md` is allowed. See [The person's CLAUDE.md](#the-persons-claudemd) for the only case in which you may edit it, and how.
-- Never install the optional personal preferences file (`--with-personal`), and never install or enable `rigor-agent-caps`, unless the person asks for it by name. "Install everything" does not include either: see [The two optional parts](#the-two-optional-parts).
+- Never install the optional personal preferences file (`--with-personal`) unless the person asks for it by name. "Install everything" does not include it: see [The optional part](#the-optional-part).
 - Never move or delete the package folder after the installation, and never install from a folder that is going to disappear: see [Preconditions](#preconditions).
 - Never run `install.py` with a configuration directory other than the person's (do not set or change `CLAUDE_CONFIG_DIR`, `HOME` or `USERPROFILE`) unless the person asks for it.
 - Never bypass a denial from a guard or a permission check: do not rephrase the command, split it, use another tool or hand it to another agent. Report it to the person instead.
@@ -53,7 +53,7 @@ Check them before anything else, and stop with a clear message if one fails:
    python install.py install
    ```
 
-   Do not add `--with-personal` unless the person asked for the personal preferences file by name (see [The two optional parts](#the-two-optional-parts)). If you add it, add it to the plan of step 1 as well: the plan must be run with the same options.
+   Do not add `--with-personal` unless the person asked for the personal preferences file by name (see [The optional part](#the-optional-part)). If you add it, add it to the plan of step 1 as well: the plan must be run with the same options.
 
 4. Install the plugin. First run `claude plugin marketplace list`, which changes nothing. If it already shows a marketplace `rigor`, do not add it again and do not run the two commands below: tell the person which source it has. If that source is the GitHub repository that the first command below names (`Source: GitHub (<owner>/<repository>)`), apply [Update](#update). If it is anything else (GitHub under another owner, a folder), say so and get the person's answer before you update or replace it. Replacing it is the last case of [Update](#update) and nothing less: the consequences are told before you ask, the marketplace is not removed before adding it again is known to work, and the commands are the ones given there. If it shows no marketplace `rigor`, add it from GitHub and install:
 
@@ -70,18 +70,17 @@ Check them before anything else, and stop with a clear message if one fails:
 
 5. If the output ends with a `NOTE` that a user-level `CLAUDE.md` exists, pass it on and apply [The person's CLAUDE.md](#the-persons-claudemd).
 
-6. Describe and offer the two optional parts, without installing them: [The two optional parts](#the-two-optional-parts).
+6. Describe and offer the optional part, without installing it: [The optional part](#the-optional-part).
 
 7. Verify (next section) and report.
 
-## The two optional parts
+## The optional part
 
-A request to install the package, "install everything" included, covers the rules and the plugin `rigor`. It does **not** cover these two. Describe each one in a sentence or two, offer it, and install it only when the person asks for it by name.
+A request to install the package, "install everything" included, covers the rules and the plugin `rigor`. It does **not** cover the personal preferences file. Describe it in a sentence or two, offer it, and install it only when the person asks for it by name.
 
 | Optional part | What to tell the person | How it is installed, when asked for by name |
 |---|---|---|
 | The personal preferences file | A file of examples of preferences that are not part of the method (a reply language, a stance on time and cost, commit trailers). The examples are inside a fenced block, so the copy changes nothing until the person edits it. It is copied once to `<config>/rules/rigor-personal.md` and never refreshed. | `python install.py plan install --with-personal`, then `python install.py install --with-personal`. |
-| The plugin `rigor-agent-caps` | A hook that denies further tool calls to a subagent past 150 calls and denies a review labeled round 4 or later. It starts disabled. With it enabled, a fourth review round is denied even when the person authorizes one, so they would have to disable the plugin for that round. | `claude plugin install rigor-agent-caps@rigor --scope user`, then `claude plugin enable rigor-agent-caps@rigor`. |
 
 ## Verify
 
@@ -116,7 +115,13 @@ claude plugin update rigor@rigor --scope user
 
 Show the plan first, as in an installation. The first two commands deal with the rules; the last two refresh the plugin. Then verify as above, comparing the two versions. Nothing updates by itself. Measured from 0.2.0 to 0.2.1, with Claude Code 2.1.339 on Windows: the last command answers `Plugin "rigor" updated from 0.2.0 to 0.2.1 for scope user. Restart to apply changes.` and `claude plugin list` then shows `Version: 0.2.1`. Measured at the same version, with Claude Code 2.1.339 on Windows: the last two commands exit with `0` and the last one answers `rigor is already at the latest version (0.2.0)`. If the two versions still differ after the four commands, stop and report what each command printed; do not improvise another way.
 
-**The source is a folder, and the new version is in a different folder or the old folder is gone.** Measured before the release 0.2.0, with relative sources: the four commands above all exit with `0` and still leave the plugin at the old version, with a version warning at every session start. With the pinned catalog that has not been measured; what is measured is that the last two commands exit with `1` when the old folder no longer exists. The way out removes the marketplace and adds it again in the form it had, from the new folder, unless the person asks for GitHub. Before you ask for the go-ahead, tell the person all of this: what is measured and what is not, as above; that removing the marketplace uninstalls every plugin installed from it (`rigor-agent-caps` included) and, by the command's own message, "also deletes their saved options, secrets and data where it can" (not verified; the guard's log may be among them); and, if they asked for GitHub, that the source of the marketplace changes from the folder to GitHub. Do not remove the marketplace before you know that adding it again can work: the new folder holds `.claude-plugin/marketplace.json` or, for GitHub, `git ls-remote https://github.com/seetrex-ai/rigor` answers. With their go-ahead, from the root of the new folder:
+If `claude plugin list` shows `rigor-agent-caps@rigor`, say so to the person: it is a plugin of earlier versions, now retired, and its two caps run inside the plugin `rigor`. Measured with a marketplace added from a folder and a `SessionStart` hook, with Claude Code 2.1.340 on Windows: after the marketplace update the retired plugin is listed as `failed to load` and its hook no longer runs, and `claude plugin uninstall` removes it. With a marketplace added from GitHub that has not been measured. With the person's go-ahead, remove it, with the scope that `claude plugin list` shows for it:
+
+```
+claude plugin uninstall rigor-agent-caps@rigor --scope <scope>
+```
+
+**The source is a folder, and the new version is in a different folder or the old folder is gone.** Measured before the release 0.2.0, with relative sources: the four commands above all exit with `0` and still leave the plugin at the old version, with a version warning at every session start. With the pinned catalog that has not been measured; what is measured is that the last two commands exit with `1` when the old folder no longer exists. The way out removes the marketplace and adds it again in the form it had, from the new folder, unless the person asks for GitHub. Before you ask for the go-ahead, tell the person all of this: what is measured and what is not, as above; that removing the marketplace uninstalls every plugin installed from it and, by the command's own message, "also deletes their saved options, secrets and data where it can" (not verified; the guard's log may be among them); and, if they asked for GitHub, that the source of the marketplace changes from the folder to GitHub. Do not remove the marketplace before you know that adding it again can work: the new folder holds `.claude-plugin/marketplace.json` or, for GitHub, `git ls-remote https://github.com/seetrex-ai/rigor` answers. With their go-ahead, from the root of the new folder:
 
 ```
 python install.py plan update
@@ -128,7 +133,7 @@ claude plugin install rigor@rigor --scope user
 
 If the person asked for GitHub, the fourth command is `claude plugin marketplace add seetrex-ai/rigor` instead. Then verify as above. After adding it from the new folder, that folder is the one that must stay where it is: the marketplace points at it. After adding it from GitHub, the folder is needed only for `install.py status`, `update` and `uninstall` of the rule files. Do not delete the old folder yourself.
 
-**The source is anything else, and the person wants it replaced by GitHub** (GitHub under another owner, or a folder they leave for GitHub). It is the same act as in the case above, with the same order. Before you ask for the go-ahead, tell the person what that case says about removing the marketplace: that it uninstalls every plugin installed from it (`rigor-agent-caps` included) and, by the command's own message, deletes their saved options, secrets and data where it can (not verified; the guard's log may be among them); and that the source of the marketplace changes, from the one it has to the GitHub repository that step 4 of [Install](#install) names. Do not remove the marketplace before you know that adding it again can work: `git ls-remote https://github.com/seetrex-ai/rigor` answers. With their go-ahead, run, from the folder that holds the new version, the five commands of the case above, the fourth being `claude plugin marketplace add seetrex-ai/rigor`; when you come from step 4 of [Install](#install), the rules are already installed and the last three are enough. Then verify as above. If the person does not want it replaced, change nothing in the marketplace and say which source the plugin stays on.
+**The source is anything else, and the person wants it replaced by GitHub** (GitHub under another owner, or a folder they leave for GitHub). It is the same act as in the case above, with the same order. Before you ask for the go-ahead, tell the person what that case says about removing the marketplace: that it uninstalls every plugin installed from it and, by the command's own message, deletes their saved options, secrets and data where it can (not verified; the guard's log may be among them); and that the source of the marketplace changes, from the one it has to the GitHub repository that step 4 of [Install](#install) names. Do not remove the marketplace before you know that adding it again can work: `git ls-remote https://github.com/seetrex-ai/rigor` answers. With their go-ahead, run, from the folder that holds the new version, the five commands of the case above, the fourth being `claude plugin marketplace add seetrex-ai/rigor`; when you come from step 4 of [Install](#install), the rules are already installed and the last three are enough. Then verify as above. If the person does not want it replaced, change nothing in the marketplace and say which source the plugin stays on.
 
 ## Uninstall
 
@@ -143,7 +148,7 @@ claude plugin marketplace remove rigor
 
 - Show the plan first.
 - `install.py uninstall` removes only what the installer put there. A rule file the person modified by hand is kept and named in the output: tell the person, and leave it.
-- `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Ask before you run it if the person uses another one of them (for example `rigor-agent-caps`). By its own message it also deletes the plugins' saved data where it can, which may include the guard's log (not verified): tell the person before you run it.
+- `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Ask before you run it if the person uses another one of them. By its own message it also deletes the plugins' saved data where it can, which may include the guard's log (not verified): tell the person before you run it.
 - The two `claude` commands leave empty keys in `settings.json` and leftovers in Claude Code's `plugins/` folder. They are harmless: do not clean them up.
 
 ## The person's CLAUDE.md
@@ -177,7 +182,7 @@ What you do, depending on where the person starts from:
 
 | Situation | What you do |
 |---|---|
-| The person has no `CLAUDE.md` | Nothing to compare. Offer the personal preferences file as in [The two optional parts](#the-two-optional-parts). |
+| The person has no `CLAUDE.md` | Nothing to compare. Offer the personal preferences file as in [The optional part](#the-optional-part). |
 | They have one with personal preferences only | Leave it as it is, and say so. |
 | They have one with their own working method | Quote to the person the passages that overlap with or contradict `rigor-core.md`, and tell them that at every such point a single version should be kept: deleted from their `CLAUDE.md`, or the rules of this package not installed. Change nothing unless they approve it. |
 
@@ -192,7 +197,7 @@ What you do, depending on where the person starts from:
 
 ## When a command is denied or asks for confirmation
 
-Once the plugin is loaded, its command guard denies a small set of destructive commands and the reading of secret files, credential stores of common tools included, and it asks the person to confirm the git commands that discard uncommitted changes, delete untracked files or drop a stash (`git reset --hard`, `git checkout .`, `git restore .`, a forced `git checkout` or `git switch`, `git clean -f`, `git stash drop`) and any command it could not analyse (rule 8). A denial is reported to the person, not bypassed: see [What you must never do](#what-you-must-never-do). Following the alternative that the denial itself proposes is not a bypass: it is a new command, and the same rules apply to it like to any other.
+Once the plugin is loaded, its command guard denies a small set of destructive commands and the reading of secret files, credential stores of common tools included, and it asks the person to confirm the git commands that discard uncommitted changes, delete untracked files or drop a stash (`git reset --hard`, `git checkout .`, `git restore .`, a forced `git checkout` or `git switch`, `git clean -f`, `git stash drop`) and any command it could not analyse (rule 8). It also asks the person to confirm before a review labeled as a round beyond the cap is launched: that prompt is the person's to answer, never yours to work around by relabeling or retrying the launch. A denial is reported to the person, not bypassed: see [What you must never do](#what-you-must-never-do). Following the alternative that the denial itself proposes is not a bypass: it is a new command, and the same rules apply to it like to any other.
 
 ## Report back
 
@@ -206,7 +211,7 @@ When you finish, tell the person:
 - the version `python install.py status` shows and the version `claude plugin list` shows for `rigor@rigor`, and whether they are equal;
 - where the package folder is, and that they must not move or delete it, because `status`, `update` and `uninstall` are run from it, and a marketplace added from that folder points at it;
 - that in a project they have not declared their own the agent will ask before it runs anything, and that they can declare their projects once in their own user-level `CLAUDE.md`, by local folder path, as [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md#telling-the-agent-that-a-project-is-yours) shows, and that the agent asks before each push until they name there, or say in the conversation, the remote it may push to (you write neither statement);
-- the two optional parts, that you did not install them (or which one they asked for by name), and how to ask for them;
+- the optional part, that you did not install it (or that they asked for it by name), and how to ask for it;
 - that they must start a new Claude Code session (or run `/reload-plugins` in the open one) to see the agents, the skills, the commands and the hooks;
 - that [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) says how to work with the method day to day, and [`docs/PROJECT_CLAUDE_TEMPLATE.md`](docs/PROJECT_CLAUDE_TEMPLATE.md) what to declare in each project;
 - anything you could not verify, said as such.
@@ -222,9 +227,9 @@ When you finish, tell the person:
   ```
 
 - No private strings: no names of people, companies or other projects, no e-mail addresses, no user-profile or home-directory paths with a real user name. `tests/package` checks the files and the commit history.
-- The versions must agree: `rules/VERSION`, both `plugin.json` files and both plugin entries of `.claude-plugin/marketplace.json`. They change only in a release.
+- The versions must agree: `rules/VERSION`, the plugin's `plugin.json` and the plugin entry of `.claude-plugin/marketplace.json`. They change only in a release.
 - Never run `install.py` against a real configuration directory to test it: point `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` at a temporary directory.
-- The package ships no settings file, and `install.py` must not mention or install the optional plugin.
+- The package ships no settings file, and `install.py` never installs or enables a plugin itself.
 - Files use LF line endings and UTF-8.
 - The rules for a change and for a pull request are in [CONTRIBUTING.md](CONTRIBUTING.md): wording under `rules/` and the plugin's agents, skills and commands is behavior, the command guard may only deny or ask and never starts a program, the installer stays inside its own files. On a pull request, CI takes `tests/package` from the base branch, so a change to those tests takes effect only once it is on `main`.
 - Instruction text is pinned whole: after any change to a Markdown file under `rules/`, to any file under `plugins/` or the root `.claude-plugin/` (an agent, a skill, a command, a `hooks.json`, a hook script, a `plugin.json`, the catalog; so a version bump too), to this file, to the root `CLAUDE.md`, to `SECURITY.md` or to `docs/PROJECT_CLAUDE_TEMPLATE.md`, and after adding or changing a `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md` or `.mcp.json`, or any file of a `.claude` folder, anywhere in the tree, run `python tests/package/update_instruction_manifest.py` and put the regenerated `tests/package/instruction_manifest.json` in the same pull request, where a reviewer reads the change against the "Project files" rule of `rules/rigor-core.md` ([CONTRIBUTING.md](CONTRIBUTING.md#the-instruction-manifest)).

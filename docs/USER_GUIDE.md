@@ -377,7 +377,7 @@ To settle a kind of change for good, declare its paths as always trivial in the 
 
 A defect that was already in code the change does not touch is always reported to you, but as debt or as a separate task. It counts against the change only if it is in sensitive code or the change relies on it.
 
-**Rounds.** A round is one review (with two reviewers, the two reports together). If a round brings no confirmed Critical or Important finding, the task is closed and Minor findings are noted as debt. Otherwise the findings are fixed and a new reviewer starts the next round. Every reviewer is launched with its round number in the task description ("review round 1", "review round 2", "review round 3"): that label is how the optional plugin of [section 9](#9-subagents-and-long-work) recognizes a round. The agent keeps the count in view, in a form such as "round 2 of 3 · confirmed Critical: 2 → 1". In a Standard task, a confirmed finding that only affects the tests is fixed and checked without another round.
+**Rounds.** A round is one review (with two reviewers, the two reports together). If a round brings no confirmed Critical or Important finding, the task is closed and Minor findings are noted as debt. Otherwise the findings are fixed and a new reviewer starts the next round. Every reviewer is launched with its round number in the task description ("review round 1", "review round 2", "review round 3"): that label is how the plugin's hook of [section 9](#9-subagents-and-long-work) recognizes a round. The agent keeps the count in view, in a form such as "round 2 of 3 · confirmed Critical: 2 → 1". In a Standard task, a confirmed finding that only affects the tests is fixed and checked without another round.
 
 **The two stops.** Both come to you, and in both the task is not closed until you decide.
 
@@ -400,7 +400,7 @@ The last item matters most: a review that does not converge almost always has an
 |---|---|
 | Accept the result as it is | The open findings are recorded as debt. |
 | Reduce the scope | The task is cut down to the part that passed, and the reduced result is verified. |
-| Authorize one more round | Your explicit authorization is the only way a round beyond the cap exists. With `rigor-agent-caps` enabled, see [section 9](#9-subagents-and-long-work). |
+| Authorize one more round | Your explicit authorization is the only way a round beyond the cap exists. When the agent launches that round, Claude Code asks you to confirm it: see [section 9](#9-subagents-and-long-work). |
 | Revert the change | The change is undone. |
 
 *Example:* "Accept it and record the two open findings as debt."
@@ -514,9 +514,14 @@ The agent delegates when it brings independence (planning, reviewing), when inde
 
 What these limits are not: they are not limits on time or cost. They exist because a very long agent and a loop that does not converge produce worse results. The rules set no clock limit on a task.
 
-**The optional `rigor-agent-caps` plugin.** The limits above are written rules. This plugin enforces two of them with a hook: it denies further tool calls to a subagent that has gone past 150 (so that it hands back and a fresh one takes over), and it denies launching a review labeled as round 4 or later. The main session has no cap. It is not installed by default and starts disabled. You would want it if you see subagents running far past the handover point, or review loops going beyond three rounds. To enable it, with the marketplace already added, run `claude plugin install rigor-agent-caps@rigor --scope user` and then `claude plugin enable rigor-agent-caps@rigor`; the details are in the [installer reference](INSTALLER.md#optional-plugin-rigor-agent-caps).
+**The agent caps hook.** The limits above are written rules. A hook of the plugin, active for everyone who has the plugin, holds two of them by asking and by reminding. It never denies a call.
 
-The hook recognizes a review round by its label and knows nothing of what you authorized. With the plugin enabled, a review labeled round 4 is denied **even after you authorize one more round**, and the agent does not work around the denial ([section 8](#8-the-command-guard-in-daily-use)): it reports it to you. To use that option, disable the plugin first (`claude plugin disable rigor-agent-caps@rigor`) and enable it again afterwards.
+- **Review rounds.** When the agent launches a review labeled "review round N" with N above 3, Claude Code asks you to confirm the launch, in every permission mode. Approving the prompt is the explicit authorization the rule requires, and nothing has to be disabled. The hook recognizes the round by its label and knows nothing of what you said in the conversation, so it asks even when you have already authorized the round there. If you decline, the round is not launched, and the agent is told not to relabel or retry it and to report to you what was measured and which findings remain open. In an unattended run (`claude -p`), where nobody can answer, the launch does not happen and the agent is told the same. The unattended case is the measured one: with Claude Code 2.1.340 on Windows, in the permission modes `default`, `auto`, `acceptEdits`, `dontAsk` and `bypassPermissions`.
+- **Handover.** A subagent that goes past 150 tool calls is not stopped. It receives a reminder in its own context at call 151 and every 25 calls after (176, 201 and so on): finish the step in progress and hand back what is done, what is left and the exact state of any file it was editing. The reminder forces nothing: an agent that ignores it keeps working. The main session is never counted.
+
+The limit of the first one: the round is recognized only by its label. The hook reads the description of the launch and the first 300 characters of its prompt, takes the launch for a review when that text has a word that starts with "review" or "revis" or when the agent type has "review" in its name, and takes as the round the first "round N" it finds there (the Spanish word for round counts too). A review launched without that label is not asked about, whatever its real round is.
+
+The hook runs before every tool call, of any tool: one more process (bash and Python) per call, about 130 ms measured on Windows. It starts no program, and on any error of its own it lets the call through. Its call counters, one per session and agent, are kept in the plugin's data folder (`<config>/plugins/data/rigor-rigor/state`) and pruned after 7 days.
 
 ## 10. Personal preferences
 
@@ -599,9 +604,9 @@ The language of the replies, your communication style, your stance on time and c
 
 **The seal is stale.** The Start ritual is built for this: its first step lists the commits made since the seal, and the agent reads them before asserting anything. Run `/rigor:close` to have the seal rewritten; the session goes on. The continuity skill also covers a file that has grown or gone stale: ask the agent to bring it up to date with `rigor:session-continuity`.
 
-**A review does not converge.** The agent must stop at round 3 or at the trend stop and bring you the report of [section 5](#5-review-as-you-experience-it). Look first at the point of the specification the findings dispute, then choose one of the four options. If rounds go past three without your authorization, the optional plugin of [section 9](#9-subagents-and-long-work) enforces the cap.
+**A review does not converge.** The agent must stop at round 3 or at the trend stop and bring you the report of [section 5](#5-review-as-you-experience-it). Look first at the point of the specification the findings dispute, then choose one of the four options. A review labeled as round 4 or later is not launched without you: Claude Code asks you to confirm it first ([section 9](#9-subagents-and-long-work)).
 
-**You authorized one more round and it was denied.** The optional plugin `rigor-agent-caps` is enabled, and it denies every review labeled round 4 or later. Disable it for that round ([section 9](#9-subagents-and-long-work)).
+**You authorized one more round and you are asked to confirm it.** That is the plugin's hook holding the round cap: it recognizes the round by its label and cannot know what you said in the conversation, so Claude Code asks, and approving the prompt launches the round. In an unattended run (`claude -p`) nobody can answer: the round is not launched and the agent is told to report to you; run it where you can answer the prompt ([section 9](#9-subagents-and-long-work)).
 
 **The agent reports a denied command and has not run it.** That is the rule: it does not work around a denial from a hook or a permission check, by itself or through another agent. Decide whether to run the command yourself.
 

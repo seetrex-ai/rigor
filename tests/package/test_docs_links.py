@@ -273,7 +273,7 @@ class DocsLinkTests(unittest.TestCase):
             "3. A working session from start to finish": "3-a-working-session-from-start-to-finish",
             "The installer stops with CONFLICT (exit code 3)": "the-installer-stops-with-conflict-exit-code-3",
             "Status, update and uninstall": "status-update-and-uninstall",
-            "Optional plugin rigor-agent-caps": "optional-plugin-rigor-agent-caps",
+            "Optional personal preferences file": "optional-personal-preferences-file",
             "The person's CLAUDE.md": "the-persons-claudemd",
             "A [link](other.md) in a heading": "a-link-in-a-heading",
             "snake_case stays": "snake_case-stays",

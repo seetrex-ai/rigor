@@ -1,8 +1,16 @@
-"""PreToolUse hook: enforce two caps that written rules did not hold.
+"""PreToolUse hook: two caps of the written rules, held by asking and by reminding.
 
-A. Context relief: a subagent that has made more than CALL_CAP tool calls is
-   denied further tools (except handing back), so a fresh agent takes over.
-B. Round cap: spawning a review agent labelled as round 4 or later is denied.
+A. Round cap: launching a review agent labelled as a round beyond ROUND_CAP is put
+   to the user as a permission question, in every permission mode, for the main
+   session and for a subagent alike. Approving it is the user's authorization of
+   that round. The hook itself never refuses a launch.
+B. Handover reminder: a subagent that has made more than CALL_CAP tool calls is
+   reminded in its own context to hand over, at call CALL_CAP + 1 and every
+   REMIND_EVERY calls after that. No tool is refused on account of the count, and
+   the main session is neither counted nor reminded.
+
+Both go out as one hookSpecificOutput, and nothing is printed when there is neither.
+The two are worked out apart: a failure while counting leaves the question standing.
 
 Fails open: any error lets the call through.
 
@@ -21,10 +29,10 @@ import time
 
 CALL_CAP = 150
 ROUND_CAP = 3
+REMIND_EVERY = 25  # calls between two reminders, once past CALL_CAP
 DATA = os.environ.get("CLAUDE_PLUGIN_DATA")  # the plugin's own folder, kept across updates
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 STATE = os.path.join(DATA, "state") if DATA else os.path.join(CONFIG, "hooks", "state")
-HANDBACK = ("SubagentHandback", "SendMessage")
 STALE_DAYS = 7  # a session folder untouched for this long is removed
 PRUNE_BATCH = 20  # session folders examined per run, so that every run stays cheap
 # The names safe() gives: an id as it is, or a cleaned prefix, a dot and a hash.
@@ -36,14 +44,6 @@ COUNTER_NAME = re.compile(r"(?:%s)\.count" % STATE_NAME.pattern)
 # any word that starts with "review" or "revis" (review, reviewer, revisión).
 ROUND_RE = re.compile(r"\b(?:ronda|round)\s*[-#:]?\s*(\d{1,3})\b", re.I)
 REVIEW_RE = re.compile(r"\b(?:review|revis)", re.I)
-
-
-def deny(reason):
-    json.dump({"hookSpecificOutput": {
-        "hookEventName": "PreToolUse",
-        "permissionDecision": "deny",
-        "permissionDecisionReason": reason}}, sys.stdout)
-    sys.exit(0)
 
 
 def safe(name):
@@ -96,39 +96,63 @@ def prune():
 
 
 def check_calls(data):
+    """Count this call of a subagent. The handover reminder when it is due, else None."""
     agent = data.get("agent_id")
     if not agent:
-        return  # main session: no cap
+        return None  # main session: not counted, not reminded
     folder = os.path.join(STATE, safe(data.get("session_id", "nosession")))
     os.makedirs(folder, exist_ok=True)
     path = os.path.join(folder, safe(agent) + ".count")
     with open(path, "ab") as f:
         f.write(b".")
-    if os.path.getsize(path) > CALL_CAP and not str(data.get("tool_name", "")).startswith(HANDBACK):
-        deny(f"Context budget reached: this agent has made more than {CALL_CAP} tool calls. "
-             "Stop working and hand back now: what is done, what is left, and the exact state "
-             "of any file you were editing. A fresh agent will take over.")
+    count = os.path.getsize(path)
+    if count > CALL_CAP and (count - CALL_CAP - 1) % REMIND_EVERY == 0:
+        return (f"Handover reminder: this agent has made {count} tool calls, past the {CALL_CAP} after "
+                "which the rules ask a subagent to hand over. No tool is denied. Finish the step in "
+                "progress and hand back now: what is done, what is left, and the exact state of any "
+                "file you were editing, so that a fresh agent takes over.")
+    return None
 
 
 def check_round(data):
+    """The reason to ask the user about this call, for a review launch labelled as a
+    round beyond ROUND_CAP, else None."""
     if data.get("tool_name") not in ("Agent", "Task"):
-        return
+        return None
     ti = data.get("tool_input") or {}
     text = f"{ti.get('description', '')} {str(ti.get('prompt', ''))[:300]}"
     if not (REVIEW_RE.search(text) or "review" in str(ti.get("subagent_type", "")).lower()):
-        return
+        return None
     label = ROUND_RE.search(text)  # the first explicit label is the round
     if label and int(label.group(1)) > ROUND_CAP:
-        deny(f"Round cap: review round {label.group(1)} exceeds the maximum of {ROUND_CAP} per task. "
-             "Do not start another round. Report to the user what was measured and which "
-             "findings remain open; the task stays open until they decide.")
+        return (f"Round cap: this launch is labelled review round {int(label.group(1))}, beyond the "
+                f"maximum of {ROUND_CAP} per task. The rule: there is no fourth round unless the user "
+                "explicitly authorizes one. Approving this prompt is that authorization. If it is "
+                "declined, or nobody can answer, do not relabel or retry the launch: report to the "
+                "user what was measured and which findings remain open; the task stays open until "
+                "they decide.")
+    return None
 
 
 def main():
     data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     prune()
-    check_round(data)
-    check_calls(data)
+    output = {"hookEventName": "PreToolUse"}
+    try:
+        reason = check_round(data)
+        if reason:
+            output["permissionDecision"] = "ask"
+            output["permissionDecisionReason"] = reason
+    except Exception:
+        pass
+    try:  # on its own: a failure while counting must not lose the question above
+        reminder = check_calls(data)
+        if reminder:
+            output["additionalContext"] = reminder
+    except Exception:
+        pass
+    if len(output) > 1:
+        json.dump({"hookSpecificOutput": output}, sys.stdout)
 
 
 if __name__ == "__main__":

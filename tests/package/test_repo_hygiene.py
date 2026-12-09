@@ -29,61 +29,23 @@ SHIPPED_DIRS = ("rules", "plugins", ".claude-plugin")
 SKIP_DIRS = {".git", "__pycache__", "node_modules"}
 # Files that reconfigure the secret scanner from inside the tree it scans.
 SCANNER_OVERRIDES = {".gitleaks.toml", ".gitleaksignore"}
-# The agent caps are moving from a plugin of their own into the plugin 'rigor'. On a pull
-# request the code of these tests is the base branch's and the tree is the pull
-# request's, so for the length of that move this file holds two states of the tree, each
-# of them whole and each as exact as the single state was: CURRENT, two plugins, the
-# caps in 'rigor-agent-caps', which starts disabled; and FINAL, one plugin, the caps
-# registered in 'rigor' after the command guard and for every tool, no folder and no
-# catalog entry of the other plugin, and no 'defaultEnabled' key anywhere. The tree says
-# which of the two it is held to, by one fact: whether anything named
-# plugins/rigor-agent-caps exists (tree_state). Nothing is accepted in either state
-# that is only right in the other, so a tree between the two fails: the folder still
-# there with the caps registered in 'rigor', the folder gone with its catalog entry
-# kept, the folder gone with a 'defaultEnabled' key left. Every list below that differs
-# between the two is written as <NAME>_OF, one value per state; <NAME> is the value
-# for the tree under test (ROOT). A check of a temporary copy asks the copy.
-CURRENT, FINAL = "two plugins", "one plugin"
-CAPS_PLUGIN = "rigor-agent-caps"
-
-
-def tree_state(root=ROOT):
-    """CURRENT if the tree at root holds anything named plugins/rigor-agent-caps (a
-    folder, a file or a link, whatever is in it), FINAL if it does not."""
-    return CURRENT if os.path.lexists(os.path.join(str(root), "plugins", CAPS_PLUGIN)) else FINAL
-
-
-# The folders under plugins/.
-PLUGIN_NAMES_OF = {
-    CURRENT: ("rigor", CAPS_PLUGIN),
-    FINAL: ("rigor",),
-}
-LAUNCHERS_OF = {
-    CURRENT: (
-        "plugins/rigor/hooks/run-python.sh",
-        "plugins/rigor-agent-caps/hooks/run-python.sh",
-    ),
-    FINAL: (
-        "plugins/rigor/hooks/run-python.sh",
-    ),
-}
-LAUNCHERS = LAUNCHERS_OF[tree_state()]
-# Every hook the plugins ship: each reads its input and files, and starts nothing.
-HOOKS_OF = {
-    CURRENT: (
-        "plugins/rigor/hooks/command_guard.py",
-        "plugins/rigor/hooks/continuity_reinject.py",
-        "plugins/rigor/hooks/version_check.py",
-        "plugins/rigor-agent-caps/hooks/agent_caps.py",
-    ),
-    FINAL: (
-        "plugins/rigor/hooks/agent_caps.py",
-        "plugins/rigor/hooks/command_guard.py",
-        "plugins/rigor/hooks/continuity_reinject.py",
-        "plugins/rigor/hooks/version_check.py",
-    ),
-}
-HOOKS = HOOKS_OF[tree_state()]
+# The folders under plugins/: one plugin. The agent caps were a plugin of their own,
+# 'rigor-agent-caps', which started disabled; they are now a hook of the plugin 'rigor',
+# registered after the command guard and for every tool. Nothing of the retired plugin
+# may come back: its folder, its catalog entry, or the 'defaultEnabled' key that only it
+# used (test_intent_the_retired_plugin_does_not_come_back).
+PLUGIN_NAMES = ("rigor",)
+RETIRED_PLUGIN = "rigor-agent-caps"
+LAUNCHERS = (
+    "plugins/rigor/hooks/run-python.sh",
+)
+# Every hook the plugin ships: each reads its input and files, and starts nothing.
+HOOKS = (
+    "plugins/rigor/hooks/agent_caps.py",
+    "plugins/rigor/hooks/command_guard.py",
+    "plugins/rigor/hooks/continuity_reinject.py",
+    "plugins/rigor/hooks/version_check.py",
+)
 # The modules a hook may import, and no other: exactly what the hooks import today. A
 # list of modules a hook must NOT import was tried first and is the wrong way round: the
 # standard library has many modules that start a program without saying so
@@ -242,15 +204,10 @@ DATA_FILES = ("tests/package/instruction_manifest.json", "tests/package/instruct
 PLUGINS = "plugins"
 CATALOG = ".claude-plugin/marketplace.json"
 PLUGIN_JSON = ".claude-plugin/plugin.json"
-# plugin.json: the keys the files use today, and the type of each value. 'defaultEnabled'
-# is the key of the plugin that starts disabled: with that plugin gone (FINAL) no file
-# uses it, and it is refused like every other key that is not here.
-PLUGIN_KEYS_OF = {
-    CURRENT: {"name": str, "version": str, "description": str, "author": dict, "license": str,
-              "defaultEnabled": bool},
-    FINAL: {"name": str, "version": str, "description": str, "author": dict, "license": str},
-}
-PLUGIN_KEYS = PLUGIN_KEYS_OF[tree_state()]
+# plugin.json: the keys the file uses today, and the type of each value. 'defaultEnabled'
+# was the key of the retired plugin, which started disabled: no file uses it, and it is
+# refused like every other key that is not here.
+PLUGIN_KEYS = {"name": str, "version": str, "description": str, "author": dict, "license": str}
 PLUGIN_REQUIRED = ("name", "version", "description")
 AUTHOR_KEYS = {"name"}
 PLUGIN_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\Z")
@@ -264,11 +221,7 @@ PLUGIN_FOLDERS = (".claude-plugin", "agents", "commands", "hooks", "skills")
 CATALOG_KEYS = {"name": str, "description": str, "owner": dict, "plugins": list}
 CATALOG_REQUIRED = ("name", "owner", "plugins")
 OWNER_KEYS = {"name"}
-ENTRY_KEYS_OF = {
-    CURRENT: {"name": str, "source": (str, dict), "description": str, "version": str, "defaultEnabled": bool},
-    FINAL: {"name": str, "source": (str, dict), "description": str, "version": str},
-}
-ENTRY_KEYS = ENTRY_KEYS_OF[tree_state()]
+ENTRY_KEYS = {"name": str, "source": (str, dict), "description": str, "version": str}
 ENTRY_REQUIRED = ("name", "source")
 SOURCE_KEYS = {"source", "url", "path", "ref", "sha"}
 SOURCE_KIND = "git-subdir"
@@ -329,30 +282,16 @@ exit 1
 HOOK_LAUNCH = 'bash "${CLAUDE_PLUGIN_ROOT}/hooks/run-python.sh" "${CLAUDE_PLUGIN_ROOT}/hooks/%s"'
 HOOK_TIMEOUT = 10
 HOOK_ON_FAILURE = "continue"
-# The agent caps have no matcher in either state: a matcher would keep the cap from
-# counting every call. In FINAL they are the second PreToolUse group of the plugin
-# 'rigor', after the command guard.
-REGISTERED_HOOKS_OF = {
-    CURRENT: {
-        "rigor": (
-            ("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"),
-            ("SessionStart", "startup|resume|clear|compact", "continuity_reinject.py"),
-            ("SessionStart", "startup", "version_check.py"),
-        ),
-        "rigor-agent-caps": (
-            ("PreToolUse", None, "agent_caps.py"),
-        ),
-    },
-    FINAL: {
-        "rigor": (
-            ("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"),
-            ("PreToolUse", None, "agent_caps.py"),
-            ("SessionStart", "startup|resume|clear|compact", "continuity_reinject.py"),
-            ("SessionStart", "startup", "version_check.py"),
-        ),
-    },
+# The agent caps have no matcher: a matcher would keep the cap from counting every call.
+# They are the second PreToolUse group, after the command guard.
+REGISTERED_HOOKS = {
+    "rigor": (
+        ("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"),
+        ("PreToolUse", None, "agent_caps.py"),
+        ("SessionStart", "startup|resume|clear|compact", "continuity_reinject.py"),
+        ("SessionStart", "startup", "version_check.py"),
+    ),
 }
-REGISTERED_HOOKS = REGISTERED_HOOKS_OF[tree_state()]
 # The block at the top of an agent (agents/<name>.md), of a command (commands/<name>.md)
 # and of a skill (skills/<name>/SKILL.md): exactly these keys, which are the ones the
 # files use today. Claude Code's documentation lists more for each kind, among them
@@ -785,7 +724,7 @@ def plugin_json_problems(root, name):
         declared = strict_json(os.path.join(str(root), *where.split("/")))
     except (OSError, ValueError) as error:
         return ["%s: cannot be read as JSON: %s" % (where, error)]
-    found = key_problems(where, declared, PLUGIN_KEYS_OF[tree_state(root)], PLUGIN_REQUIRED)
+    found = key_problems(where, declared, PLUGIN_KEYS, PLUGIN_REQUIRED)
     if found:
         return found
     if declared["name"] != name or not PLUGIN_NAME.match(name):
@@ -802,14 +741,13 @@ def plugin_json_problems(root, name):
     return found
 
 
-def expected_hooks_json(name, root=ROOT):
-    """The value of the hooks.json of the plugin `name`, built from REGISTERED_HOOKS as
-    it is for the state of the tree at root, or None for a plugin that has no line there."""
-    registered = REGISTERED_HOOKS_OF[tree_state(root)]
-    if name not in registered:
+def expected_hooks_json(name):
+    """The value of the hooks.json of the plugin `name`, built from REGISTERED_HOOKS, or
+    None for a plugin that has no line there."""
+    if name not in REGISTERED_HOOKS:
         return None
     events = {}
-    for event, matcher, script in registered[name]:
+    for event, matcher, script in REGISTERED_HOOKS[name]:
         group = {} if matcher is None else {"matcher": matcher}
         group["hooks"] = [{"type": "command", "command": HOOK_LAUNCH % script, "timeout": HOOK_TIMEOUT,
                            "onFailure": HOOK_ON_FAILURE}]
@@ -830,7 +768,7 @@ def hooks_json_problems(root, name):
     the groups is not), or be absent for a plugin that has no line there."""
     where = "%s/%s/hooks/hooks.json" % (PLUGINS, name)
     path = os.path.join(str(root), *where.split("/"))
-    expected = expected_hooks_json(name, root)
+    expected = expected_hooks_json(name)
     if not os.path.lexists(path):
         return [] if expected is None else ["%s: is missing; REGISTERED_HOOKS lists hooks for this plugin" % where]
     try:
@@ -1013,7 +951,7 @@ def catalog_problems(root, plugins):
     names = []
     for entry in catalog["plugins"]:
         where = "%s plugins[%s]" % (CATALOG, entry.get("name") if isinstance(entry, dict) else "?")
-        wrong = key_problems(where, entry, ENTRY_KEYS_OF[tree_state(root)], ENTRY_REQUIRED)
+        wrong = key_problems(where, entry, ENTRY_KEYS, ENTRY_REQUIRED)
         found += wrong
         if wrong:
             continue
@@ -1394,13 +1332,12 @@ class RepoHygiene(unittest.TestCase):
             self.assertEqual(written(), [program], setting)
 
     def test_intent_launchers_identical(self):
-        # Decision: both plugins start their hooks through the same launcher,
+        # Decision: every plugin starts its hooks through the same launcher,
         # byte for byte, and it starts Python in isolated mode (-I) every time,
         # so that neither PYTHON* variables nor a module planted in the project
-        # can replace what a hook imports. (Two launchers while the tree holds two
-        # plugins, one once it holds one: LAUNCHERS_OF.)
-        self.assertEqual(len(LAUNCHERS), len(PLUGIN_NAMES_OF[tree_state()]))
-        self.assertEqual((len(LAUNCHERS_OF[CURRENT]), len(LAUNCHERS_OF[FINAL])), (2, 1))
+        # can replace what a hook imports. (One plugin today, so one launcher.)
+        self.assertEqual(len(LAUNCHERS), len(PLUGIN_NAMES))
+        self.assertEqual(len(LAUNCHERS), 1)
         first = (ROOT / LAUNCHERS[0]).read_bytes()
         for path in LAUNCHERS:
             self.assertEqual((ROOT / path).read_bytes(), first, path)
@@ -1835,7 +1772,7 @@ class PluginSurface(unittest.TestCase):
     def test_intent_plugins_are_their_standard_parts_and_nothing_else(self):
         self.assertEqual(plugin_surface_problems(ROOT), [])
         self.assertEqual(self.problems(), [])  # the control of the tests below
-        self.assertEqual(entries(ROOT / PLUGINS)[0], list(PLUGIN_NAMES_OF[tree_state()]))
+        self.assertEqual(entries(ROOT / PLUGINS)[0], list(PLUGIN_NAMES))
         # The lists are what the files use, not more.
         used = set()
         for name in entries(ROOT / PLUGINS)[0]:
@@ -1870,15 +1807,11 @@ class PluginSurface(unittest.TestCase):
             self.write(relative, dict(declared, **{key: value}))
             self.assert_refused("the key %r is not one" % key)
         # A value of another shape, and a value that names a place.
-        # 'defaultEnabled' is a key while a plugin uses it (CURRENT), held to true or
-        # false; after (FINAL) it is no key at all, whatever its value.
-        default_enabled = {
-            CURRENT: (("defaultEnabled", "false", "is not bool"), ("defaultEnabled", 0, "is not bool")),
-            FINAL: (("defaultEnabled", False, "the key 'defaultEnabled' is not one"),
-                    ("defaultEnabled", True, "the key 'defaultEnabled' is not one"),
-                    ("defaultEnabled", "false", "the key 'defaultEnabled' is not one")),
-        }[tree_state()]
-        for key, value, expected in default_enabled + (
+        # 'defaultEnabled' is no key at all, whatever its value.
+        for key, value, expected in (
+                ("defaultEnabled", False, "the key 'defaultEnabled' is not one"),
+                ("defaultEnabled", True, "the key 'defaultEnabled' is not one"),
+                ("defaultEnabled", "false", "the key 'defaultEnabled' is not one"),
                 ("name", "other", "is not the name of its folder"), ("version", "1.0", "is not X.Y.Z"),
                 ("version", 2, "the value of 'version' is not str"),
                 ("author", {"name": "x", "url": "https://example.com"}, "'url'"),
@@ -2048,7 +1981,7 @@ class PluginSurface(unittest.TestCase):
         self.assertIn("they part at line 32: found '', expected 'exit 1'", cut)
 
     def launcher_problem(self, edit):
-        """The one problem found when the launcher of the first plugin of a new copy is edited."""
+        """The one problem found when the launcher of the plugin of a new copy is edited."""
         self.fresh()
         with open(os.path.join(self.tree, *LAUNCHERS[0].split("/")), "wb") as handle:
             handle.write(edit(LAUNCHER_TEXT).encode("utf-8"))
@@ -2081,6 +2014,14 @@ class PluginSurface(unittest.TestCase):
 
         def guard(hooks):
             return hooks["PreToolUse"][0]["hooks"][0]
+
+        def caps_group(hooks):
+            return hooks["PreToolUse"][1]
+        groups = declared["hooks"]["PreToolUse"]
+        # The agent caps: the second group, after the guard, and no matcher: every tool.
+        self.assertEqual([sorted(group) for group in groups], [["hooks", "matcher"], ["hooks"]])
+        self.assertEqual([[handler["command"] for handler in group["hooks"]] for group in groups],
+                         [[HOOK_LAUNCH % "command_guard.py"], [HOOK_LAUNCH % "agent_caps.py"]])
         edits = (
             lambda hooks: hooks["PreToolUse"][0].update(matcher="NoSuchTool"),   # the guard never runs
             lambda hooks: hooks["PreToolUse"][0].update(matcher="Bash"),         # nor for PowerShell and Read
@@ -2102,127 +2043,7 @@ class PluginSurface(unittest.TestCase):
             lambda hooks: hooks["PreToolUse"][0]["hooks"].append(guard(hooks)),
             lambda hooks: hooks.update(Stop=[{"hooks": [guard(hooks)]}]),         # a new event
             lambda hooks: hooks.update(PostToolUse=hooks["PreToolUse"]),
-        )
-        for number, edit in enumerate(edits):
-            self.write(relative, changed(edit))
-            self.assert_refused(pinned)  # a well-formed file every time: only the pin refuses it
-            self.assertIn(relative + ": " + pinned, self.problems()[0], number)
-        self.write(relative, declared)
-        self.assertEqual(self.problems(), [])
-        # The order of the keys is free.
-        self.write(relative, json.loads(json.dumps(declared, sort_keys=True)))
-        self.assertEqual(self.problems(), [])
-        if tree_state() == CURRENT:
-            # The optional plugin: a matcher would keep the cap from counting every call.
-            other = "plugins/rigor-agent-caps/hooks/hooks.json"
-            caps = self.load(other)
-            caps["hooks"]["PreToolUse"][0]["matcher"] = "Bash"
-            self.write(other, caps)
-            self.assert_refused(other + ": " + pinned)
-        else:
-            # The agent caps are registered in this same file: the edits of their group are
-            # in test_intent_the_tree_is_one_of_two_exact_states_and_nothing_between.
-            other = relative
-        # A plugin's hooks.json that is gone, and one where none is registered.
-        self.fresh()
-        os.remove(os.path.join(self.tree, *other.split("/")))
-        self.assert_refused(other + ": is missing; REGISTERED_HOOKS lists hooks for this plugin")
-        self.fresh()
-        self.write("plugins/extra/.claude-plugin/plugin.json", {"name": "extra", "version": "0.0.1", "description": "x"})
-        self.write("plugins/extra/hooks/hooks.json", {"hooks": {"Stop": [{"hooks": [guard(declared["hooks"])]}]}})
-        self.write("plugins/extra/hooks/command_guard.py", "x = 1\n")
-        self.write("plugins/extra/hooks/" + LAUNCHER_NAME, LAUNCHER_TEXT)
-        catalog = self.load(CATALOG)
-        self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [{"name": "extra", "source": "./plugins/extra"}]))
-        self.assert_refused("plugins/extra/hooks/hooks.json: REGISTERED_HOOKS lists no hook for this plugin")
-
-    def retired(self):
-        """A new copy of the tree in the state FINAL. While the tree under test is in the
-        state CURRENT, the copy is taken there by the move itself, made with the files of
-        the tree and not with the lists of this file: the hook goes into the hooks folder
-        of 'rigor', its registration is appended, as the other plugin writes it, to the
-        PreToolUse groups of 'rigor', and the folder of the other plugin and its catalog
-        entry are deleted."""
-        self.fresh()
-        if tree_state(self.tree) == FINAL:
-            return
-        old = os.path.join(self.tree, PLUGINS, CAPS_PLUGIN)
-        os.rename(os.path.join(old, "hooks", "agent_caps.py"),
-                  os.path.join(self.tree, PLUGINS, "rigor", "hooks", "agent_caps.py"))
-        relative = "plugins/rigor/hooks/hooks.json"
-        declared = self.load(relative)
-        registration = self.load("plugins/%s/hooks/hooks.json" % CAPS_PLUGIN)
-        declared["hooks"]["PreToolUse"] += registration["hooks"]["PreToolUse"]
-        self.write(relative, declared)
-        shutil.rmtree(old)
-        catalog = self.load(CATALOG)
-        self.write(CATALOG, dict(catalog, plugins=[entry for entry in catalog["plugins"]
-                                                   if entry["name"] != CAPS_PLUGIN]))
-
-    def test_intent_the_tree_is_one_of_two_exact_states_and_nothing_between(self):
-        # Decision: while the agent caps move into the plugin 'rigor', these tests hold
-        # the tree to one of two states, CURRENT or FINAL, each of them whole, and the
-        # tree chooses by one fact (tree_state). They are not one looser state that
-        # covers both: what is right only in the other state is refused. The state
-        # FINAL is checked here on a copy that is taken there (retired), so that its
-        # checks are shown to refuse before any tree is in it.
-        self.assertEqual(tree_state(), CURRENT if (ROOT / PLUGINS / CAPS_PLUGIN).is_dir() else FINAL)
-        self.assertEqual(tree_state(self.tree), tree_state())
-        # The lists of each state agree with one another.
-        for state in (CURRENT, FINAL):
-            registered = REGISTERED_HOOKS_OF[state]
-            self.assertEqual(sorted(registered), sorted(PLUGIN_NAMES_OF[state]), state)
-            self.assertEqual(sorted("%s/%s/hooks/%s" % (PLUGINS, name, script)
-                                    for name, lines in registered.items() for _, _, script in lines),
-                             sorted(HOOKS_OF[state]), state)
-            self.assertEqual(sorted("%s/%s/hooks/%s" % (PLUGINS, name, LAUNCHER_NAME) for name in registered),
-                             sorted(LAUNCHERS_OF[state]), state)
-        # The same four hooks in both, and the same registration of each: the one
-        # difference is the plugin that holds the caps, and where their group stands.
-        self.assertEqual(sorted(os.path.basename(hook) for hook in HOOKS_OF[FINAL]),
-                         sorted(os.path.basename(hook) for hook in HOOKS_OF[CURRENT]))
-        self.assertEqual(len(HOOKS_OF[FINAL]), 4)
-        caps = ("PreToolUse", None, "agent_caps.py")
-        self.assertEqual(REGISTERED_HOOKS_OF[CURRENT][CAPS_PLUGIN], (caps,))
-        self.assertEqual(REGISTERED_HOOKS_OF[FINAL]["rigor"][:2],
-                         (("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"), caps))
-        self.assertEqual(tuple(line for line in REGISTERED_HOOKS_OF[FINAL]["rigor"] if line != caps),
-                         REGISTERED_HOOKS_OF[CURRENT]["rigor"])
-        self.assertNotIn(caps, REGISTERED_HOOKS_OF[CURRENT]["rigor"])
-        # 'defaultEnabled' is the one key that differs, and FINAL does not have it.
-        for keys in (PLUGIN_KEYS_OF, ENTRY_KEYS_OF):
-            self.assertEqual(dict(keys[FINAL], defaultEnabled=bool), keys[CURRENT])
-            self.assertNotIn("defaultEnabled", keys[FINAL])
-
-        # The state FINAL, on a copy: accepted as it is, and it is what was meant.
-        relative = "plugins/rigor/hooks/hooks.json"
-        manifest = "plugins/rigor/.claude-plugin/plugin.json"
-        pinned = relative + ": is not the registrations of REGISTERED_HOOKS"
-        self.retired()
-        self.assertEqual(tree_state(self.tree), FINAL)
-        self.assertEqual(self.problems(), [])
-        self.assertEqual(entries(os.path.join(self.tree, PLUGINS))[0], ["rigor"])
-        self.assertEqual(hook_scripts(self.tree), sorted(HOOKS_OF[FINAL]))
-        declared, catalog, plugin = self.load(relative), self.load(CATALOG), self.load(manifest)
-        self.assertEqual(canonical(declared), canonical(expected_hooks_json("rigor", self.tree)))
-        groups = declared["hooks"]["PreToolUse"]
-        # no matcher on the second group: every tool
-        self.assertEqual([sorted(group) for group in groups], [["hooks", "matcher"], ["hooks"]])
-        self.assertEqual([[handler["command"] for handler in group["hooks"]] for group in groups],
-                         [[HOOK_LAUNCH % "command_guard.py"], [HOOK_LAUNCH % "agent_caps.py"]])
-        self.assertEqual([entry["name"] for entry in catalog["plugins"]], ["rigor"])
-        self.assertNotIn("defaultEnabled", canonical(catalog) + canonical(plugin))
-        with open(os.path.join(self.tree, PLUGINS, "rigor", "hooks", "agent_caps.py"), encoding="utf-8") as handle:
-            self.assertEqual(process_or_network_uses(handle.read()), [])
-
-        def changed(edit):
-            copy = json.loads(json.dumps(declared))
-            edit(copy["hooks"])
-            return copy
-
-        def caps_group(hooks):
-            return hooks["PreToolUse"][1]
-        edits = (
+            # The agent caps. A matcher would keep the cap from counting every call.
             lambda hooks: caps_group(hooks).update(matcher="Bash"),        # the cap counts one tool only
             lambda hooks: caps_group(hooks).update(matcher="Agent"),
             lambda hooks: caps_group(hooks).update(matcher="NoSuchTool"),  # the caps never run
@@ -2243,89 +2064,141 @@ class PluginSurface(unittest.TestCase):
         for number, edit in enumerate(edits):
             self.write(relative, changed(edit))
             self.assert_refused(pinned)  # a well-formed file every time: only the pin refuses it
+            self.assertIn(relative + ": " + pinned, self.problems()[0], number)
             self.assertNotEqual(canonical(self.load(relative)), canonical(declared), number)
         self.write(relative, declared)
         self.assertEqual(self.problems(), [])
-        # The script of the caps is not in the plugin 'rigor'.
+        # The order of the keys is free.
+        self.write(relative, json.loads(json.dumps(declared, sort_keys=True)))
+        self.assertEqual(self.problems(), [])
+        # The script of the caps is not in the plugin: registered, and nothing to start.
+        self.fresh()
         os.remove(os.path.join(self.tree, PLUGINS, "rigor", "hooks", "agent_caps.py"))
         self.assert_refused(relative + ": PreToolUse: the script agent_caps.py is not a file of the plugin")
+        # A plugin's hooks.json that is gone, and one where none is registered.
+        self.fresh()
+        os.remove(os.path.join(self.tree, *relative.split("/")))
+        self.assert_refused(relative + ": is missing; REGISTERED_HOOKS lists hooks for this plugin")
+        self.fresh()
+        self.write("plugins/extra/.claude-plugin/plugin.json", {"name": "extra", "version": "0.0.1", "description": "x"})
+        self.write("plugins/extra/hooks/hooks.json", {"hooks": {"Stop": [{"hooks": [guard(declared["hooks"])]}]}})
+        self.write("plugins/extra/hooks/command_guard.py", "x = 1\n")
+        self.write("plugins/extra/hooks/" + LAUNCHER_NAME, LAUNCHER_TEXT)
+        catalog = self.load(CATALOG)
+        self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [{"name": "extra", "source": "./plugins/extra"}]))
+        self.assert_refused("plugins/extra/hooks/hooks.json: REGISTERED_HOOKS lists no hook for this plugin")
+
+    def test_intent_the_retired_plugin_does_not_come_back(self):
+        # Decision: the agent caps are a hook of the plugin 'rigor', for every user. The
+        # plugin they used to be, 'rigor-agent-caps', which started disabled, is retired
+        # whole: no folder, no catalog entry (an entry kept for a plugin that is gone
+        # leaves the old hook running where it was installed), and no 'defaultEnabled'
+        # key, which only that plugin used. Each of them coming back is refused.
+        relative = "plugins/rigor/hooks/hooks.json"
+        manifest = "plugins/rigor/.claude-plugin/plugin.json"
+        self.assertEqual(PLUGIN_NAMES, ("rigor",))
+        self.assertNotIn(RETIRED_PLUGIN, PLUGIN_NAMES)
+        self.assertFalse(os.path.lexists(str(ROOT / PLUGINS / RETIRED_PLUGIN)))
+        self.assertEqual([sorted(found) for found in entries(ROOT / PLUGINS)], [["rigor"], [], []])
+        # The lists of this file agree with one another, and none names the retired plugin.
+        self.assertEqual(sorted(REGISTERED_HOOKS), sorted(PLUGIN_NAMES))
+        self.assertEqual(sorted("%s/%s/hooks/%s" % (PLUGINS, name, LAUNCHER_NAME) for name in REGISTERED_HOOKS),
+                         sorted(LAUNCHERS))
+        self.assertEqual(len(HOOKS), 4)
+        self.assertEqual(hook_scripts(ROOT), sorted(HOOKS))
+        self.assertEqual(REGISTERED_HOOKS["rigor"][:2], (("PreToolUse", "Bash|PowerShell|Read", "command_guard.py"),
+                                                         ("PreToolUse", None, "agent_caps.py")))
+        self.assertEqual([line for line in REGISTERED_HOOKS["rigor"] if line[2] == "agent_caps.py"],
+                         [("PreToolUse", None, "agent_caps.py")])
+        for keys in (PLUGIN_KEYS, ENTRY_KEYS):
+            self.assertNotIn("defaultEnabled", keys)
+        self.assertNotIn(RETIRED_PLUGIN, canonical([PLUGIN_NAMES, LAUNCHERS, HOOKS, REGISTERED_HOOKS]))
+        # The tree, and its copy: accepted as they are.
+        self.assertEqual(self.problems(), [])
+        self.assertEqual(entries(os.path.join(self.tree, PLUGINS))[0], ["rigor"])
+        declared, catalog, plugin = self.load(relative), self.load(CATALOG), self.load(manifest)
+        self.assertEqual(canonical(declared), canonical(expected_hooks_json("rigor")))
+        self.assertEqual([entry["name"] for entry in catalog["plugins"]], ["rigor"])
+        for value in (declared, catalog, plugin):
+            self.assertNotIn("defaultEnabled", canonical(value))
+            self.assertNotIn(RETIRED_PLUGIN, canonical(value))
+        with open(os.path.join(self.tree, PLUGINS, "rigor", "hooks", "agent_caps.py"), encoding="utf-8") as handle:
+            self.assertEqual(process_or_network_uses(handle.read()), [])
         # A 'defaultEnabled' key, true or false, in plugin.json and in the catalog (an
         # entry with a key that is not one is not read further, so it is not counted
         # among the plugins either).
         for value in (False, True):
-            self.retired()
+            self.fresh()
             self.write(manifest, dict(plugin, defaultEnabled=value))
             self.assert_refused(manifest + ": the key 'defaultEnabled' is not one")
-            self.retired()
+            self.fresh()
             self.write(CATALOG, dict(catalog, plugins=[dict(catalog["plugins"][0], defaultEnabled=value)]))
             self.assert_refused(CATALOG + " plugins[rigor]: the key 'defaultEnabled' is not one",
                                 "lists []; the folders under plugins are ['rigor']")
         # The catalog entry of the retired plugin back, with no folder: as it would be
-        # written, so that the list of plugins is the one thing wrong with it.
+        # written, so that the list of plugins is the one thing wrong with it; and as it
+        # was written, with the key.
         source = catalog["plugins"][0]["source"]
-        back = dict(catalog["plugins"][0], name=CAPS_PLUGIN, source=(
-            "./%s/%s" % (PLUGINS, CAPS_PLUGIN) if isinstance(source, str)
-            else dict(source, path="%s/%s" % (PLUGINS, CAPS_PLUGIN))))
-        for entry in (back, dict(back, description="x")):
-            self.retired()
-            self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [entry]))
-            self.assert_refused("lists ['rigor', 'rigor-agent-caps']; the folders under plugins are ['rigor']")
-        # Its folder back, and the tree is held to the state CURRENT again, whole: an
-        # empty folder, and a file of that name.
-        self.retired()
-        os.mkdir(os.path.join(self.tree, PLUGINS, CAPS_PLUGIN))
-        self.assertEqual(tree_state(self.tree), CURRENT)
-        self.assert_refused(pinned, "plugins/rigor-agent-caps: no .claude-plugin/plugin.json",
-                            "plugins/rigor-agent-caps/hooks/hooks.json: is missing; REGISTERED_HOOKS lists hooks",
-                            "lists ['rigor']; the folders under plugins are ['rigor', 'rigor-agent-caps']")
-        self.retired()
-        self.write("plugins/" + CAPS_PLUGIN, "x\n")
-        self.assertEqual(tree_state(self.tree), CURRENT)
-        self.assert_refused(pinned, "plugins/rigor-agent-caps: not the folder of a plugin")
-        if tree_state() == FINAL:
-            return
-        # From the state CURRENT, each half of the move alone. The caps registered in
-        # 'rigor' as well, with their script, and the other plugin left whole.
-        self.fresh()
-        with open(os.path.join(self.tree, *HOOKS_OF[CURRENT][-1].split("/")), "rb") as handle:
-            script = handle.read()
-        with open(os.path.join(self.tree, *HOOKS_OF[FINAL][0].split("/")), "wb") as handle:
-            handle.write(script)
-        # (a script nobody registers is read by the process check, and is no problem)
-        self.assertEqual(self.problems(), [])
-        self.write(relative, declared)
-        self.assertEqual(tree_state(self.tree), CURRENT)
-        self.assert_refused(pinned)
-        # The folder of the other plugin deleted and nothing else done: its catalog entry
-        # is refused for its 'defaultEnabled' key and, without the key, for its name.
-        kept = self.load(CATALOG)
-        self.assertEqual([(entry["name"], entry.get("defaultEnabled")) for entry in kept["plugins"]],
-                         [("rigor", None), (CAPS_PLUGIN, False)])
-        plain = dict(kept, plugins=[{key: value for key, value in entry.items() if key != "defaultEnabled"}
-                                    for entry in kept["plugins"]])
-        key_refused = CATALOG + " plugins[rigor-agent-caps]: the key 'defaultEnabled' is not one"
+        back = dict(catalog["plugins"][0], name=RETIRED_PLUGIN, source=(
+            "./%s/%s" % (PLUGINS, RETIRED_PLUGIN) if isinstance(source, str)
+            else dict(source, path="%s/%s" % (PLUGINS, RETIRED_PLUGIN))))
         listed = "lists ['rigor', 'rigor-agent-caps']; the folders under plugins are ['rigor']"
+        for entry in (back, dict(back, description="x")):
+            self.fresh()
+            self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [entry]))
+            self.assert_refused(listed)
         self.fresh()
-        shutil.rmtree(os.path.join(self.tree, PLUGINS, CAPS_PLUGIN))
-        self.assertEqual(tree_state(self.tree), FINAL)
-        self.assert_refused(pinned, key_refused)
-        self.write(CATALOG, plain)
-        self.assert_refused(pinned, listed)
-        # The whole move, and the catalog entry kept: the same two, and nothing else.
-        self.retired()
-        self.write(CATALOG, kept)
-        self.assert_refused(key_refused)
-        self.write(CATALOG, plain)
-        self.assert_refused(listed)
-        # The move without the registration: the script is there and nothing starts it.
-        self.retired()
-        self.write(relative, json.loads(canonical(expected_hooks_json("rigor"))))
-        self.assert_refused(pinned)
-        # 'defaultEnabled' on the plugin 'rigor' is a key in the state CURRENT, as it was
-        # (a plugin that starts disabled is not refused by this file today either).
+        self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [dict(back, defaultEnabled=False)]))
+        self.assert_refused(CATALOG + " plugins[rigor-agent-caps]: the key 'defaultEnabled' is not one")
+        # The entry of the retired plugin in the place of the one of 'rigor'.
         self.fresh()
-        self.write(manifest, dict(plugin, defaultEnabled=False))
-        self.assertEqual(self.problems(), [])
+        self.write(CATALOG, dict(catalog, plugins=[back]))
+        self.assert_refused("lists ['rigor-agent-caps']; the folders under plugins are ['rigor']")
+        # Its folder back: empty, and as the plugin it was, with and without its catalog
+        # entry. A plugin of that name has no line in REGISTERED_HOOKS, so its hooks.json
+        # is refused whatever it holds, and the catalog cannot list it.
+        folders = "lists ['rigor']; the folders under plugins are ['rigor', 'rigor-agent-caps']"
+        self.fresh()
+        os.mkdir(os.path.join(self.tree, PLUGINS, RETIRED_PLUGIN))
+        self.assert_refused("plugins/rigor-agent-caps: no .claude-plugin/plugin.json", folders)
+        old = "plugins/%s/" % RETIRED_PLUGIN
+        registration = {"hooks": {"PreToolUse": [declared["hooks"]["PreToolUse"][1]]}}
+        unregistered = old + "hooks/hooks.json: REGISTERED_HOOKS lists no hook for this plugin"
+        for with_entry, expected in ((False, (unregistered, folders)), (True, (unregistered,))):
+            self.fresh()
+            self.write(old + PLUGIN_JSON, dict(plugin, name=RETIRED_PLUGIN))
+            self.write(old + "hooks/hooks.json", registration)
+            self.write(old + "hooks/" + LAUNCHER_NAME, LAUNCHER_TEXT)
+            shutil.copyfile(os.path.join(self.tree, PLUGINS, "rigor", "hooks", "agent_caps.py"),
+                            os.path.join(self.tree, PLUGINS, RETIRED_PLUGIN, "hooks", "agent_caps.py"))
+            if with_entry:
+                self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [back]))
+            self.assert_refused(*expected)
+        # The same folder with no hooks at all: refused by the catalog, which does not
+        # list it. Listed there too, it is a well-formed plugin that does nothing, and
+        # what refuses it is the list of the folders, held to PLUGIN_NAMES in the tree
+        # (above, and test_intent_plugins_are_their_standard_parts_and_nothing_else).
+        self.fresh()
+        self.write(old + PLUGIN_JSON, dict(plugin, name=RETIRED_PLUGIN))
+        self.assert_refused(folders)
+        self.write(CATALOG, dict(catalog, plugins=catalog["plugins"] + [back]))
+        self.assertEqual(entries(os.path.join(self.tree, PLUGINS))[0], ["rigor", RETIRED_PLUGIN])
+        self.assertNotEqual(entries(os.path.join(self.tree, PLUGINS))[0], list(PLUGIN_NAMES))
+        # A file of that name, and a link of that name.
+        self.fresh()
+        self.write("plugins/" + RETIRED_PLUGIN, "x\n")
+        self.assert_refused("plugins/rigor-agent-caps: not the folder of a plugin")
+        self.fresh()
+        link = os.path.join(self.tree, PLUGINS, RETIRED_PLUGIN)
+        target = os.path.join(self.tree, PLUGINS, "rigor")
+        try:
+            os.symlink(target, link, target_is_directory=True)
+        except (OSError, NotImplementedError, AttributeError):
+            # Windows without the right to make a symbolic link: a junction needs none.
+            import _winapi
+            _winapi.CreateJunction(target, link)
+        self.assertTrue(is_link(link))
+        self.assert_refused("plugins/rigor-agent-caps: not the folder of a plugin")
 
     def test_intent_the_top_block_of_an_agent_a_command_and_a_skill_gives_nothing_new(self):
         # Decision: the block at the top of an agent, a command and a SKILL.md holds the
@@ -2424,8 +2297,7 @@ class PluginSurface(unittest.TestCase):
         self.write("plugins/rigor/agents/helper.md", "---\nname: helper\ndescription: Helps\n---\nDo the work.\n")
         self.write("plugins/rigor/commands/ship.md", "---\ndescription: Ship\nallowed-tools: Bash\n---\nShip.\n")
         self.write("plugins/rigor/skills/extra/SKILL.md", "---\nname: extra\ndescription: x\nhooks: x\n---\nx\n")
-        # (in the last plugin of the tree: the other one while there are two)
-        capital = "plugins/%s/agents/Other.md" % PLUGIN_NAMES_OF[tree_state()][-1]
+        capital = "plugins/%s/agents/Other.md" % PLUGIN_NAMES[-1]
         self.write(capital,
                    "---\nname: Other\ndescription: Helps\ntools: Read, Grep, Glob, Bash\n---\nDo the work.\n")
         self.assert_refused("plugins/rigor/agents/helper.md: the key 'tools' is missing",
