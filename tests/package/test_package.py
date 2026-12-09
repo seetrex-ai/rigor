@@ -86,6 +86,11 @@ REPO_SLUG_ALLOWED_RES = (
     ),
 )
 CODEOWNERS = ".github/CODEOWNERS"
+# The pins hold instruction text wrapped into JSON strings of one line each: a
+# command of that text can be cut in two by the wrapping. The allowed mentions
+# are looked for in the text as it reads, with the lines joined again.
+INSTRUCTION_PINS = "tests/package/instruction_pins.json"
+WRAPPED_LINE_RE = re.compile(r'",\n[ \t]*"')
 # In the commit history the owner's login appears in one more allowed place:
 # GitHub's no-reply author address of that account, the form RELEASING.md
 # asks maintainers to commit with. It is masked before the list of forbidden
@@ -305,6 +310,8 @@ def private_pattern_hits(text):
 
 def mask_repository_address(where, text):
     """``text`` with the allowed mentions of the repository address replaced."""
+    if where == INSTRUCTION_PINS:
+        text = WRAPPED_LINE_RE.sub(" ", text)
     for pattern in REPO_SLUG_ALLOWED_RES:
         text = pattern.sub("<repository>", text)
     if where == CODEOWNERS:
