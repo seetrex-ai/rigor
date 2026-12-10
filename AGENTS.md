@@ -148,7 +148,7 @@ claude plugin marketplace remove rigor
 
 - Show the plan first.
 - `install.py uninstall` removes only what the installer put there. A rule file the person modified by hand is kept and named in the output: tell the person, and leave it.
-- `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Ask before you run it if the person uses another one of them. By its own message it also deletes the plugins' saved data where it can, which may include the guard's log (not verified): tell the person before you run it.
+- `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Since 0.3.0 its catalog holds only `rigor`, so the one other plugin it can still take is `rigor-agent-caps` of earlier versions, which is retired: if `claude plugin list` shows it, tell the person that the command can take it too (not measured). By its own message it also deletes the plugins' saved data where it can, which may include the guard's log (not verified): tell the person before you run it.
 - The two `claude` commands leave empty keys in `settings.json` and leftovers in Claude Code's `plugins/` folder. They are harmless: do not clean them up.
 
 ## The person's CLAUDE.md

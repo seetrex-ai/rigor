@@ -808,7 +808,9 @@ def print_plugin_commands(action):
         say("  claude plugin marketplace remove %s" % MARKETPLACE_NAME)
         say(
             "WARNING: removing the marketplace also uninstalls every plugin installed "
-            "from it. Skip the second command if you still use another one of them."
+            "from it: since 0.3.0 its catalog holds only rigor, so the only other plugin "
+            "it can still take is one of earlier versions, now retired. By the command's "
+            "own message it also deletes their saved data where it can."
         )
         return
     if action == "update":

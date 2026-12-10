@@ -5,7 +5,7 @@ Problems with installing, updating and loading the package. For problems while w
 - [The installer stops with CONFLICT (exit code 3)](#the-installer-stops-with-conflict-exit-code-3)
 - [I installed the plugin and I do not see its agents, skills, commands or hooks](#i-installed-the-plugin-and-i-do-not-see-its-agents-skills-commands-or-hooks)
 - [The path in the marketplace command, on Windows](#the-path-in-the-marketplace-command-on-windows)
-- [I removed the marketplace and another plugin disappeared](#i-removed-the-marketplace-and-another-plugin-disappeared)
+- [What removing the marketplace takes with it](#what-removing-the-marketplace-takes-with-it)
 - [The rules and my own CLAUDE.md say different things](#the-rules-and-my-own-claudemd-say-different-things)
 - [The rules are in English and I want replies in my language](#the-rules-are-in-english-and-i-want-replies-in-my-language)
 - [The installer says the package tree is not trustworthy (exit code 2)](#the-installer-says-the-package-tree-is-not-trustworthy-exit-code-2)
@@ -35,9 +35,9 @@ They are loaded when a session starts. Start a new Claude Code session, or run `
 
 In the folder form of the marketplace command, `install.py` prints the path of the repository with forward slashes and inside double quotes, a form that Git Bash, PowerShell, cmd and the POSIX shells all accept. Paste the command as printed. If the path contains a character that is still special inside double quotes in some shells, the installer adds a `NOTE` that names it: quote the path the way your shell needs before you run the command.
 
-## I removed the marketplace and another plugin disappeared
+## What removing the marketplace takes with it
 
-Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Skip that command if you still use the plugin. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
+Measured: `claude plugin marketplace remove rigor` uninstalls every plugin installed from that marketplace. Since 0.3.0 its catalog holds only `rigor`, so the one other plugin it can still take is `rigor-agent-caps` of earlier versions, which is retired. Skip that command if you still use the plugin `rigor`. The command also says that the removal "deletes their saved options, secrets and data where it can"; if the guard's log is kept in the plugin's data folder it may go with them (according to the command's own message; not verified), so copy `command_guard.jsonl` first if you want to keep it.
 
 ## The rules and my own CLAUDE.md say different things
 

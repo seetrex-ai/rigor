@@ -2767,7 +2767,7 @@
       "file": "AGENTS.md",
       "start": "## Preconditions",
       "end": "\n## The person's CLAUDE.md\n",
-      "sha256": "06e2b7077999fa8121b21d4f50126d4b01ecb29f4113d0ce02b4d0804530cf49",
+      "sha256": "53c1521a034e2581686413e2147de64412562cfa5b034d4bd66c621dc535932c",
       "text": [
         "## Preconditions Check them before anything else, and stop with a clear message if one fails: 1.",
         "The current directory is the root of this repository: `install.py`, `rules/VERSION` and",
@@ -2930,8 +2930,10 @@
         "plugin marketplace remove rigor ``` - Show the plan first. - `install.py uninstall` removes only",
         "what the installer put there. A rule file the person modified by hand is kept and named in the",
         "output: tell the person, and leave it. - `claude plugin marketplace remove rigor` uninstalls",
-        "every plugin installed from that marketplace. Ask before you run it if the person uses another",
-        "one of them. By its own message it also deletes the plugins' saved data where it can, which may",
+        "every plugin installed from that marketplace. Since 0.3.0 its catalog holds only `rigor`, so the",
+        "one other plugin it can still take is `rigor-agent-caps` of earlier versions, which is retired:",
+        "if `claude plugin list` shows it, tell the person that the command can take it too (not",
+        "measured). By its own message it also deletes the plugins' saved data where it can, which may",
         "include the guard's log (not verified): tell the person before you run it. - The two `claude`",
         "commands leave empty keys in `settings.json` and leftovers in Claude Code's `plugins/` folder.",
         "They are harmless: do not clean them up."
