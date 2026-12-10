@@ -152,7 +152,10 @@ class Caps(unittest.TestCase):
             agent_caps.STATE = state
         due = set(range(151, 20001, 25))
         self.assertEqual([n for n, text in enumerate(got, 1) if text is not None], sorted(due))
-        self.assertEqual([text for text in got if text is not None], [REMINDER % n for n in sorted(due)])
+        # Text by text, stopping at the first wrong one: comparing the two lists whole makes
+        # unittest diff hundreds of long strings, which takes minutes when the text changes.
+        wrong = next(((n, got[n - 1]) for n in sorted(due) if got[n - 1] != REMINDER % n), None)
+        self.assertIsNone(wrong, "first reminder whose text differs, as (call, text)")
         self.assertEqual(os.path.getsize(os.path.join(self.home, "every", "state", "s1", "a1.count")), 20000)
 
     def test_reminder_cadence(self):
