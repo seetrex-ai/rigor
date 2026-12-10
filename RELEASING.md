@@ -468,8 +468,11 @@ change is opened. The first alone is not enough: without the second,
    Windows, both ways ended at `Version: 0.2.2` again. At the fourth
    release, 0.3.0, both ways ended at `Version: 0.3.0`, in temporary
    configuration directories.
-   Linux and macOS were not measured. Correct this file if a later update
-   differs.)
+   On Linux, at 0.3.0, a Debian container measured `install.py plan update`
+   and the plugin's update at the same version, and the plugin's update from
+   0.2.1 to 0.3.0 from a simulated state (see docs/INSTALLER.md); macOS was
+   not measured.
+   Correct this file if a later update differs.)
 
    The entry of `rigor-agent-caps` leaves the catalog on `main` in the
    release that carries that change, not before it (see the rule at the top
@@ -499,9 +502,10 @@ change is opened. The first alone is not enough: without the second,
    `claude plugin marketplace update rigor` the old plugin was listed as
    `failed to load` with `Error: Plugin rigor-agent-caps not found in
    marketplace rigor`, and `claude plugin uninstall rigor-agent-caps@rigor
-   --scope user` removed it. Not measured: that its `PreToolUse` hook no
-   longer runs in a session, and what an interactive session shows while
-   it is still listed (the temporary configuration has no signed-in
+   --scope user` removed it. Not measured there: that its `PreToolUse` hook
+   no longer runs in a session (later, on Linux, it was measured that it is
+   not registered: see docs/INSTALLER.md), and what an interactive session
+   shows while it is still listed (the temporary configuration has no signed-in
    session).
 
 8. **Re-check what the documents say about the folder and the update.**
