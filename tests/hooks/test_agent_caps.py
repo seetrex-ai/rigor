@@ -89,6 +89,22 @@ class Caps(unittest.TestCase):
             self.assertEqual(self.call(agent_type="general-purpose"), (0, ""), i)
         self.assertEqual(self.files(), [])  # and never counted
 
+    def test_main_session_launches_leave_no_state(self):
+        # The launches themselves, from the main session: within the cap they pass in silence,
+        # beyond it they are asked, and with either tool name none of them creates a counter.
+        for tool in ("Agent", "Task"):
+            for i in range(3):
+                for number, expected in ((3, None), (4, "ask")):
+                    launch = {"description": "Blind review round %d" % number, "prompt": "",
+                              "subagent_type": "general-purpose"}
+                    for extra in ({}, {"agent_type": "general-purpose"}):
+                        rc, out = self.call(tool_name=tool, tool_input=launch, **extra)
+                        self.assertEqual((rc, decision(out)), (0, expected), (tool, number, extra, i))
+                        self.assertNotIn("additionalContext", answer(out), (tool, number, extra, i))
+                        if expected is None:  # silence is no output at all
+                            self.assertEqual(out, "", (tool, number, extra, i))
+        self.assertEqual(self.files(), [])
+
     def test_an_empty_agent_id_is_the_main_session(self):
         # An agent_id that says nothing ("", 0, [], null) names no subagent: no state, no output.
         empty = ("", 0, [], None, False, {})
@@ -336,22 +352,24 @@ class Caps(unittest.TestCase):
     def test_intent_a_round_beyond_the_cap_asks_and_never_denies(self):
         # Decision: a round beyond the cap is the user's to authorize, so the hook puts the
         # launch to them. It does not refuse it (the user could then never authorize one) and
-        # it does not let it through in silence, in any permission mode, whoever launches it.
-        for number in (4, 5, 6, 10, 50, 99, 100, 101, 500, 999):
-            for mode in MODES:
-                for agent in (None, "a1"):
-                    payload = {"tool_name": "Agent", "tool_input": {
-                        "description": "Blind review round %d" % number, "prompt": "", "subagent_type": "x"}}
-                    payload.update({"permission_mode": mode} if mode is not None else {})
-                    payload.update({"agent_id": agent, "agent_type": "general-purpose"} if agent else {})
-                    rc, out = self.call(**payload)
-                    self.assertEqual((rc, answer(out)), (0, {
-                        "hookEventName": "PreToolUse", "permissionDecision": "ask",
-                        "permissionDecisionReason": REASON % number}), (number, mode, agent))
-        for mode in MODES:  # and within the cap nobody is asked, in any mode
-            payload = {"permission_mode": mode} if mode is not None else {}
-            self.assertEqual(self.call(tool_name="Agent", tool_input={"description": "Blind review round 3"},
-                                       **payload), (0, ""), mode)
+        # it does not let it through in silence, in any permission mode, whoever launches it,
+        # with either name of the launching tool (Agent, and Task, its other name).
+        for tool in ("Agent", "Task"):
+            for number in (4, 5, 6, 10, 50, 99, 100, 101, 500, 999):
+                for mode in MODES:
+                    for agent in (None, "a-" + tool):  # one subagent per tool: 80 calls each, below the call cap
+                        payload = {"tool_name": tool, "tool_input": {
+                            "description": "Blind review round %d" % number, "prompt": "", "subagent_type": "x"}}
+                        payload.update({"permission_mode": mode} if mode is not None else {})
+                        payload.update({"agent_id": agent, "agent_type": "general-purpose"} if agent else {})
+                        rc, out = self.call(**payload)
+                        self.assertEqual((rc, answer(out)), (0, {
+                            "hookEventName": "PreToolUse", "permissionDecision": "ask",
+                            "permissionDecisionReason": REASON % number}), (tool, number, mode, agent))
+            for mode in MODES:  # and within the cap nobody is asked, in any mode
+                payload = {"permission_mode": mode} if mode is not None else {}
+                self.assertEqual(self.call(tool_name=tool, tool_input={"description": "Blind review round 3"},
+                                           **payload), (0, ""), (tool, mode))
         # The source has no refusal to give: no text and no name of it spells one.
         with open(HOOK, encoding="utf-8") as f:
             tree = ast.parse(f.read())
