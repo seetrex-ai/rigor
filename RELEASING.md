@@ -482,7 +482,8 @@ change is opened. The first alone is not enough: without the second,
    while it is still listed; and that `claude plugin uninstall
    rigor-agent-caps@rigor --scope <scope>` removes it. What is measured
    before that release, with Claude Code 2.1.340 on Windows, is the same
-   with a marketplace added from a folder and a `SessionStart` hook. Write
+   with a marketplace added from a folder, a throwaway marketplace and
+   plugins under other names than the real ones, and a `SessionStart` hook. Write
    the result into `docs/INSTALLER.md`, "If you had rigor-agent-caps
    installed", into the entry of `docs/FAQ.md` about the plugin listed
    as `failed to load`, and into the Update section of `AGENTS.md`, which
