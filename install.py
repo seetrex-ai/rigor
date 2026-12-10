@@ -807,6 +807,11 @@ def print_plugin_commands(action):
         say("  claude plugin uninstall %s --scope user" % PLUGIN_ID)
         say("  claude plugin marketplace remove %s" % MARKETPLACE_NAME)
         say(
+            "WARNING: the first command deletes the plugin's data folder, the guard's "
+            "log included when it is kept there, unless you add --keep-data: copy "
+            "command_guard.jsonl first if you want to keep it."
+        )
+        say(
             "WARNING: removing the marketplace also uninstalls every plugin installed "
             "from it: since 0.3.0 its catalog holds only rigor, so the only other plugin "
             "it can still take is one of earlier versions, now retired. By the command's "
