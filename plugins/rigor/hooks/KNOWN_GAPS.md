@@ -203,7 +203,9 @@ How the guard reads a command, for every rule:
     extra reading of the command line: `cmd /c --% rd /s /q .git`. Only the first such
     token is dropped.
   - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`, and with an
-    en dash, an em dash or a horizontal bar in place of `-` (`–c`), as PowerShell takes it. Any
+    en dash, an em dash or a horizontal bar in place of each `-` (`–c`, `––c`), as PowerShell
+    takes it (pwsh takes two dashes only when they are alike; the guard reads any two, which
+    can only add a denial). Any
     abbreviation of `-Command` starts the script, which is the rest of the command line;
     any abbreviation of `-File` means there is no script to read; the options known to take
     a value (`-ExecutionPolicy`, `-WindowStyle`, `-WorkingDirectory`, `-OutputFormat`,
@@ -236,9 +238,9 @@ How the guard reads a command, for every rule:
     the value as the next word, to a switch too (`-ea: 0`, `-Verbose: $true`), and an en
     dash, an em dash or a horizontal bar is read as the dash of a parameter (`–Verbose`), as
     PowerShell reads them: `iex -ea 0 'Remove-Item -Recurse -Force .git'` and
-    `iex -ea: 0 'Remove-Item -Recurse -Force .git'` are denied. A `--` among them ends the
-    parameters: what follows is the script (`iex -- 'Remove-Item -Recurse -Force .git'` is
-    denied).
+    `iex -ea: 0 'Remove-Item -Recurse -Force .git'` are denied. A `--` among them, written
+    with any two of those dashes (`––`, `–-`), ends the parameters: what follows is the
+    script (`iex -- 'Remove-Item -Recurse -Force .git'` is denied).
   - What the readings miss (allowed): delimiters between the arguments of `rd`
     (`cmd /c rd,/s,/q,C:\`, and `rd /s /q x,C:\`, where cmd reads `x` and `C:\`); a
     backtick inside a cmd script, which the guard reads with PowerShell's rules as an
@@ -587,10 +589,12 @@ Differential runs recorded:
   `-OutVariable` the script is missing).
 - **PowerShell dashes on the options of `powershell` and `pwsh`, and `--` given to
   `Invoke-Expression`.** Differential run (in-process, on Windows, against 5c14fe1 and
-  against d62cfd4): 3,872 commands (every string of the guard tests, the generated forms of
-  the run above, and the options `-c`, `-Command`, `-wd`, `-ec`, `-e`, `-File` written with
-  each dash, `iex --` forms, 11 legitimate commands), each with both tools and in the modes
-  `default`, `bypassPermissions` and none: no transition from a denial to a pass or a
-  question, nor from a question to a pass, against either; no legitimate command changed.
-  Against d62cfd4: 798 passes became denials and 174 became questions (encoded commands
-  given with a dash), all these forms. No call of the run took more than 0.03 s.
+  against d62cfd4): 4,641 commands (every string of the guard tests, the generated forms of
+  the run above, the options `-c`, `-Command`, `-wd`, `-ec`, `-e`, `-File` written with each
+  dash, two dashes alike or mixed, and `/`, the end of parameters given to `iex` in the same
+  spellings, 11 legitimate commands), each with both tools and in the modes `default`,
+  `bypassPermissions` and none: no transition from a denial to a pass or a question, nor
+  from a question to a pass, against either; no legitimate command changed. Against
+  d62cfd4: 1,752 passes became denials and 402 became questions, all these forms (every
+  question an encoded command written with a dash). No call of the run took more than
+  0.03 s.
