@@ -203,9 +203,13 @@ How the guard reads a command, for every rule:
     extra reading of the command line: `cmd /c --% rd /s /q .git`. Only the first such
     token is dropped.
   - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`, and with an
-    en dash, an em dash or a horizontal bar in place of each `-` (`–c`, `––c`), as PowerShell
-    takes it (pwsh takes two dashes only when they are alike; the guard reads any two, which
-    can only add a denial). Any
+    en dash, an em dash or a horizontal bar in place of each `-` (`–c`, `––c`), as pwsh takes
+    it (pwsh takes two dashes only when they are alike; the guard reads any two). Windows
+    PowerShell 5.1 takes no `--x` and starts the command at an option it does not know
+    (`powershell "-x;Remove-Item -Recurse -Force C:\"` runs `Remove-Item`): so the words from
+    the first switch on (an option that takes no value and is not `-Command`, `-File` or an
+    encoded command) are also read as a command, in the directories of the script, which
+    can only add a denial. Any
     abbreviation of `-Command` starts the script, which is the rest of the command line;
     any abbreviation of `-File` means there is no script to read; the options known to take
     a value (`-ExecutionPolicy`, `-WindowStyle`, `-WorkingDirectory`, `-OutputFormat`,
@@ -589,12 +593,15 @@ Differential runs recorded:
   `-OutVariable` the script is missing).
 - **PowerShell dashes on the options of `powershell` and `pwsh`, and `--` given to
   `Invoke-Expression`.** Differential run (in-process, on Windows, against 5c14fe1 and
-  against d62cfd4): 4,641 commands (every string of the guard tests, the generated forms of
-  the run above, the options `-c`, `-Command`, `-wd`, `-ec`, `-e`, `-File` written with each
-  dash, two dashes alike or mixed, and `/`, the end of parameters given to `iex` in the same
-  spellings, 11 legitimate commands), each with both tools and in the modes `default`,
+  against d62cfd4), with the words from the first switch of `powershell` and `pwsh` also
+  read as a command: 5,659 commands (every string of the guard tests, the generated forms
+  of the run above, the options `-c`, `-Command`, `-wd`, `-ec`, `-e`, `-File` written with
+  each dash, two dashes alike or mixed, and `/`, the end of parameters given to `iex` in the
+  same spellings, unknown and known switches before, after and glued by `;` to a deletion,
+  17 legitimate commands), each with both tools and in the modes `default`,
   `bypassPermissions` and none: no transition from a denial to a pass or a question, nor
-  from a question to a pass, against either; no legitimate command changed. Against
-  d62cfd4: 1,752 passes became denials and 402 became questions, all these forms (every
-  question an encoded command written with a dash). No call of the run took more than
-  0.03 s.
+  from a question to a pass, against either; no legitimate command changed, and no
+  command without a deletion, a forced push or an encoded command went from a pass to a
+  denial. Against d62cfd4: 2,778 passes became denials and 402 became questions, all
+  these forms (every question an encoded command written with a dash). No call of the run
+  took more than 0.13 s.
