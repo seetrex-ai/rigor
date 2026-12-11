@@ -1035,8 +1035,13 @@ def check_remove(word, args, base, cwd, ps=False):
         if not (recursive and force):
             return
     known = places(cwd)
+    # The readings of a script repeat most of its targets: each is judged once in the call,
+    # so that the cost stays that of one reading (cwd is the same for the whole call).
+    judged = CALL.setdefault("judged", {})
     for t in targets:
-        why = bad_target(t, base, cwd, known)
+        if (t, base) not in judged:
+            judged[(t, base)] = bad_target(t, base, cwd, known)
+        why = judged[(t, base)]
         if why:
             deny(f"5 (recursive forced deletion of {why}: {t[:80]})", UNSURE_ADVICE
                  if why == UNSURE_TARGET else DRIVE_ADVICE if why == DRIVE_RELATIVE else "Delete a specific "

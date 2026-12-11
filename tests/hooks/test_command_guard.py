@@ -955,17 +955,22 @@ class Reparsing(Guard):
         # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
         # may answer here (nesting, the budget of MAX_RESPLIT), so these are not in Parsing.HOSTILE.
         dangerous = {("rm -rf C:x ", "Bash"), ("rm -rf C:x ", "PowerShell"), ("Remove-Item @p ", "PowerShell")}
-        for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ", "trap 'x' EXIT ",
-                     "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '", "cmd /c cmd /r cmd /k a^ ",
-                     "eval eval 'a b' "):
+        units = [("", unit) for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ",
+                                         "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
+                                         "cmd /c cmd /r cmd /k a^ ", "eval eval 'a b' ", "cmd /c --% ", "x/c ")]
+        # one deletion of many targets, read again at each level: each reading repeats the targets
+        units += [("eval eval eval eval rm -rf \"'a b'\" ", "x "), ("cmd /r cmd /c rd /s /q 'a b' ", "x^ "),
+                  ("eval eval rm -rf \"'a b'\" 'c d' ", "x "), ("pwsh -c pwsh -c Remove-Item -Recurse -Force 'a b' ", "x "),
+                  ("iex iex Remove-Item -Recurse -Force 'a b' ", "x "), ("cmd /c --% --% rd /s /q ", "--% ")]
+        for prefix, unit in units:
             for tool in ("Bash", "PowerShell"):
-                command, best = (unit * (99000 // len(unit) + 1))[:99000], 9.0
+                command, best = (prefix + unit * (99000 // len(unit) + 1))[:99000], 9.0
                 for _ in range(3):
                     started = time.perf_counter()
                     rc, out = self.call_entry(command, tool=tool)
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
-                self.assertLess(best, 1.0, (tool, unit, best))
+                self.assertLess(best, 1.0, (tool, prefix, unit, best))
                 if (unit, tool) in dangerous:
                     self.assertTrue(out, (tool, unit))  # never allowed
 
