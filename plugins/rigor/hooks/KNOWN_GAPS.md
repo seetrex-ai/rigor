@@ -507,4 +507,12 @@ Differential runs recorded:
 
 - **Scripts read again, drive-relative paths, encoded commands and splatting** (the change
   that reads the scripts of `eval`, `trap`, `cmd` and PowerShell as given and as rebuilt).
-  Differential run: <to be refilled>
+  Differential run (old guard 5c14fe1 against new, in-process, on Windows): 14,047 calls
+  (3,473 recorded from the guard tests, 10,361 generated, 213 extra cases including 61
+  legitimate commands), each in the modes `default`, `bypassPermissions` and none: no
+  transition from a denial to a pass or a question, nor from a question to a pass; none of
+  the 61 legitimate commands changed; six denial reasons changed, all a `cd` to a
+  drive-relative path or a bare drive, now denied as an unsure directory; 3,292 generated commands per mode
+  went from a pass to a denial (drive-relative forms, `powershell`/`iex`, `eval`, `cmd`,
+  `trap`); the only passes that became questions are encoded commands and splatting. The
+  slowest call took under 0.5 s.
