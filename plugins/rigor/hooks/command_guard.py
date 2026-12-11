@@ -1080,7 +1080,7 @@ def ps_option(word):
 
 def powershell_script(args):
     """The script of a powershell or pwsh command line, as its words: [] for none (a
-    -File, the input, or only options) and UNREADABLE for an encoded command."""
+    -File, or only options) and UNREADABLE for an encoded command."""
     value = False
     for j, a in enumerate(args):
         if value:  # the value of the option before
@@ -1090,8 +1090,8 @@ def powershell_script(args):
         if not option:
             # the first word that is no option starts the command: -Command is the default
             # of powershell (pwsh takes it as a -File, and reading it as a command can only
-            # add a denial); "-" alone reads the script from the input
-            return args[j:] if a != "-" else []
+            # add a denial). "-" alone, the input, is read as a command named "-": nothing.
+            return args[j:]
         if option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
                 or (len(option) > 8 and "-encodedarguments".startswith(option)):
             return UNREADABLE

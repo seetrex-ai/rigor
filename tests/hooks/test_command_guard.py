@@ -686,6 +686,9 @@ class Reparsing(Guard):
     def test_trap_script_is_read(self):
         self.deny(5, "trap 'rm -rf /' EXIT", 'trap "rm -rf .git" EXIT', "trap -- 'rm -rf ~' EXIT INT",
                   "trap -p; trap 'rm -rf /' EXIT")
+        # the options -p and -l take no script: what follows them is read as trap reads it
+        # without them (an extra reading, which can only add a denial)
+        self.deny(5, "trap -p 'rm -rf /' EXIT", "trap -lp -- 'rm -rf /' EXIT")
         self.deny(3, "trap 'git push -f' EXIT", 'bash -c "trap \'git push -f\' EXIT"')
         self.allow("trap 'rm -rf \"$tmp\"' EXIT", "trap - EXIT", "trap -p", "trap -l", "trap -p EXIT", "trap '' INT",
                    "trap 'rm -rf /' ", "trap")
@@ -782,6 +785,10 @@ class Reparsing(Guard):
             # a denial anywhere in the command still wins
             self.deny(3, "powershell -enc X; git push -f", "powershell -enc X -c 'git push -f'", tool=tool)
         self.allow("pwsh -ex Bypass -c Get-Date", "pwsh -NoProfile -Command Write-Host -enc")
+        # an abbreviation of -Command, in any of its forms, ends the options: what follows is the script
+        for command in ("pwsh --command -ec X", "pwsh /c -enc X", "powershell /com -e X", "pwsh -co -e X"):
+            self.allow(command)
+            self.allow(command, tool="PowerShell")
 
     SPLATTED = "it gives a deletion its parameters by splatting"
 
@@ -865,6 +872,17 @@ class Reparsing(Guard):
         command = "eval rm -rf 'a b' " + "x " * 49900 + "'c /'"
         self.assertLess(len(command), command_guard.MAX_COMMAND)
         self.deny(5, command)
+
+    def test_a_reading_the_same_as_one_made_is_not_made_again(self):
+        # Plain words give themselves back: eval eval ... of them is not split again at each level.
+        # Words split again into themselves are read once: four evals of 99 000 characters stay
+        # within the budget, which the same reading made twice at each level would exceed.
+        limit = command_guard.MAX_COMMAND
+        for command in ("eval " * 5 + "x " * (limit // 2 - 20), "eval " * 4 + "$x " * (limit // 3 - 10)):
+            self.assertLess(len(command), limit)
+            self.assertLess(4 * len(command), command_guard.MAX_RESPLIT)
+            self.assertEqual(self.call_entry(command), (0, ""), command[:30])
+            self.assertEqual(self.call_entry(command, tool="PowerShell"), (0, ""), command[:30])
 
     def test_reparsed_scripts_are_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
