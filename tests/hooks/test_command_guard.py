@@ -853,8 +853,9 @@ class Reparsing(Guard):
                       'pwsh -WorkingDirectory .. -Command "Remove-Item -Recurse -Force proj"',
                       'pwsh -wo .. Remove-Item -Recurse -Force proj', tool=tool)
             self.allow('pwsh -wd C:/work/proj/sub -c "Remove-Item -Recurse -Force build"', tool=tool)
-        self.deny(5, "pwsh -wd C:\\ -c Remove-Item -Recurse -Force .\\Users",
-                  "pwsh -wd .. --% -c Remove-Item -Recurse -Force proj", tool="PowerShell")
+        self.deny(5, "pwsh -wd .. --% -c Remove-Item -Recurse -Force proj", tool="PowerShell")
+        if os.name == "nt":  # C:\ is a root only where paths are Windows paths
+            self.deny(5, "pwsh -wd C:\\ -c Remove-Item -Recurse -Force .\\Users", tool="PowerShell")
         self.allow('pwsh -wd C:\\work\\proj\\sub -c "Remove-Item -Recurse -Force build"', tool="PowerShell")
         # a directory the guard cannot follow leaves it unsure: a relative deletion is denied
         reason = json.loads(self.shell('pwsh -wd $d -c "Remove-Item -Recurse -Force build"', tool="PowerShell")[1])
@@ -1094,6 +1095,9 @@ class Reparsing(Guard):
     def test_reparsed_scripts_are_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
         # may answer here (nesting, the budget of MAX_RESPLIT), so these are not in Parsing.HOSTILE.
+        # The slowest unit takes 0.45 s on a Windows laptop and up to 1.2 s on CI runners; the
+        # hook's timeout is 10 s.
+        limit = 2.5
         dangerous = {("rm -rf C:x ", "Bash"), ("rm -rf C:x ", "PowerShell"), ("Remove-Item @p ", "PowerShell")}
         units = [("", unit) for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ",
                                          "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
@@ -1117,7 +1121,7 @@ class Reparsing(Guard):
                     rc, out = self.call_entry(command, tool=tool)
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
-                self.assertLess(best, 1.0, (tool, prefix, unit, best))
+                self.assertLess(best, limit, (tool, prefix, unit, best))
                 if (unit, tool) in dangerous or unit in ("cd a;", "a;"):
                     self.assertTrue(out, (tool, unit))  # never allowed
         # many -WorkingDirectory values, the same or distinct, before a long script and a deletion
@@ -1132,7 +1136,7 @@ class Reparsing(Guard):
                     rc, out = self.call_entry(command, tool=tool)
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
-                self.assertLess(best, 1.0, (tool, options[:20], best))
+                self.assertLess(best, limit, (tool, options[:20], best))
                 self.assertTrue(out, (tool, options[:20]))  # never allowed
 
 
@@ -1567,8 +1571,9 @@ class Deletion(Guard):
     def test_each_target_is_judged_in_its_own_directory(self):
         # the same target, judged once per directory in the call: outside the project after a cd
         self.deny(5, "rm -rf build; cd /c/other; rm -rf build", "eval rm -rf build; cd /c/other && eval rm -rf build")
-        self.deny(5, "Remove-Item -Recurse -Force build; cd C:\\other; Remove-Item -Recurse -Force build",
-                  tool="PowerShell")
+        if os.name == "nt":  # C:\other is absolute only where paths are Windows paths
+            self.deny(5, "Remove-Item -Recurse -Force build; cd C:\\other; Remove-Item -Recurse -Force build",
+                      tool="PowerShell")
         self.allow("rm -rf build; cd sub; rm -rf build")
 
     def test_a_directory_longer_than_the_guard_follows_leaves_it_unsure(self):
@@ -1577,7 +1582,9 @@ class Deletion(Guard):
         self.assertGreater(len(deep), command_guard.MAX_DIRECTORY)
         reason = json.loads(self.shell(deep + "rm -rf build")[1])["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn("a relative path after a change of directory the guard is not sure of", reason)
-        self.allow("cd " + "a/" * 1100 + "; rm -rf build", deep + "cd C:/work/proj; rm -rf build")
+        self.allow("cd " + "a/" * 1100 + "; rm -rf build")
+        if os.name == "nt":  # C:/work/proj, the project, is absolute only where paths are Windows paths
+            self.allow(deep + "cd C:/work/proj; rm -rf build")
 
     def test_project_is_denied_by_its_absolute_path_also_under_a_temp_directory(self):
         # the project, everything in it and the directories that hold it, where paths are otherwise allowed
