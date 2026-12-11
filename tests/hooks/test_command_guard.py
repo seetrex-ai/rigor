@@ -837,6 +837,18 @@ class Reparsing(Guard):
         # what earlier versions read stays read, in the directory of the command
         self.deny(5, "cd /c/other; pwsh -wd C:/work/proj/x -c 'Remove-Item -Recurse -Force build'")
 
+    def test_pwsh_working_directories_are_read_once_and_bounded(self):
+        # each directory once, in the order of their last mention; the earlier reading last
+        self.assertEqual(command_guard.handed("pwsh", ["-wd", "a", "-wd", "b", "-wd", "a", "-c", "x"]),
+                         [(["x"], "b"), (["x"], "a"), (["x"], None)])
+        self.allow("pwsh " + "-wd a " * 6 + "-c Get-Date", "pwsh -wd a -wd b -wd c -wd d -c Get-Date")
+        # past MAX_WORKING_DIRECTORIES distinct ones rule 8 asks; the last ones are still judged
+        self.assertEqual(command_guard.MAX_WORKING_DIRECTORIES, 4)
+        why = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
+        for tool in ("Bash", "PowerShell"):
+            self.asked(why, "pwsh -wd a -wd b -wd c -wd d -wd e -c Get-Date", tool=tool)
+            self.deny(5, "pwsh -wd a -wd b -wd c -wd d -wd .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)
+
     def test_cmd_finds_its_switch_anywhere_in_a_word(self):
         # cmd takes /c, /k or /r wherever it is in a word, after other switches, and skips the
         # delimiters (blanks , ; =) that follow it
@@ -1039,6 +1051,21 @@ class Reparsing(Guard):
                 self.assertLess(best, 1.0, (tool, prefix, unit, best))
                 if (unit, tool) in dangerous or unit in ("cd a;", "a;"):
                     self.assertTrue(out, (tool, unit))  # never allowed
+        # many -WorkingDirectory values, the same or distinct, before a long script and a deletion
+        same, distinct = "-wd a " * 8000, "".join(f"-wd a{i} " for i in range(1500))
+        for tool, tail in (("Bash", "; rm -rf /c/Users/user"), ("PowerShell", "; Remove-Item -Recurse -Force C:\\Users\\x")):
+            for options in (same, distinct, distinct + "--% "):
+                command = "pwsh " + options + "-c "
+                command += "a " * ((99000 - len(command) - len(tail)) // 2) + tail
+                best = 9.0
+                for _ in range(3):
+                    started = time.perf_counter()
+                    rc, out = self.call_entry(command, tool=tool)
+                    best = min(best, time.perf_counter() - started)
+                self.assertEqual(rc, 0)
+                self.assertLess(best, 1.0, (tool, options[:20], best))
+                self.assertTrue(out, (tool, options[:20]))  # never allowed
+
 
 
 class GitRules(Guard):

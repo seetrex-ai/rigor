@@ -168,6 +168,10 @@ MAX_REREAD = 20_000
 # made, which is always made and counted. One script of any length the guard analyses,
 # read in its three ways, stays within it; several long scripts in one call may not.
 MAX_RESPLIT = 3 * MAX_COMMAND
+# distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
+# directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
+# 7.7.1 runs the script in the last one; the guard does not rely on which)
+MAX_WORKING_DIRECTORIES = 4
 # directories longer than this are not followed: a cd that reaches one leaves the guard
 # unsure of the directory (UNSURE), so that a chain of cd's costs no more than it reads
 MAX_DIRECTORY = 4096
@@ -1188,6 +1192,18 @@ def handed(word, args, ps=False):
                 break
     elif word in ("powershell", "pwsh"):
         script, directories = powershell_script(args)
+        # each directory once, in the order of their last mention (the script is judged in
+        # each); past MAX_WORKING_DIRECTORIES the last ones are kept and rule 8 asks. The
+        # search stops there: what comes before is never compared.
+        kept = []
+        for directory in directories[::-1]:
+            if directory not in kept:
+                kept.append(directory)
+                if len(kept) > MAX_WORKING_DIRECTORIES:
+                    CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                    kept.pop()
+                    break
+        directories = kept[::-1]
     elif word == "cmd":
         for j, a in enumerate(args):
             # /c, /k or /r (//c from Git Bash) starts the script, wherever it is in its word
