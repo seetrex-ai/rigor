@@ -592,6 +592,48 @@ class Parsing(Guard):
                    "exec -a name python run.py", "doas -u www ls", "curl x | xargs -n 1 echo",
                    "sudo -u root timeout -s KILL -k 5 60 nice -n 5 ionice -c 3 xargs -n 1 -P 4 make")
 
+    def test_intent_a_change_of_directory_read_two_ways_leaves_it_unsure(self):
+        # AD4: a cd, pushd or popd is read as earlier versions read it and by its parameters
+        # (PowerShell and cmd) or its stack turns (Bash); when the two disagree the guard is
+        # unsure of the directory. Measured: Push-Location -StackName x .. moves to .., and
+        # pushd +1 and popd +1 turn the stack of Bash.
+        self.deny(5, "Push-Location -StackName x C:\\; Remove-Item -Recurse -Force Windows",
+                  "Push-Location -Stack x ..; Remove-Item -Recurse -Force proj",
+                  "Push-Location \u2013StackName x ..; Remove-Item -Recurse -Force proj",
+                  "pushd -StackName x ..; Remove-Item -Recurse -Force proj",
+                  "Set-Location -Path:C:\\; Remove-Item -Recurse -Force Windows",
+                  "Set-Location -LiteralPath:C:\\; Remove-Item -Recurse -Force Windows",
+                  "Set-Location -ErrorAction SilentlyContinue C:\\; Remove-Item -Recurse -Force Windows",
+                  "Set-Location -ea 0 ..; Remove-Item -Recurse -Force proj",
+                  # the earlier reading still counts: here it is .., a deletion outside
+                  "Push-Location -StackName .. sub; Remove-Item -Recurse -Force build",
+                  "Push-Location C:\\Windows; Pop-Location -StackName x; Remove-Item -Recurse -Force System32",
+                  tool="PowerShell")
+        self.deny(5, "cd /c/Windows; pushd /c/work/proj; pushd +1; rm -rf System32",
+                  "pushd /c/Windows; popd +1; rm -rf System32", "pushd /c/Windows; popd -0; rm -rf System32")
+        self.allow("Set-Location -Path sub; Remove-Item -Recurse -Force build", "Set-Location -PassThru sub; Remove-Item -Recurse -Force build",
+                   "Push-Location sub; Remove-Item -Recurse -Force build; Pop-Location; Remove-Item -Recurse -Force dist",
+                   tool="PowerShell")
+        self.allow("pushd sub && rm -rf build && popd && rm -rf dist", 'cmd /c "cd /d C:\\work\\proj\\sub && rd /s /q build"',
+                   "popd; rm -rf build")
+
+    def test_ps_location(self):
+        base = os.path.join("w", "proj")
+        where = command_guard.ps_location
+        self.assertEqual(where(["sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-Path:sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-LP", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-PSPath", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-StackName", "x", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-PassThru:", "$true", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["-ev", "e", "-Verbose", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["/d", "sub"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["--", "-sub"], base), command_guard.resolve(base, "-sub"))
+        for unsure in (["-p", "sub"], ["-x", "sub"], ["-pa", "sub"]):  # -p and -pa could be -Path or -PassThru
+            self.assertEqual(where(unsure, base), command_guard.UNSURE)
+        self.assertIsNone(where([], base))
+        self.assertIsNone(where(["-StackName", "x"], base))
+
     def test_intent_cd_that_only_some_readings_have_leaves_the_directory_unsure(self):
         # Where the shell is after a command is known only when every reading of it agrees.
         # A cd behind sudo, xargs or another program is one case (the program cannot move

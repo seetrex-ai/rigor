@@ -212,6 +212,10 @@ PS_COMMON_SWITCHES = ("-verbose", "-debug", "-vb", "-db")
 PS_COMMON_VALUES = ("-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-warningvariable",
                     "-informationvariable", "-outvariable", "-outbuffer", "-pipelinevariable",
                     "-progressaction", "-ea", "-wa", "-infa", "-ev", "-wv", "-iv", "-ov", "-ob", "-pv", "-proga")
+# the parameters of Set-Location, Push-Location and Pop-Location, besides the common ones: a
+# directory (True), the name of a stack, which is none (False), or a switch (None)
+PS_LOCATION = (("-path", True), ("-literalpath", True), ("-pspath", True), ("-lp", True), ("-stackname", False),
+               ("-passthru", None))
 # what PowerShell takes as the dash of a parameter besides "-": en dash, em dash, horizontal bar
 PS_DASHES = "\u2013\u2014\u2015"
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
@@ -1296,6 +1300,66 @@ def common_parameter(word):
     return 0
 
 
+def ps_location(args, base):
+    """Where Set-Location or Push-Location (and cd and pushd in PowerShell or cmd syntax) moves
+    from base, read by its parameters (PS_LOCATION, glued with : or not, with a dash of
+    PS_DASHES, and the common ones, skipped; cmd's /d skipped): the directory, UNSURE when a
+    parameter is none of them or could be more than one, None when none is given or it is
+    unknown."""
+    i = 0
+    while i < len(args):
+        a, i = args[i], i + 1
+        word = ps_dashed(a)
+        if a.lower() == "/d":
+            continue
+        if word == "--":  # the end of the parameters
+            return resolve(base, args[i]) if i < len(args) else None
+        if len(word) < 2 or not word.startswith("-"):
+            return resolve(base, a)
+        option, colon, value = word.partition(":")
+        option = option.lower()
+        names = [(n, takes) for n, takes in PS_LOCATION if n == option] or \
+            [(n, takes) for n, takes in PS_LOCATION if n.startswith(option)]
+        if not names and common_parameter(a):
+            i += common_parameter(a) - 1
+            continue
+        if len(names) != 1 or (common_parameter(a) and names[0][0] != option):
+            return UNSURE  # a parameter the guard does not know, or that could be another
+        takes = names[0][1]
+        if takes is None:
+            i += 1 if colon and not value else 0  # -PassThru: $true
+            continue
+        given = value if colon and value else args[i] if i < len(args) else None
+        i += 0 if colon and value else 1
+        if takes:
+            return resolve(base, given) if given is not None else None
+    return None
+
+
+def chdir_moves(word, args, base, dirs, lost, ps):
+    """Where a command of CHDIR or popd and Pop-Location leaves the shell, as ("cd", "push" or
+    "pop", directory) under each reading: the reading of earlier versions (the first word
+    that is no option, cmd's /d skipped), and the parameters as PowerShell and cmd read them
+    (ps_location; Pop-Location -StackName pops another stack), or pushd and popd +N and -N in
+    Bash, which turn the stack. Readings that do not agree leave the guard unsure (see run)."""
+    if word in CHDIR:
+        how = "push" if word.startswith("push") else "cd"
+        dest = [a for a in args if not a.startswith("-") and a.lower() != "/d"]
+        moves = [(how, resolve(base, dest[0]) if dest else None)]
+        if ps:
+            moves.append((how, ps_location(args, base)))
+        elif how == "push" and any(re.fullmatch(r"[-+]\d+", a) for a in args):
+            moves.append((how, UNSURE))
+        return moves
+    moves = [("pop", UNSURE if lost else dirs[-1] if dirs else None)]
+    if ps and any(len(ps_dashed(a).partition(":")[0]) > 1 and "-stackname".startswith(ps_dashed(a).partition(":")[0].lower())
+                  for a in args):
+        moves.append(("pop", UNSURE))
+    elif not ps and any(re.fullmatch(r"[-+]\d+", a) for a in args):
+        moves.append(("pop", UNSURE))
+    return moves
+
+
 def handed(word, args, ps=False):
     """The scripts handed to a program that runs them, as (tokens, directory) pairs, or []:
     directory is where the script runs, a value of pwsh -WorkingDirectory, or None for the
@@ -1503,11 +1567,9 @@ def run(commands, cwd, base, level, ps, first=False):
                 # versions did, which took builtin for a command no rule looks at, so that no
                 # answer they gave changes (builtin cd /tmp; rm -rf Users/u from C:/ stays denied).
                 moves.add(("", base))
-            elif word in CHDIR:
-                dest = [a for a in args if not a.startswith("-") and a.lower() != "/d"]
-                moves.add(("push" if word.startswith("push") else "cd", resolve(base, dest[0]) if dest else None))
-            elif word in ("popd", "pop-location"):  # None: unknown directory, nothing is denied
-                moves.add(("pop", UNSURE if lost else dirs[-1] if dirs else None))
+            elif word in CHDIR or word in ("popd", "pop-location"):  # None: unknown directory, nothing is denied
+                for move in chdir_moves(word, args, base, dirs, lost, ps):
+                    moves.add(move)
             else:
                 outside = True
             if outside:

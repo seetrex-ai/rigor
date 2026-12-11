@@ -527,6 +527,17 @@ Smaller ones, from the same caution:
   From there on a relative deletion is denied (`sudo cd sub; rm -rf build`), until a `cd`
   to an absolute path or the end of the subshell; a path written in full is judged as
   usual.
+- A `cd`, `pushd` or `popd` is read twice: as earlier versions read it (the first word
+  that is no option is the directory) and, in PowerShell and cmd syntax, by the
+  parameters of `Set-Location`, `Push-Location` and `Pop-Location` (`-Path`, `-LiteralPath`,
+  `-StackName`, the common ones), or, in Bash, with `pushd` and `popd` `+N` and `-N`, which
+  turn the stack. When the two disagree the guard is not sure of the directory, as above:
+  `Push-Location -StackName s sub; Remove-Item -Recurse -Force build`, `Set-Location
+  -Path:sub; ...` and `pushd +1; rm -rf build` with nothing on the stack are denied. A
+  parameter the guard does not know, or an abbreviation that could be two (`-p`), leaves it
+  unsure too. `cd -`, a bare `cd`, `pushd -n` and a change of directory inside a script
+  block (`& { Set-Location .. }`, `ForEach-Object { ... }`), which persists in PowerShell,
+  are not followed.
 - A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
 - A recursive forced deletion of a drive-relative path, a drive letter with no slash after
   it (`rm -rf C:build`, `C:..`, `C:.git`), is denied by rule 5 wherever it lands: Git Bash
