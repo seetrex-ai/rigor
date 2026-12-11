@@ -678,7 +678,7 @@ class Reparsing(Guard):
 
     def test_eval_reads_the_text_it_rebuilds_from_its_words(self):
         # eval joins its words with spaces and reads that text: a word that held a space is split
-        self.deny(5, 'eval rm -rf "x /"', 'eval rm -rf "build /c/Users/me"', "eval 'rm -rf' 'C:/other/x .git'",
+        self.deny(5, 'eval rm -rf "x /"', 'eval rm -rf "build /c/Users/user"', "eval 'rm -rf' 'C:/other/x .git'",
                   "eval 'rm -rf' .git", "eval -- rm -rf /", "builtin eval rm -rf /", 'command eval rm -rf "x /"')
         self.allow('eval "$(ssh-agent -s)"', 'eval set -- "$ARGS"', 'eval "rm -rf build dist"', "eval -- echo done",
                    "eval 'rm -rf' build 'dist out'", "eval --")
@@ -756,7 +756,7 @@ class Reparsing(Guard):
                        "powershell Remove-Item -Recurse -Force dist", tool=tool)
 
     def test_cmd_reads_its_carets_and_every_form_of_its_switch(self):
-        self.deny(5, 'cmd /c "rd /s /q .gi^t"', "cmd /c rd /s /q ..^\\..^\\Users\\me", 'cmd /c"rd /s /q C:\\"',
+        self.deny(5, 'cmd /c "rd /s /q .gi^t"', "cmd /c rd /s /q ..^\\..^\\Users\\user", 'cmd /c"rd /s /q C:\\"',
                   "cmd /r rd /s /q C:\\", "cmd /R RD /S /Q C:\\", "cmd /d /k rd /s /q .gi^t", 'cmd /k"rd /s /q .git"',
                   "cmd /crd /s /q C:\\", 'cmd /c rd /s /q "x C:\\"', tool="PowerShell")
         self.deny(5, 'cmd //c "rd /s /q .gi^t"', "cmd //r rd /s /q .git", "cmd //c 'rd /s /q ^C:\\'")
@@ -793,7 +793,7 @@ class Reparsing(Guard):
         self.deny(5, "Remove-Item @p; rm -Recurse -Force C:\\", "rm -Recurse -Force C:\\; Remove-Item @p",
                   tool="PowerShell")
         self.allow("$p=@{Path='build'}; Get-ChildItem @p", "Write-Host @args", "Remove-Item -Recurse -Force build",
-                   "Remove-Item build@2x.png", tool="PowerShell")
+                   "Remove-Item icon@2x", tool="PowerShell")
         self.allow("rm -rf @p", "rm -f @p")
 
     def test_intent_unreadable_powershell_forms_are_asked_never_allowed(self):
@@ -818,7 +818,7 @@ class Reparsing(Guard):
         self.deny(5, 'eval rm -rf "a;b" /', "eval rm -rf / 'a b'")
         self.deny(3, 'eval "git push -f"', "eval git push '-f'")
         self.deny(5, 'powershell -Command Remove-Item -Recurse -Force "x C:\\"', 'cmd /c "rd /s /q .gi^t"',
-                  "cmd /c rd /s /q ..^\\..^\\Users\\me", "powershell Remove-Item -Recurse -Force C:\\",
+                  "cmd /c rd /s /q ..^\\..^\\Users\\user", "powershell Remove-Item -Recurse -Force C:\\",
                   "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'", tool="PowerShell")
 
     def test_scenario_cleanup_through_cmd_and_powershell_from_both_tools(self):
@@ -1441,11 +1441,11 @@ class Deletion(Guard):
         self.assertEqual(reason, self.DRIVE_REASON.format(target), command)
 
     def test_drive_relative_targets_denied(self):
-        # Git Bash reads C:\.git as C:.git and C:\Users\me as C:Usersme; C:x is resolved against the
+        # Git Bash reads C:\.git as C:.git and C:\Users\user as C:Usersuser; C:x is resolved against the
         # root of the drive by MSYS and against the drive's current directory by Windows programs
         for command, target in (("rm -rf C:..", "C:.."), ("rm -rf C:.", "C:."), ("rm -rf C:.git", "C:.git"),
                                 ("rm -rf C:\\.git", "C:.git"), ("rm -rf C:\\..", "C:.."),
-                                ("rm -rf C:\\Users\\me", "C:Usersme"), ("rm -rf C:build", "C:build"), ("rm -rf D:x", "D:x"),
+                                ("rm -rf C:\\Users\\user", "C:Usersuser"), ("rm -rf C:build", "C:build"), ("rm -rf D:x", "D:x"),
                                 ("rm -rf build C:x", "C:x"), ('rm -rf "C:$DIR"', "C:$DIR")):
             self.drive_reason(command, target)
         self.drive_reason("Remove-Item C:.. -Recurse -Force", "C:..", tool="PowerShell")
