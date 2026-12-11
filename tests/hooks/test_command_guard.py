@@ -952,6 +952,10 @@ class Reparsing(Guard):
         self.deny(5, 'pwsh " -c" --% Remove-Item -Recurse -Force C:\\', tool="PowerShell")
         # the trimmed reading is one level deeper, as the reading it repeats
         self.unanalysed("it nests more than 5 shells", 'eval eval eval eval eval pwsh " -c" "rm -rf /"')
+        deep = "pwsh ' -c' 'Remove-Item -Recurse -Force C:\\'"
+        for _ in range(4):  # bash -c keeps the word " -c" as it is: only the trimmed reading finds it
+            deep = "bash -c '" + deep.replace("'", "'\\''") + "'"
+        self.deny(5, deep)
         # 5.1 compares option names in ASCII: the Kelvin sign is no k there
         self.deny(5, 'powershell -wor\u212a "x;Remove-Item -Recurse -Force C:\\"',
                   'powershell -NoProfile -\u212a "x;Remove-Item -Recurse -Force C:\\"')
@@ -985,6 +989,10 @@ class Reparsing(Guard):
     def test_scenario_windows_powershell_runs_its_script_where_it_is_started(self):
         # 5.1 takes -WorkingDirectory and does nothing with it: the script runs in the directory
         # of the command, also when it is not the project
+        # after a directory the guard cannot follow, it is not sure of the directory
+        self.deny(5, 'cd "$X"; powershell -SettingsFile "x;Remove-Item -Recurse -Force sub"')
+        self.deny(5, 'Set-Location $X; powershell /SettingsFile "x;Remove-Item -Recurse -Force sub"', tool="PowerShell")
+        self.allow('cd "$X"; powershell -SettingsFile "x;Get-Date"')
         self.deny(5, 'cd C:/ ; powershell -NoProfile -wd C:/work/proj/a "Remove-Item -Recurse -Force Users"',
                   'cd C:/ ; powershell "-x;Remove-Item -Recurse -Force Users;" -wd C:/work/proj/a',
                   "powershell -wd C:/work/proj/sub -c 'Remove-Item -Recurse -Force ../../other'")

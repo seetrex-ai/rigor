@@ -1501,7 +1501,7 @@ def run(commands, cwd, base, level, ps, first=False):
                     if script is UNREADABLE:
                         CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
                     elif script and (script, None) not in inner:
-                        CALL.setdefault("later", []).append((script, base, level))
+                        CALL.setdefault("later", []).append((script, UNSURE if base is None else base, level))
             if inner and level >= MAX_NESTING:
                 CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             elif inner:

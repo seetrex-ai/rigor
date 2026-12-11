@@ -253,7 +253,9 @@ How the guard reads a command, for every rule:
     them too (and does not skip an empty word), and a line of `powershell` or `pwsh` is also
     read with its words so trimmed, at the end of the call as the reading of 5.1 below. 5.1 takes the value of
     `-WorkingDirectory` and does
-    nothing with it: this script is judged in the directory of the command. It is read once
+    nothing with it: this script is judged in the directory of the command (and when the guard
+    cannot follow that directory, after `cd "$X"`, it is not sure of it, and a relative
+    deletion is denied, as in the other scripts handed on). It is read once
     every other reading of the call is made, so it takes no part of the budget of
     `MAX_RESPLIT` from them, and it can only add a denial or a question. `pwsh` is read as
     PowerShell 7 alone (`pwsh -SettingsFile 'x;...'` reads that text as a file). A function
