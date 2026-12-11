@@ -443,6 +443,12 @@ Downloaded code that rule 6 lets through:
   (`$(cd /tmp; curl ...)`).
 - `curl x | source /dev/stdin`, a download to a file that is then run, and a downloader
   that is not `curl`, `wget`, `iwr`, `irm`, `Invoke-WebRequest` or `Invoke-RestMethod`.
+- `curl x | pwsh -c '$input | iex'`: a script that runs its input itself. Whether
+  `powershell` and `pwsh` run their input is read by their own option tables (that of 5.1
+  too for `powershell`; the line as written, trimmed and, with the Bash tool, as Git Bash
+  hands it over): `-Command -`, `-File -`, a first word `-` that is no option, or no script
+  at all. A pipe into `powershell -SettingsFile x -` is denied by the table of `pwsh`,
+  where 5.1 runs no input (a false denial).
 
 Git commands that discard work and are allowed today, without a question:
 

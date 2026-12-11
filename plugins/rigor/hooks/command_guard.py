@@ -1119,6 +1119,33 @@ def runs(word, args):
     return "stdin", ""
 
 
+def interpreter_runs(word, args, ps=False):
+    """What an interpreter executes under each reading of its command line, each as runs()
+    gives it. For powershell and pwsh: the line as it is written, as Git Bash hands it over
+    (unless ps) and with its words trimmed, each read by the option table of pwsh and, for
+    powershell, of Windows PowerShell 5.1 too. A script that is "-" (-Command -, or the
+    first word that is no option), a -File that is "-" or has no value, and a line with no
+    script read the input; a script that is a process substitution is that file (its path,
+    which begins with /, is read as no option: Git Bash hands pwsh a Windows path)."""
+    out = [runs(word, args)] if interpreter(word) else []
+    if word in ("powershell", "pwsh"):
+        args = ["<(" if a == PROCSUB else a for a in args]
+        passed = args if ps else git_bash_line(args)
+        for line in (args, passed, [a.strip(PS_BLANKS) for a in args], [a.strip(PS_BLANKS) for a in passed]):
+            for windows in ((False, True) if word == "powershell" else (False,)):
+                files = []
+                script = windows_powershell_script(line, files) if windows else powershell_script(line, files)[0]
+                if script is UNREADABLE:
+                    out.append(("code", ""))
+                elif script:
+                    out.append(("stdin", "") if script[0].strip(PS_BLANKS) == "-" else
+                               ("file", PROCSUB) if script[0] == "<(" else ("code", ""))
+                else:
+                    out.append(("stdin", "") if not files or files[0].strip(PS_BLANKS) == "-" else
+                               ("file", PROCSUB if files[0] == "<(" else files[0]))
+    return out
+
+
 def interpreter(word):
     return word in SHELLS or word in INTERPRETERS
 
@@ -1136,14 +1163,15 @@ def ps_option(word):
     return option if option.startswith("-") and len(option) > 1 else ""
 
 
-def powershell_script(args):
+def powershell_script(args, files=None):
     """The script of a powershell or pwsh command line, as its words ([] for none: a -File,
     or only options; UNREADABLE for an encoded command), the values of its
     -WorkingDirectory options, the directory the script runs in, and the words from its
     first switch on ([] for none). A switch is an option that takes no value and is not
     -Command, -File or an encoded command: Windows PowerShell 5.1 starts the command at an
     unknown one (powershell "-x;Remove-Item ..." runs Remove-Item), so the words from the
-    first switch on are also read as a command, which can only add a denial."""
+    first switch on are also read as a command, which can only add a denial. files: a list
+    the value of -File is put in ("-" when it has none)."""
     value, directories, switched = "", [], None
     for j, a in enumerate(args):
         if value:  # the value of the option before
@@ -1161,6 +1189,8 @@ def powershell_script(args):
         if "-command".startswith(option):
             return args[j + 1:], directories, switched or []  # the rest of the command line is the script
         if "-file".startswith(option):
+            if files is not None:
+                files.append(args[j + 1] if j + 1 < len(args) else "-")
             return [], directories, switched or []
         if option == "-wd" or (len(option) > 2 and "-workingdirectory".startswith(option)):
             value = "-workingdirectory"
@@ -1195,13 +1225,14 @@ def ps51_option(word):
     return option if option.startswith("-") and len(option) > 1 else ""
 
 
-def windows_powershell_script(args):
+def windows_powershell_script(args, files=None):
     """The script of a powershell command line as Windows PowerShell 5.1 reads it (see
     PS51_VALUE_OPTIONS), as its words ([] for none: a -File, or only options; UNREADABLE for
     an encoded command). 5.1 runs it in the directory of the command: it takes the value of
     -WorkingDirectory and does nothing with it. Each word is read trimmed of PS_BLANKS, and
     an empty one is skipped, as 5.1 does; -Version and -PSConsoleFile, written with one
-    dash as the first word as it is given, take the next word."""
+    dash as the first word as it is given, take the next word. files: as for
+    powershell_script."""
     first = ascii_lower(ps_dashed(args[0])) if args else ""
     value = False
     for j, a in enumerate(args):
@@ -1221,6 +1252,8 @@ def windows_powershell_script(args):
         if "-command".startswith(option):
             return args[j + 1:]
         if "-file".startswith(option):
+            if files is not None:
+                files.append(args[j + 1] if j + 1 < len(args) else "-")
             return []
         if option in PS51_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
                                              for long, shortest in PS51_VALUE_OPTIONS):
@@ -1450,9 +1483,9 @@ def run(commands, cwd, base, level, ps, first=False):
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
                     break
             args = toks[start + 1:]
-            piped = fed and (word in EVALUATORS or (interpreter(word) and runs(word, args)[0] == "stdin"))
+            piped = fed and (word in EVALUATORS or ("stdin", "") in interpreter_runs(word, args, ps))
             wrapped = word in DOWNLOADERS and any(  # bash <(curl ..), iex (irm ..), eval $(curl ..)
-                (sep == "<(" and interpreter(before) and runs(before, given) == ("file", PROCSUB))
+                (sep == "<(" and ("file", PROCSUB) in interpreter_runs(before, given, ps))
                 or (sep == "<(" and before in SOURCERS and given[:1] == [PROCSUB])
                 or (sep in ("(", "$(") and before in ("eval",) + EVALUATORS)
                 or (sep == "$(" and before == "$")  # $(curl ..) as the command itself: its output is run
