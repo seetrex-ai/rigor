@@ -167,7 +167,10 @@ MAX_REREAD = 20_000
 # not made (rule 8 asks), except the one reading of each script that earlier versions
 # made, which is always made and counted. One script of any length the guard analyses,
 # read in its three ways in one directory, stays within it; several long scripts in one
-# call may not, nor one long script judged in several -WorkingDirectory values.
+# call may not, nor one long script judged in several -WorkingDirectory values, nor the
+# readings made at the end of the call (run_later: a powershell line read as Windows
+# PowerShell 5.1 does, a powershell or pwsh line read with its words trimmed), which come
+# last and may find it spent.
 MAX_RESPLIT = 3 * MAX_COMMAND
 # distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
 # directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
@@ -1315,13 +1318,6 @@ def handed(word, args, ps=False):
     if word in ("powershell", "pwsh") and switched:
         # the words from the first switch on, read as a command too (see powershell_script)
         pairs += [(switched, directory) for directory in directories or [None] if (switched, directory) not in pairs]
-    if word in ("powershell", "pwsh"):
-        # .NET trims each word of the command line (" -c" is -c): the line is also read so (an
-        # extra reading, which can only add a denial; 5.1 also skips an empty word, which its
-        # own reading does)
-        trimmed = [a.strip(PS_BLANKS) for a in args]
-        if trimmed != args:
-            pairs += [pair for pair in handed(word, trimmed, ps) if pair not in pairs]
     if ps and word in ("cmd", "powershell", "pwsh") and "--%" in args:
         # PowerShell hands what follows its stop-parsing token --% to the program as it is:
         # the command line is read without the first such token too (an extra reading; ps is
@@ -1475,6 +1471,17 @@ def run(commands, cwd, base, level, ps, first=False):
             earlier = first_read(word, args) if first else []
             if earlier:
                 inner = [(earlier, None)] + [pair for pair in inner if pair != (earlier, None)]
+            if word in ("powershell", "pwsh") and [a.strip(PS_BLANKS) for a in args] != args:
+                # .NET trims each word of the command line (" -c" is -c): the line is also read so,
+                # once every other reading of the call is made (run_later), so that it takes no
+                # part of the budgets from them (5.1 also skips an empty word, which its own
+                # reading below does)
+                for script, where in handed(word, [a.strip(PS_BLANKS) for a in args], ps):
+                    if script is UNREADABLE:
+                        CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
+                    elif (script, where) not in inner:
+                        here = base if where is None else resolve(base, where)
+                        CALL.setdefault("later", []).append((script, UNSURE if here is None else here, level))
             if word == "powershell":
                 # Windows PowerShell 5.1 reads its command line by its own table: its script is read
                 # too, in the directory of the command, once every other reading of the call is made

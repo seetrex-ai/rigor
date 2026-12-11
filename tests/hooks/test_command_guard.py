@@ -937,6 +937,26 @@ class Reparsing(Guard):
                       'powershell -NoProfile "-ep " Bypass "Remove-Item -Recurse -Force C:\\"', tool=tool)
             self.deny(3, 'powershell "" -wd x "git push --force origin main"', tool=tool)
             self.allow('powershell " -c" Get-Date', 'pwsh "" -NoProfile -c Get-Date', tool=tool)
+            # every blank .NET trims, before the word and after it (measured on 5.1 and pwsh 7)
+            for blank in "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" \
+                         "\u2028\u2029\u202f\u205f\u3000":
+                for name in ("powershell", "pwsh"):
+                    self.deny(5, f'{name} -NoProfile "{blank}-c" "Remove-Item -Recurse -Force C:\\"',
+                              f"{name} -NoProfile '-wd{blank}' .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)
+            self.unanalysed(self.ENCODED, 'pwsh -NoProfile " -ec" VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAB4AA==', tool=tool)
+            self.deny(5, "powershell \" -wd\" .. -c 'Remove-Item -Recurse -Force proj'",
+                      "pwsh -NoProfile '-c\u00a0' 'Remove-Item -Recurse -Force C:\\'", tool=tool)
+
+    def test_intent_the_trimmed_reading_takes_nothing_from_the_others(self):
+        # the line read with its words trimmed is read at the end of the call too, so that it
+        # takes no part of MAX_RESPLIT or MAX_REREAD from the readings that denied without it
+        unit = "'a b c d e f g h ' "
+        command = "pwsh -c " + unit * 3800 + "; pwsh -wd .. -c 'Remove-Item -Recurse -Force proj; #"
+        command += "p" * (99000 - len(command)) + "'"
+        self.assertLess(len(command), command_guard.MAX_COMMAND)
+        self.deny(5, command)
+        self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
+                  "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 
     def test_intent_the_windows_powershell_reading_takes_nothing_from_the_others(self):
         # AD2: the reading of powershell as 5.1 is made once every other reading of the call is
