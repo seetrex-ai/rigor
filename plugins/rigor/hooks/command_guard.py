@@ -172,6 +172,13 @@ PS_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdire
                     ("-inputformat", 4), ("-configurationname", 4), ("-configurationfile", 4),
                     ("-custompipename", 3), ("-settingsfile", 3), ("-psconsolefile", 3), ("-version", 2))
 PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
+# PowerShell's common parameters, which Invoke-Expression takes before its script: the
+# switches, then those whose value is the next word (or glued to them: -ea:0), each with
+# its alias (see common_parameter)
+PS_COMMON_SWITCHES = ("-verbose", "-debug", "-vb", "-db")
+PS_COMMON_VALUES = ("-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-warningvariable",
+                    "-informationvariable", "-outvariable", "-outbuffer", "-pipelinevariable",
+                    "-ea", "-wa", "-infa", "-ev", "-wv", "-iv", "-ov", "-ob", "-pv")
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word
@@ -1116,6 +1123,20 @@ def powershell_script(args):
     return []
 
 
+def common_parameter(word):
+    """How many words a PowerShell common parameter written as word takes, itself included
+    (1 for a switch or a value glued to it, -ea:0; 2 when its value is the next word), or 0
+    when word is none. Any beginning of a name counts, as PowerShell takes it."""
+    option, colon, _ = word.lower().partition(":")
+    if len(option) < 2 or not option.startswith("-"):
+        return 0
+    if any(name.startswith(option) for name in PS_COMMON_SWITCHES):
+        return 1
+    if any(name.startswith(option) for name in PS_COMMON_VALUES):
+        return 1 if colon else 2
+    return 0
+
+
 def nested(word, args, ps=False):
     """The scripts handed to a program that runs them, each as its tokens, or []; UNREADABLE
     among them for one the guard cannot read. ps: the command is read in PowerShell syntax."""
@@ -1132,12 +1153,21 @@ def nested(word, args, ps=False):
         rest = rest[1:] if rest[:1] == ["--"] else rest
         # trap SCRIPT SIGNAL...: with one argument, or "-" or "" as the first, it resets
         script = rest[:1] if len(rest) > 1 and rest[0] not in ("-", "") else []
-    elif word in EVALUATORS:  # Invoke-Expression -Command TEXT, or -Command:TEXT
-        option, colon, rest = args[0].partition(":") if args else ("", "", "")
-        if len(option) > 1 and "-command".startswith(option.lower()):
-            script = ([rest] if rest else []) + args[1:] if colon else args[1:]
-        else:
-            script = args
+    elif word in EVALUATORS:
+        # Invoke-Expression [common parameters] [-Command] TEXT, or -Command:TEXT: the common
+        # parameters (-Verbose, -ErrorAction 0, -ov:x) and -Command are no part of the script
+        script = args
+        while script:
+            option, colon, rest = script[0].partition(":")
+            if len(option) > 1 and "-command".startswith(option.lower()):
+                if colon and rest:
+                    script = [rest] + script[1:]
+                    break
+                script = script[1:]
+            elif common_parameter(script[0]):
+                script = script[common_parameter(script[0]):]
+            else:
+                break
     elif word in ("powershell", "pwsh"):
         script = powershell_script(args)
     elif word == "cmd":

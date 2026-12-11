@@ -799,6 +799,22 @@ class Reparsing(Guard):
         self.allow("Invoke-Expression -Command 'Get-Date'", "iex 'Get-Date'", "iex -Command:'Get-Date'", "iex -Command:",
                    "iex -Command: 'Get-Date'", tool="PowerShell")
 
+    def test_invoke_expression_common_parameters_are_not_the_script(self):
+        # PowerShell's common parameters (any beginning of their names, their aliases, a value
+        # glued with a colon) come before the script, which is the first other word or -Command
+        self.deny(5, "Invoke-Expression -Verbose -Command 'Remove-Item -Recurse -Force C:\\'",
+                  "iex -ErrorAction Stop 'Remove-Item -Recurse -Force C:\\'", 'iex -ea 0 "Remove-Item -Recurse -Force .git"',
+                  'Invoke-Expression -OutVariable o "Remove-Item -Recurse -Force .git"',
+                  "iex -ea:0 -vb -Command:'Remove-Item -Recurse -Force .git'",
+                  "iex -Command -Verbose 'Remove-Item -Recurse -Force .git'", "iex -Debug -wa 0 -infa 0 'rm -r -fo .git'",
+                  "iex -ev e -wv w -iv i -ob 1 -pv p 'Remove-Item -Recurse -Force .git'",
+                  "iex -Verb -ErrorA 0 -OutVar o 'Remove-Item -Recurse -Force .git'", tool="PowerShell")
+        self.deny(5, "powershell -c \"iex -Verbose 'Remove-Item -Recurse -Force C:\\'\"")
+        self.allow("iex -Verbose 'Get-Date'", "iex -ea 0 'Remove-Item -Recurse -Force build'", "iex -ov o -Command Get-Date",
+                   tool="PowerShell")
+        self.assertEqual(command_guard.nested("iex", ["-ea", "0", "-vb", "x"]), [["x"]])
+        self.assertEqual(command_guard.nested("iex", ["-ea:0", "-Command:y", "z"]), [["y", "z"]])
+
     def test_cmd_finds_its_switch_anywhere_in_a_word(self):
         # cmd takes /c, /k or /r wherever it is in a word, after other switches, and skips the
         # delimiters (blanks , ; =) that follow it
