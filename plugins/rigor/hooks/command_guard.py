@@ -23,9 +23,11 @@ Rules (numbers appear in every reason):
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
 It catches common accidents and obvious hostile commands. It is not a sandbox.
-A script handed to a program that reads it again (eval, trap, cmd, PowerShell) is read
-in every way the guard cannot rule out: as the guard has its words, and as the text the
-program rebuilds from them. An extra reading can only add a denial.
+A script handed to a program that reads it again (eval, trap, cmd, PowerShell) is read as
+the guard has its words and, for eval, cmd, powershell, pwsh and Invoke-Expression, as the
+text the program rebuilds by joining them with spaces, split again; for cmd, also with
+every ^ dropped. These readings approximate each program's own parser and do not replace
+it (KNOWN_GAPS.md lists what they miss). An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
 
