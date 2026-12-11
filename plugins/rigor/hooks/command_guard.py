@@ -169,8 +169,9 @@ MAX_REREAD = 20_000
 # read in its three ways in one directory, stays within it; several long scripts in one
 # call may not, nor one long script judged in several -WorkingDirectory values, nor the
 # readings made at the end of the call (run_later: a powershell line read as Windows
-# PowerShell 5.1 does, a powershell or pwsh line read with its words trimmed), which come
-# last and may find it spent.
+# PowerShell 5.1 does, a powershell or pwsh line read with its words trimmed, and after
+# them the line of cmd, powershell or pwsh as Git Bash hands it over), which come last and
+# may find it spent.
 MAX_RESPLIT = 3 * MAX_COMMAND
 # distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
 # directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
@@ -1519,22 +1520,31 @@ def script_readings(word, script, sub, base, level, first=False):
 
 
 def arguments_move(commands):
-    """For each command of commands, read in PowerShell or cmd syntax, whether its arguments
-    change the directory before it runs: a group that follows it one level deeper, opened by
-    ( or $( (Remove-Item -Recurse -Force $(Set-Location ..) proj), holds a cd, pushd or popd,
-    at any depth inside. One pass from the end: changed[d] says whether the commands read
-    since the last one above depth d hold one."""
-    out, changed = [False for _ in commands], []
+    """For each command of commands, read in PowerShell or cmd syntax, whether the directory
+    may change before it runs: a group that follows it one level deeper, opened by ( or $(
+    (Remove-Item -Recurse -Force proj -ea $(Set-Location ..; 'Stop')), holds at any depth
+    inside a command with a word that names a cd, pushd or popd, wherever the word stands
+    (behind if, {, $null = or a dot as well: a word it cannot place counts); or such a group
+    is in the arguments of a later command of its pipeline, which PowerShell evaluates before
+    the pipeline starts (Remove-Item -Recurse -Force proj | Write-Output $(Set-Location ..)).
+    One pass from the end: changed[d] says whether the commands read since the last one
+    above depth d hold such a word, piped[d] whether the later commands of the pipeline at
+    depth d have such arguments."""
+    out, changed, piped = [False for _ in commands], [], []
     for i in range(len(commands) - 1, -1, -1):
         sep, toks, ins, depth = commands[i]
         inside = any(changed[depth + 1:])
         del changed[depth + 1:]
+        del piped[depth + 1:]
         while len(changed) <= depth:
             changed.append(False)
+        while len(piped) <= depth:
+            piped.append(False)
         follows = commands[i + 1] if i + 1 < len(commands) else None
-        out[i] = inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")
-        word = name(toks[0]) if toks else ""
-        changed[depth] = changed[depth] or inside or word in CHDIR or word in ("popd", "pop-location")
+        out[i] = (inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")) or piped[depth]
+        piped[depth] = out[i] and sep == "|"
+        moving = any(name(t) in CHDIR or name(t) in ("popd", "pop-location") for t in toks)
+        changed[depth] = changed[depth] or inside or moving
     return out
 
 
@@ -1617,14 +1627,17 @@ def run(commands, cwd, base, level, ps, first=False):
                 # .NET trims each word of the command line (" -c" is -c): the line is also read so.
                 # These readings are made once every other reading of the call is made (run_later),
                 # so that they take no part of the budgets from them (5.1 also skips an empty word,
-                # which its own reading below does)
+                # which its own reading below does); the readings of the line as Git Bash hands it
+                # over are made last of all, so that they take nothing from the readings of the
+                # line as given, of this command or of a later one
+                queue = CALL.setdefault("later" if line is args else "last", [])
                 for given in ([line] if line is not args else []) + ([trimmed] if trimmed != line else []):
                     for script, where in handed(word, given, ps):
                         if script is UNREADABLE:
                             CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
                         elif (script, where) not in inner:
                             here = base if where is None else resolve(base, where)
-                            CALL.setdefault("later", []).append((word, script, UNSURE if here is None else here, level))
+                            queue.append((word, script, UNSURE if here is None else here, level))
                 if word == "powershell":
                     # Windows PowerShell 5.1 reads its command line by its own table: its script is
                     # read too, in the directory of the command, at the end of the call as above.
@@ -1635,7 +1648,7 @@ def run(commands, cwd, base, level, ps, first=False):
                         if script is UNREADABLE:
                             CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
                         elif script and (script, None) not in inner:
-                            CALL.setdefault("later", []).append((word, script, UNSURE if base is None else base, level))
+                            queue.append((word, script, UNSURE if base is None else base, level))
             if inner and level >= MAX_NESTING:
                 CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             elif inner:
@@ -1670,12 +1683,14 @@ def run(commands, cwd, base, level, ps, first=False):
 
 
 def run_later(cwd):
-    """Read the scripts run() left for the end of the call (CALL["later"]): each as the program
-    that runs it reads it (cmd, powershell or pwsh: in PowerShell syntax), in the directory it
-    was left with, one level deeper. A script read here may leave another: it is read too."""
-    later = CALL.setdefault("later", [])
-    while later:
-        word, script, base, level = later.pop(0)
+    """Read the scripts run() left for the end of the call: each as the program that runs it
+    reads it (cmd, powershell or pwsh: in PowerShell syntax), in the directory it was left with,
+    one level deeper. A script read here may leave another: it is read too. Those of
+    CALL["later"] are read first, then those of CALL["last"] (the line as Git Bash hands it
+    over), each taken only while CALL["later"] is empty."""
+    later, last = CALL.setdefault("later", []), CALL.setdefault("last", [])
+    while later or last:
+        word, script, base, level = (later or last).pop(0)
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             continue
