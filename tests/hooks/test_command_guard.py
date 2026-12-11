@@ -819,6 +819,19 @@ class Reparsing(Guard):
                    tool="PowerShell")
         self.assertEqual(command_guard.nested("iex", ["-ea", "0", "-vb", "x"]), [["x"]])
         self.assertEqual(command_guard.nested("iex", ["-ea:0", "-Command:y", "z"]), [["y", "z"]])
+        # a colon then a space gives the value as the next word, to a switch too (-Verbose: $true);
+        # -ProgressAction (PowerShell 7.4) is one; an en dash, an em dash or a horizontal bar is a dash
+        self.deny(5, "iex -ea: 0 'Remove-Item -Recurse -Force .git'", "iex -Verbose: $true 'Remove-Item -Recurse -Force .git'",
+                  "Invoke-Expression -ErrorAction: Stop -Command 'Remove-Item -Recurse -Force C:\\'",
+                  "iex -OutVariable: o 'Remove-Item -Recurse -Force .git'",
+                  "iex -ProgressAction 0 'Remove-Item -Recurse -Force .git'", "iex -proga:0 'Remove-Item -Recurse -Force .git'",
+                  "iex \u2013Verbose 'Remove-Item -Recurse -Force .git'", "iex \u2014ea 0 'Remove-Item -Recurse -Force .git'",
+                  "iex \u2015Command 'Remove-Item -Recurse -Force .git'", tool="PowerShell")
+        self.deny(5, "pwsh -c \"iex -ea: 0 'Remove-Item -Recurse -Force .git'\"",
+                  "pwsh -c \"iex -ProgressAction 0 'Remove-Item -Recurse -Force C:\\'\"")
+        self.allow("iex -Verbose:$true 'Get-Date'", "iex -ea: 0 'Get-Date'", "iex -proga 0 Get-Date", tool="PowerShell")
+        for words in (["-ea:", "0", "x"], ["-Verbose:", "$true", "x"], ["\u2013vb", "x"], ["-proga", "0", "x"]):
+            self.assertEqual(command_guard.nested("iex", words), [["x"]], words)
 
     def test_pwsh_script_runs_in_its_working_directory(self):
         # pwsh -WorkingDirectory DIR runs its script in DIR, as after cd DIR
@@ -1065,7 +1078,6 @@ class Reparsing(Guard):
                 self.assertEqual(rc, 0)
                 self.assertLess(best, 1.0, (tool, options[:20], best))
                 self.assertTrue(out, (tool, options[:20]))  # never allowed
-
 
 
 class GitRules(Guard):

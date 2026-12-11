@@ -189,7 +189,9 @@ PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
 PS_COMMON_SWITCHES = ("-verbose", "-debug", "-vb", "-db")
 PS_COMMON_VALUES = ("-erroraction", "-warningaction", "-informationaction", "-errorvariable", "-warningvariable",
                     "-informationvariable", "-outvariable", "-outbuffer", "-pipelinevariable",
-                    "-ea", "-wa", "-infa", "-ev", "-wv", "-iv", "-ov", "-ob", "-pv")
+                    "-progressaction", "-ea", "-wa", "-infa", "-ev", "-wv", "-iv", "-ov", "-ob", "-pv", "-proga")
+# what PowerShell takes as the dash of a parameter besides "-": en dash, em dash, horizontal bar
+PS_DASHES = "\u2013\u2014\u2015"
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word ($x
@@ -1143,17 +1145,24 @@ def powershell_script(args):
     return [], directories
 
 
+def ps_dashed(word):
+    """word with a leading dash PowerShell accepts for a parameter (PS_DASHES) read as "-"."""
+    return "-" + word[1:] if word[:1] in PS_DASHES else word
+
+
 def common_parameter(word):
     """How many words a PowerShell common parameter written as word takes, itself included
-    (1 for a switch or a value glued to it, -ea:0; 2 when its value is the next word), or 0
-    when word is none. Any beginning of a name counts, as PowerShell takes it."""
-    option, colon, _ = word.lower().partition(":")
+    (1 for a switch or a value glued to it, -ea:0; 2 when its value is the next word, -ea 0
+    or -ea: 0, and for a switch given its value after a colon and a space, -Verbose: $true),
+    or 0 when word is none. Any beginning of a name counts, as PowerShell takes it, and so
+    does a dash of PS_DASHES."""
+    option, colon, value = ps_dashed(word).lower().partition(":")
     if len(option) < 2 or not option.startswith("-"):
         return 0
     if any(name.startswith(option) for name in PS_COMMON_SWITCHES):
-        return 1
+        return 2 if colon and not value else 1
     if any(name.startswith(option) for name in PS_COMMON_VALUES):
-        return 1 if colon else 2
+        return 1 if colon and value else 2
     return 0
 
 
@@ -1178,18 +1187,20 @@ def handed(word, args, ps=False):
     elif word in EVALUATORS:
         # Invoke-Expression [common parameters] [-Command] TEXT, or -Command:TEXT: the common
         # parameters (-Verbose, -ErrorAction 0, -ov:x) and -Command are no part of the script
-        script = args
-        while script:
-            option, colon, rest = script[0].partition(":")
+        i, glued = 0, []
+        while i < len(args):
+            option, colon, rest = ps_dashed(args[i]).partition(":")
             if len(option) > 1 and "-command".startswith(option.lower()):
                 if colon and rest:
-                    script = [rest] + script[1:]
+                    glued = [rest]
+                    i += 1
                     break
-                script = script[1:]
-            elif common_parameter(script[0]):
-                script = script[common_parameter(script[0]):]
+                i += 1
+            elif common_parameter(args[i]):
+                i += common_parameter(args[i])
             else:
                 break
+        script = glued + args[i:]
     elif word in ("powershell", "pwsh"):
         script, directories = powershell_script(args)
         # each directory once, in the order of their last mention (the script is judged in
