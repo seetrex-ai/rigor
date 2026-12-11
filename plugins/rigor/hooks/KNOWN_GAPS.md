@@ -52,14 +52,24 @@ failures has not been verified by running them.
   An ordinary command line reads nothing again (in `sudo -u www ls` the other reading
   starts at `www`, which no rule looks at); it takes a command built for it, such as
   `sudo -u git -u git ...` three hundred times.
-- **More text split again than the guard follows** (`MAX_RESPLIT`, four times
-  `MAX_COMMAND`: 400 000 characters). A script handed to `eval`, `cmd` or PowerShell is also
-  read as the text the program rebuilds from it (see "Scripts read again" below), and that
-  text is split again. Past 400 000 characters split again in one call, the remaining
-  rebuilt texts are not read; the script as the guard has its words always is. The two
-  extra readings of a script of any length the guard analyses stay below the limit; it
-  takes scripts nested inside one another, such as `eval` inside `eval` inside `eval`,
-  each of whose levels is read in more than one way.
+- **More script text than the guard reads in one call** (`MAX_RESPLIT`, three times
+  `MAX_COMMAND`: 300 000 characters). Every reading of every script handed to a shell,
+  `eval`, `trap`, `cmd` or PowerShell, at any depth, is counted, the first reading of each
+  script included. A command line can hand on several scripts (`cmd /r x /c y` reads the
+  words after `/r` and, as earlier versions did, those after `/c`; `powershell x -c y`
+  reads the implicit command and the words after `-c`; with the PowerShell tool, the line
+  is also read without `--%`), and each is read up to three ways (see "Scripts read
+  again" below). A script read already in the call, in the same directory and syntax, is
+  not read again from as deep or deeper, and a reading that gives the same commands as
+  another reading of the same script is not counted. Past 300 000 characters the remaining
+  readings are not made, except the one reading of each script that earlier versions of
+  the guard made, which is always made (and counted), so that no denial they gave is
+  lost. One script of any length the guard analyses, read in its three ways, stays within
+  the limit; several long scripts in one call may not, such as `eval` inside `eval` of
+  words that are read again, or `pwsh`, `cmd` and `--%` inside one another, each of whose
+  levels hands on more than one script. With it, the slowest command of 100 000 characters
+  measured takes under a second, where without it one took over 30 seconds, past the
+  timeout of the hook.
 - **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
   `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
   `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
@@ -168,8 +178,9 @@ How the guard reads a command, for every rule:
   them with spaces, split again; the script of `cmd` also with every `^` dropped. These
   readings approximate each program's own parser and do not replace it: what they miss is
   listed below, under "What the readings miss". An extra reading can only add a denial. A
-  reading the same as one already made is not made again, and each deletion target is
-  judged once in a call, whatever the number of readings that repeat it. How each
+  reading the same as one already made in the call, in the same directory and syntax and
+  from as deep or shallower, is not made again, and each deletion target is judged once
+  per directory in a call, whatever the number of readings that repeat it. How each
   program's script is found:
   - `eval`: its arguments, after a first `--`. `builtin` is read as a wrapper, so
     `builtin eval` is the same.
@@ -195,12 +206,23 @@ How the guard reads a command, for every rule:
     `-SettingsFile`, `-PSConsoleFile`, `-Version`, by their abbreviations, and `-ep`, `-wd`,
     `-of`, `-if`) are skipped with their value, and the first word that is no option starts
     the script, since `-Command` is the default of `powershell` (`pwsh` takes that word as
-    a `-File`; reading it as a command can only add a denial). An encoded command is not
-    read (rule 8). What earlier versions read, the words after the first `/c` or `/k`
-    given to cmd or after the first abbreviation of `-Command` wherever it is, is read too,
-    so that no denial they made is lost.
-  - `Invoke-Expression` and `iex`: their arguments, after a leading abbreviation of
-    `-Command`; with `-Command:TEXT` (or `-c:TEXT`), the rest of that word is the script.
+    a `-File`; reading it as a command can only add a denial). The value of
+    `-WorkingDirectory` (`-wd`, and abbreviations from `-wo`) is where the script runs: the
+    script is judged as after a `cd` there, and when the guard cannot follow that directory
+    (a variable, `-wd $d`) it is not sure of it, and a relative deletion is denied. An
+    encoded command is not read (rule 8). What earlier versions read, the words after the
+    first `/c` or `/k` given to cmd or after the first abbreviation of `-Command` wherever
+    it is, is read too, in the directory of the command, so that no denial they made is
+    lost.
+  - `Invoke-Expression` and `iex`: their arguments, after the leading common parameters of
+    PowerShell and an abbreviation of `-Command`, in any order; with `-Command:TEXT` (or
+    `-c:TEXT`), the rest of that word is the script. The common parameters are known by
+    any beginning of their names and by their aliases: the switches `-Verbose` (`-vb`) and
+    `-Debug` (`-db`), and `-ErrorAction` (`-ea`), `-WarningAction` (`-wa`),
+    `-InformationAction` (`-infa`), `-ErrorVariable` (`-ev`), `-WarningVariable` (`-wv`),
+    `-InformationVariable` (`-iv`), `-OutVariable` (`-ov`), `-OutBuffer` (`-ob`) and
+    `-PipelineVariable` (`-pv`), which take the next word as their value unless it is glued
+    to them (`-ea:0`): `iex -ea 0 'Remove-Item -Recurse -Force .git'` is denied.
   - What the readings miss (allowed): delimiters between the arguments of `rd`
     (`cmd /c rd,/s,/q,C:\`, and `rd /s /q x,C:\`, where cmd reads `x` and `C:\`); a
     backtick inside a cmd script, which the guard reads with PowerShell's rules as an
@@ -208,7 +230,11 @@ How the guard reads a command, for every rule:
     target, ``build` .git``, where cmd deletes ``build` `` and `.git`); PowerShell's
     dot-sourcing (`. Remove-Item -Recurse -Force C:\`); pipeline input to `Remove-Item`
     (`'.git' | Remove-Item -Recurse -Force`); and a comma array of items given to
-    `Remove-Item` when they are relative (`Remove-Item -Recurse -Force build,.git`).
+    `Remove-Item` when they are relative (`Remove-Item -Recurse -Force build,.git`); the
+    words cmd reads before a command (`cmd /c @rd /s /q C:\`, `cmd /c if 1==1 rd /s /q C:\`,
+    `cmd /c call rd /s /q C:\`); and PowerShell's default parameter values
+    (`$PSDefaultParameterValues["Remove-Item:Recurse"]=$true; Remove-Item C:\ -Force`, a
+    deletion the guard reads as not recursive).
 - **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
   guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
   split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
@@ -449,6 +475,13 @@ Smaller ones, from the same caution:
   the command (`cmd /c git commit -m "docs: explain --no-verify"` is denied by rule 4).
 - `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
   the script, where bash prints the traps of the signals named and runs nothing.
+- A `cd` to a directory longer than 4 096 characters, counted as the guard joins it to the
+  directory before (`MAX_DIRECTORY`), is not followed: the guard is not sure of the
+  directory, and a relative deletion after it is denied. A chain of such `cd`s would
+  otherwise cost the guard more with each one.
+- `pwsh -wd $d -c "Remove-Item -Recurse -Force build"` is denied: the guard cannot follow
+  a working directory given by a variable, so it is not sure of the directory the script
+  runs in.
 
 ## The denial log
 
@@ -507,12 +540,4 @@ Differential runs recorded:
 
 - **Scripts read again, drive-relative paths, encoded commands and splatting** (the change
   that reads the scripts of `eval`, `trap`, `cmd` and PowerShell as given and as rebuilt).
-  Differential run (old guard 5c14fe1 against new, in-process, on Windows): 14,047 calls
-  (3,473 recorded from the guard tests, 10,361 generated, 213 extra cases including 61
-  legitimate commands), each in the modes `default`, `bypassPermissions` and none: no
-  transition from a denial to a pass or a question, nor from a question to a pass; none of
-  the 61 legitimate commands changed; six denial reasons changed, all a `cd` to a
-  drive-relative path or a bare drive, now denied as an unsure directory; 3,292 generated commands per mode
-  went from a pass to a denial (drive-relative forms, `powershell`/`iex`, `eval`, `cmd`,
-  `trap`); the only passes that became questions are encoded commands and splatting. The
-  slowest call took under 0.5 s.
+  Differential run: <to be refilled>
