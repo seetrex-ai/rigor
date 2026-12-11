@@ -784,8 +784,13 @@ class Reparsing(Guard):
         self.deny(5, "cmd /c rd /s /q .git^", 'cmd /c "rd /s /q .git^"', tool="PowerShell")
         self.deny(5, "cmd //c rd /s /q .git^")
         self.allow("cmd /c rd /s /q build^", "cmd /c echo done^", tool="PowerShell")
-        # a script of any length the guard analyses is read whole, in each of its readings
-        self.allow("cmd /r echo " + "a^ " * 16000 + "/c echo " + "b^ " * 16000, tool="PowerShell")
+        # one script of any length the guard analyses is read whole, in each of its readings:
+        # here the deletion is only in the last one, with every ^ dropped
+        for switch in ("/r", "/c"):
+            self.allow(f"cmd {switch} echo " + "a^ " * 33000, tool="PowerShell")
+            command = f"cmd {switch} echo " + "a^ " * 32990 + "'& rd /s /q .gi^t'"
+            self.assertLess(len(command), command_guard.MAX_COMMAND)
+            self.deny(5, command, tool="PowerShell")
 
     def test_invoke_expression_command_parameter_is_not_the_script(self):
         self.deny(5, "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'",
@@ -947,13 +952,21 @@ class Reparsing(Guard):
         self.deny(5, "tmp=$(mktemp -d); trap 'rm -rf ~' EXIT; make", "trap 'rm -rf \"$tmp\" /' EXIT; make")
 
     def test_intent_reparsing_budget_asks_instead_of_dropping_readings(self):
-        """INTENT: the text split again is bounded; past the bound the guard says so (rule 8)
-        instead of passing in silence the readings it did not make.
-        CONTEXT: eval inside eval inside eval multiplies the readings of the same text.
+        """INTENT: the text of the scripts read below the command is bounded, every reading
+        counted; past the bound the guard says so (rule 8) instead of passing in silence the
+        readings it did not make, and the reading earlier versions made is still made.
+        CONTEXT: eval inside eval inside eval multiplies the readings of the same text, and
+        pwsh and cmd hand on several scripts at each level: unbounded, hostile commands of
+        99 000 characters took 30 seconds, past the timeout of the hook, which then allows.
         EXPIRES IF: the extra readings stop costing a split of the text."""
         from unittest import mock
-        self.assertEqual(command_guard.MAX_RESPLIT, 4 * command_guard.MAX_COMMAND)
+        self.assertEqual(command_guard.MAX_RESPLIT, 3 * command_guard.MAX_COMMAND)
         why = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
+        with mock.patch.object(command_guard, "MAX_RESPLIT", 6):
+            # the first reading (5 characters) is counted: the rebuilt text no longer fits
+            rc, out = self.call_entry("eval 'a b' c")
+            self.assertTrue(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"].startswith(
+                f"command_guard rule 8 (the command could not be analysed: {why})."), out)
         with mock.patch.object(command_guard, "MAX_RESPLIT", 4):
             rc, out = self.call_entry("eval 'a b' c")
             spec = json.loads(out)["hookSpecificOutput"]
@@ -962,9 +975,11 @@ class Reparsing(Guard):
                 f"command_guard rule 8 (the command could not be analysed: {why})."), spec)
             rc, out = self.call_entry("eval 'a b' c", mode="bypassPermissions")
             self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
-            # a denial found before or after still wins, and the first reading is always made
+            # a denial found before or after still wins, and the reading earlier versions made is
+            # always made, at every level
             for command, rule in (("git push -f; eval 'a b' c", 3), ("eval 'a b' c; git push -f", 3),
-                                  ("eval rm -rf / 'a b'", 5)):
+                                  ("eval rm -rf / 'a b'", 5), ("eval \"eval rm -rf / 'a b'\"", 5),
+                                  ("bash -c \"eval rm -rf / 'a b'\"", 5)):
                 rc, out = self.call_entry(command)
                 self.assertTrue(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"].startswith(
                     f"Blocked by command_guard rule {rule} ("), command)
@@ -974,15 +989,27 @@ class Reparsing(Guard):
         self.deny(5, command)
 
     def test_a_reading_the_same_as_one_made_is_not_made_again(self):
-        # Plain words give themselves back: eval eval ... of them is not split again at each level.
-        # Words split again into themselves are read once: four evals of 99 000 characters stay
-        # within the budget, which the same reading made twice at each level would exceed.
+        # Plain words and variables give themselves back: eval eval ... of them is not split again
+        # at each level, and the reading earlier versions made is made past the budget.
         limit = command_guard.MAX_COMMAND
         for command in ("eval " * 5 + "x " * (limit // 2 - 20), "eval " * 4 + "$x " * (limit // 3 - 10)):
             self.assertLess(len(command), limit)
-            self.assertLess(4 * len(command), command_guard.MAX_RESPLIT)
+            self.assertGreater(4 * len(command), command_guard.MAX_RESPLIT)
             self.assertEqual(self.call_entry(command), (0, ""), command[:30])
             self.assertEqual(self.call_entry(command, tool="PowerShell"), (0, ""), command[:30])
+        # Words split again into themselves are counted once: two evals of 99 000 characters stay
+        # within the budget, which the same reading counted twice at each level would exceed.
+        command = "eval eval " + "a@ " * 32990
+        self.assertLess(len(command), limit)
+        self.assertEqual(self.call_entry(command), (0, ""))
+        # A script read already in the call, in the same directory, is not read again from as deep
+        # or deeper; from shallower it is, as it reaches further: here past the nesting limit
+        self.deny(3, "eval eval eval eval eval \"bash -c 'git push -f'\"; eval \"bash -c 'git push -f'\"")
+        self.assertEqual(self.call_entry("eval 'a b'; eval 'a b'; eval x 'a b'; eval x 'a b'"), (0, ""))
+        # the second copy of a script is not read, nor counted: read twice, these two would pass the budget
+        command = "; ".join(["eval eval x '" + "a@ " * 16000 + "'"] * 2)
+        self.assertLess(len(command), limit)
+        self.assertEqual(self.call_entry(command), (0, ""))
 
     def test_reparsed_scripts_are_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
@@ -992,19 +1019,25 @@ class Reparsing(Guard):
                                          "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
                                          "cmd /c cmd /r cmd /k a^ ", "eval eval 'a b' ", "cmd /c --% ", "x/c ")]
         # one deletion of many targets, read again at each level: each reading repeats the targets
+        # pwsh and cmd hand on several scripts at each level (the implicit command, the line read
+        # without --%, the words after the first -c): each level multiplied them
+        units += [("pwsh x/c x/c --% -c " * 5 + "'", body) for body in ("cd a;", "a;")]
+        units += [("", "pwsh " * k + "--% -c ") for k in range(1, 6)]
         units += [("eval eval eval eval rm -rf \"'a b'\" ", "x "), ("cmd /r cmd /c rd /s /q 'a b' ", "x^ "),
                   ("eval eval rm -rf \"'a b'\" 'c d' ", "x "), ("pwsh -c pwsh -c Remove-Item -Recurse -Force 'a b' ", "x "),
                   ("iex iex Remove-Item -Recurse -Force 'a b' ", "x "), ("cmd /c --% --% rd /s /q ", "--% ")]
         for prefix, unit in units:
             for tool in ("Bash", "PowerShell"):
                 command, best = (prefix + unit * (99000 // len(unit) + 1))[:99000], 9.0
+                if unit in ("cd a;", "a;"):  # a deletion of a root after the script
+                    command = command[:99000 - 40] + "'; Remove-Item -Recurse -Force C:\\"
                 for _ in range(3):
                     started = time.perf_counter()
                     rc, out = self.call_entry(command, tool=tool)
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
                 self.assertLess(best, 1.0, (tool, prefix, unit, best))
-                if (unit, tool) in dangerous:
+                if (unit, tool) in dangerous or unit in ("cd a;", "a;"):
                     self.assertTrue(out, (tool, unit))  # never allowed
 
 
@@ -1442,6 +1475,14 @@ class Deletion(Guard):
         self.deny(5, "Remove-Item -Recurse -Force build; cd C:\\other; Remove-Item -Recurse -Force build",
                   tool="PowerShell")
         self.allow("rm -rf build; cd sub; rm -rf build")
+
+    def test_a_directory_longer_than_the_guard_follows_leaves_it_unsure(self):
+        # past MAX_DIRECTORY characters a cd is not followed: a relative deletion is denied there
+        deep = "cd " + "a/" * 1100 + "; cd " + "b/" * 1100 + "; "
+        self.assertGreater(len(deep), command_guard.MAX_DIRECTORY)
+        reason = json.loads(self.shell(deep + "rm -rf build")[1])["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("a relative path after a change of directory the guard is not sure of", reason)
+        self.allow("cd " + "a/" * 1100 + "; rm -rf build", deep + "cd C:/work/proj; rm -rf build")
 
     def test_project_is_denied_by_its_absolute_path_also_under_a_temp_directory(self):
         # the project, everything in it and the directories that hold it, where paths are otherwise allowed

@@ -15,8 +15,8 @@ Rules (numbers appear in every reason):
      tools at their usual paths: a best-effort list, see SECRET_NAMES and SECRET_PATHS).
   8. a command the guard could not analyse (longer than MAX_COMMAND characters, shells
      nested deeper than MAX_NESTING, wrapper options that leave more readings than
-     MAX_REREAD covers, scripts handed to eval, cmd or PowerShell that leave more text
-     to split again than MAX_RESPLIT covers, an encoded command handed to PowerShell
+     MAX_REREAD covers, scripts handed to shells, eval, cmd or PowerShell that leave
+     more text to read than MAX_RESPLIT covers, an encoded command handed to PowerShell
      (-EncodedCommand), a PowerShell deletion given its parameters by splatting
      (Remove-Item @p), or the analysis itself failed): the person is asked to confirm,
      as for rule 2.
@@ -159,11 +159,18 @@ MAX_NESTING = 5  # scripts handed to a shell inside one another (bash -c "bash -
 # tokens the guard reads again, in one call, as the other readings of wrapper options (see
 # readings); past it they are not read (rule 8 asks). An ordinary command uses a few dozen.
 MAX_REREAD = 20_000
-# characters of the scripts handed to eval, cmd and PowerShell that the guard splits again,
-# in one call, as the text the program rebuilds from them (see script_readings); past it
-# they are not split (rule 8 asks). The two extra readings of a script of any length the
-# guard analyses stay below it.
-MAX_RESPLIT = 4 * MAX_COMMAND
+# characters of the scripts the guard reads below the command itself, in one call: every
+# reading of every script handed to a shell, eval, trap, cmd or PowerShell, at any depth,
+# the first reading included (see script_readings). A command line can hand on several
+# scripts (cmd /r x /c y, powershell x -c y, the line read with and without --%), each
+# read up to three ways, and each of them is counted. A reading that would go past it is
+# not made (rule 8 asks), except the one reading of each script that earlier versions
+# made, which is always made and counted. One script of any length the guard analyses,
+# read in its three ways, stays within it; several long scripts in one call may not.
+MAX_RESPLIT = 3 * MAX_COMMAND
+# directories longer than this are not followed: a cd that reaches one leaves the guard
+# unsure of the directory (UNSURE), so that a chain of cd's costs no more than it reads
+MAX_DIRECTORY = 4096
 # the programs that join the words of their script into one text and read that text again
 REBUILT = ("eval", "cmd", "powershell", "pwsh") + EVALUATORS
 # Options of powershell and pwsh (written -x, /x or --x) whose value is the next word: the
@@ -181,8 +188,9 @@ PS_COMMON_VALUES = ("-erroraction", "-warningaction", "-informationaction", "-er
                     "-ea", "-wa", "-infa", "-ev", "-wv", "-iv", "-ov", "-ob", "-pv")
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
-# a word that, joined to others by single spaces and read again, is the same word
-PLAIN = re.compile(r"[\w./:=+,%-]+")
+# a word that, joined to others by single spaces and read again, is the same word ($x
+# included: the guard reads a variable as the same word in both)
+PLAIN = re.compile(r"[\w./:=+,%$-]+")
 # where drop_heredocs looks next, by what encloses the position: commands, "..." or $'...'
 HEREDOC_STOPS = {"": re.compile(r"[\\'\"`()#<]"), '"': re.compile(r"[\\\"`$]"), "$'": re.compile(r"[\\']")}
 # What drop_heredocs tracks as enclosing a position: quotes ("'", '"', "$'"), commands
@@ -252,7 +260,8 @@ UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
-# so far ("reread") and the characters of scripts split again so far ("resplit")
+# so far ("reread"), the characters of scripts read so far ("resplit"), and the readings
+# made so far ("made", and "made_first" for those earlier versions made: see script_readings)
 CALL = {}
 
 
@@ -782,9 +791,9 @@ def norm(path):
 
 def resolve(base, path):
     """Directory reached from base through path, None when it cannot be known, or UNSURE
-    when base is and the path is not absolute, or when the path is drive-relative (C:x, or
+    when base is and the path is not absolute, when the path is drive-relative (C:x, or
     C: alone, which Git Bash takes to the root of the drive and Windows to its current
-    directory)."""
+    directory), or when the two are longer than MAX_DIRECTORY."""
     path = os.path.expanduser(path)
     if os.name == "nt":
         path = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", path)  # Git Bash drive form
@@ -800,6 +809,8 @@ def resolve(base, path):
         if not os.path.isabs(path):
             return UNSURE
         base = None
+    if len(base or "") + len(path) > MAX_DIRECTORY:
+        return UNSURE  # see MAX_DIRECTORY
     return os.path.normpath(os.path.join(base or "", path))
 
 
@@ -1223,38 +1234,65 @@ def first_switch(word, args):
     return []
 
 
-def script_readings(word, script, sub):
-    """The command lists a script handed to word is read as. The first is the script as the
-    guard has it: its one text split, or its tokens as one command. eval, cmd and PowerShell
-    join their words with spaces and read that text again, which can split a word that held
-    a space ("x /" becomes x and /): when there is more than one word, that text is read too.
-    cmd also reads ^x as x, also inside the quotes the guard has removed (.gi^t is .git), and
-    drops a ^ that ends the text: the text with every ^ dropped is read as well. A reading the same as one already made is not
-    made again, so that eval eval ... stays linear. An extra reading can only add a denial.
-    Past MAX_RESPLIT characters split again in the call, the rebuilt text is not read and
-    rule 8 asks."""
-    first = split(drop_heredocs(script[0], sub), sub) if len(script) == 1 else [(";", script, [], 0)]
-    out = [first]
-    if word not in REBUILT:
-        return out
+def first_read(word, args):
+    """The one script earlier versions read in a command, as its tokens, or []: the code
+    given to a shell, the words after the first /c or /k of cmd or the first abbreviation
+    of -Command of powershell or pwsh (first_switch), every word given to eval or
+    Invoke-Expression."""
+    if word in SHELLS:
+        kind, text = runs(word, args)
+        return [text] if kind == "code" and text else []
+    return first_switch(word, args) or (args if word in ("eval",) + EVALUATORS else [])
+
+
+def script_readings(word, script, sub, base, level, first=False):
+    """The command lists a script handed to word, at nesting level, is read as in the
+    directory base, each with whether it is the reading earlier versions made (see first).
+    The first is the script as the guard has it: its one text split, or its tokens as one
+    command. eval, cmd and PowerShell join their words with spaces and read that text
+    again, which can split a word that held a space ("x /" becomes x and /): when there is
+    more than one word, that text is read too. cmd also reads ^x as x, also inside the
+    quotes the guard has removed (.gi^t is .git), and drops a ^ that ends the text: the text
+    with every ^ dropped is read as well. An extra reading can only add a denial.
+    A reading made already in the call, in the same directory and syntax, at this level or
+    above, is not made again; nor is one that gives the same commands as another reading of
+    the script. The text of every reading made is counted in CALL["resplit"]: past
+    MAX_RESPLIT a reading is not made and rule 8 asks. first: the script is the one earlier
+    versions read (first_read), in the directory they read it in; its first reading, the
+    one they made, is counted and made past MAX_RESPLIT too."""
     joined = " ".join(script)
-    # the same words again, when every word is plain: the first reading
-    texts = [joined] if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script) else []
-    unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
-    if unescaped != joined:
-        texts.append(unescaped)
-    for text in texts:
-        CALL["resplit"] = CALL.get("resplit", 0) + len(text)
-        if CALL["resplit"] > MAX_RESPLIT:
+    # each reading as (kind, what it reads, its text)
+    candidates = [("words", tuple(script), joined)] if len(script) > 1 else [("text", script[0], script[0])]
+    if word in REBUILT:
+        # the same words again, when every word is plain: the first reading
+        if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script):
+            candidates.append(("text", joined, joined))
+        unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
+        if unescaped != joined:
+            candidates.append(("text", unescaped, unescaped))
+    made, made_first = CALL.setdefault("made", {}), CALL.setdefault("made_first", {})
+    out, read_here = [], []  # read_here: the commands of every reading split here
+    for i, (kind, read, text) in enumerate(candidates):
+        key, kept = (kind, read, base, sub), first and i == 0  # kept: the reading earlier versions made
+        if (made_first if kept else made).get(key, MAX_NESTING + 1) <= level:
+            continue  # made already, and reaching at least as deep
+        if not kept and CALL.get("resplit", 0) + len(text) > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
-            break
-        commands = split(drop_heredocs(text, sub), sub)
-        if commands not in out:
-            out.append(commands)
+            continue
+        commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
+        made[key] = min(level, made.get(key, level))
+        if kept:
+            made_first[key] = level
+        if kept or commands not in read_here:
+            CALL["resplit"] = CALL.get("resplit", 0) + len(text)
+            out.append((commands, kept))
+        read_here.append(commands)
     return out
 
 
-def run(commands, cwd, base, level, ps):
+def run(commands, cwd, base, level, ps, first=False):
+    """Apply the rules to commands, run in directory base at nesting level, in PowerShell
+    syntax when ps. first: these are commands earlier versions read (see script_readings)."""
     # saved: base on entering each subshell; prev: the command before, under each reading;
     # lost: the directories pushd saved are no longer known (see UNSURE)
     pipes, saved, dirs, prev, lost = {}, [], [], [], False
@@ -1312,18 +1350,24 @@ def run(commands, cwd, base, level, ps):
                 moves.add(("", base))  # also behind sudo: the shell stays where it was
             found.append((word, args))
             downloads = downloads or word in DOWNLOADERS
+            # the script earlier versions read, in the directory of the command: read first,
+            # and its first reading whatever the budget (see script_readings)
+            earlier = first_read(word, args) if first else []
+            if earlier:
+                inner = [(earlier, None)] + [pair for pair in inner if pair != (earlier, None)]
             if inner and level >= MAX_NESTING:
                 CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             elif inner:
                 # the nested script follows the syntax of the shell that runs it
                 sub = word in ("cmd", "powershell", "pwsh") or (ps and word not in SHELLS)
-                for script, where in inner:
+                for i, (script, where) in enumerate(inner):
                     # pwsh -WorkingDirectory: the script runs there, as after a cd (UNSURE when
                     # the guard cannot follow it)
                     here = base if where is None else resolve(base, where)
                     here = UNSURE if here is None else here
-                    for commands in script_readings(word, script, sub):
-                        run(commands, cwd, here, level + 1, sub)
+                    for nested_commands, nested_first in script_readings(word, script, sub, here, level,
+                                                                         bool(earlier) and i == 0):
+                        run(nested_commands, cwd, here, level + 1, sub, nested_first)
             if word == "git":
                 check_git(args)
             if word in REMOVERS:
@@ -1360,7 +1404,7 @@ def main():
             return
         ps = "powershell" in str(data.get("tool_name")).lower()
         try:
-            run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps)
+            run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps, first=True)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
 
