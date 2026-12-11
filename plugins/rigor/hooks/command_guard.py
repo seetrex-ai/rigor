@@ -15,11 +15,15 @@ Rules (numbers appear in every reason):
      tools at their usual paths: a best-effort list, see SECRET_NAMES and SECRET_PATHS).
   8. a command the guard could not analyse (longer than MAX_COMMAND characters, shells
      nested deeper than MAX_NESTING, wrapper options that leave more readings than
-     MAX_REREAD covers, or the analysis itself failed): the person is asked to confirm,
-     as for rule 2.
+     MAX_REREAD covers, scripts handed to eval, cmd or PowerShell that leave more text
+     to split again than MAX_RESPLIT covers, or the analysis itself failed): the person
+     is asked to confirm, as for rule 2.
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
 It catches common accidents and obvious hostile commands. It is not a sandbox.
+A script handed to a program that reads it again (eval, trap, cmd, PowerShell) is read
+in every way the guard cannot rule out: as the guard has its words, and as the text the
+program rebuilds from them. An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
 
@@ -61,7 +65,7 @@ READERS = ("cat", "type", "more", "less", "head", "tail", "get-content", "gc", "
            "strings", "xxd", "base64")
 REMOVERS = ("rm", "remove-item", "ri", "del", "erase", "rd", "rmdir")
 WRAPPERS = ("sudo", "doas", "command", "env", "time", "nohup", "exec", "timeout", "nice", "ionice",
-            "stdbuf", "setsid", "xargs", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
+            "stdbuf", "setsid", "xargs", "builtin", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
 # wrapper short options whose value is the rest of the word or, when the option ends the
 # word, the next token (sudo -u root bash, sudo -Eu root bash, xargs -I{} cmd)
 WRAPPER_VALUES = {"sudo": "ughpCDRTUrt", "doas": "uC", "env": "uCP", "exec": "a", "time": "of",
@@ -89,7 +93,7 @@ WRAPPER_ARGS = {"timeout": 1}  # arguments a wrapper takes before the command (t
 WRAPPER_ENDS = WRAPPERS + tuple(w + ".exe" for w in WRAPPERS)  # how a token that names a wrapper ends
 # the wrappers that are the shell's own words: the cd they are given moves the shell. The
 # others are programs, and a program cannot change the directory of the shell that runs it.
-OWN_WORDS = ("command", "time", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
+OWN_WORDS = ("command", "builtin", "time", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
 CHDIR = ("cd", "chdir", "set-location", "sl", "pushd", "push-location")
 # The directory the commands run in, when the guard is not sure of it: after a cd that
 # only one reading of the command has, or that a program such as sudo was given. Until a
@@ -145,6 +149,15 @@ MAX_NESTING = 5  # scripts handed to a shell inside one another (bash -c "bash -
 # tokens the guard reads again, in one call, as the other readings of wrapper options (see
 # readings); past it they are not read (rule 8 asks). An ordinary command uses a few dozen.
 MAX_REREAD = 20_000
+# characters of the scripts handed to eval, cmd and PowerShell that the guard splits again,
+# in one call, as the text the program rebuilds from them (see script_readings); past it
+# they are not split (rule 8 asks). The two extra readings of a script of any length the
+# guard analyses stay below it.
+MAX_RESPLIT = 4 * MAX_COMMAND
+# the programs that join the words of their script into one text and read that text again
+REBUILT = ("eval", "cmd", "powershell", "pwsh") + EVALUATORS
+# a word that, joined to others by single spaces and read again, is the same word
+PLAIN = re.compile(r"[\w./:=+,%-]+")
 # where drop_heredocs looks next, by what encloses the position: commands, "..." or $'...'
 HEREDOC_STOPS = {"": re.compile(r"[\\'\"`()#<]"), '"': re.compile(r"[\\\"`$]"), "$'": re.compile(r"[\\']")}
 # What drop_heredocs tracks as enclosing a position: quotes ("'", '"', "$'"), commands
@@ -206,12 +219,13 @@ UNANALYSED_CHECK = "The guard has not checked it against its rules: read the who
 TOO_LONG = f"it is longer than {MAX_COMMAND} characters"
 TOO_DEEP = f"it nests more than {MAX_NESTING} shells"
 TOO_MANY = "the options of its wrappers leave too many readings"
+TOO_MANY_SCRIPTS = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
 FAILED = "the guard failed while reading it"
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
-# ("ask"), why the command could not be analysed ("unanalysed") and the tokens read again
-# so far ("reread")
+# ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
+# so far ("reread") and the characters of scripts split again so far ("resplit")
 CALL = {}
 
 
@@ -1019,20 +1033,60 @@ def interpreter(word):
 
 
 # the command words the analysis looks at ("$" is what is left of $(...) as the command word)
-RULED = frozenset(("git", "eval", "cmd", "$", "popd", "pop-location") + SHELLS + tuple(INTERPRETERS) + EVALUATORS
+RULED = frozenset(("git", "eval", "trap", "cmd", "$", "popd", "pop-location") + SHELLS + tuple(INTERPRETERS) + EVALUATORS
                   + DOWNLOADERS + SOURCERS + READERS + REMOVERS + CHDIR)
 
 
-def nested(word, args):
-    """Tokens of the script handed to a nested shell, or []."""
+def nested(word, args, ps=False):
+    """The scripts handed to a program that runs them, each as its tokens, or [].
+    ps: the command is read in PowerShell syntax."""
     if word in SHELLS:
         kind, text = runs(word, args)
-        return [text] if kind == "code" and text else []
-    for j, a in enumerate(args):
-        if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
-                (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
-            return args[j + 1:]
-    return args if word in ("eval",) + EVALUATORS else []
+        return [[text]] if kind == "code" and text else []
+    script = []
+    if word == "eval":
+        script = args[1:] if args[:1] == ["--"] else args
+    elif word == "trap" and not ps:  # in PowerShell, trap { ... } is a keyword
+        rest = args
+        while rest[:1] and re.fullmatch(r"-[lp]+", rest[0]):  # trap -p, trap -l: no script
+            rest = rest[1:]
+        rest = rest[1:] if rest[:1] == ["--"] else rest
+        # trap SCRIPT SIGNAL...: with one argument, or "-" or "" as the first, it resets
+        script = rest[:1] if len(rest) > 1 and rest[0] not in ("-", "") else []
+    elif word in EVALUATORS:
+        script = args
+    else:
+        for j, a in enumerate(args):
+            if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
+                    (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
+                script = args[j + 1:]
+                break
+    return [script] if script else []
+
+
+def script_readings(word, script, sub):
+    """The command lists a script handed to word is read as. The first is the script as the
+    guard has it: its one text split, or its tokens as one command. eval, cmd and PowerShell
+    join their words with spaces and read that text again, which can split a word that held
+    a space ("x /" becomes x and /): when there is more than one word, that text is read too.
+    A reading the same as one already made is not made again, so that eval eval ... stays
+    linear. An extra reading can only add a denial. Past MAX_RESPLIT characters split again
+    in the call, the rebuilt text is not read and rule 8 asks."""
+    first = split(drop_heredocs(script[0], sub), sub) if len(script) == 1 else [(";", script, [], 0)]
+    out = [first]
+    if word not in REBUILT or len(script) == 1:
+        return out
+    for text in (" ".join(script),):
+        if all(PLAIN.fullmatch(w) for w in script):
+            continue  # the same words again: the first reading
+        CALL["resplit"] = CALL.get("resplit", 0) + len(text)
+        if CALL["resplit"] > MAX_RESPLIT:
+            CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+            break
+        commands = split(drop_heredocs(text, sub), sub)
+        if commands not in out:
+            out.append(commands)
+    return out
 
 
 def run(commands, cwd, base, level, ps):
@@ -1069,9 +1123,9 @@ def run(commands, cwd, base, level, ps):
                 or (sep in ("(", "$(") and before in ("eval",) + EVALUATORS)
                 or (sep == "$(" and before == "$")  # $(curl ..) as the command itself: its output is run
                 for before, given in prev)
-            inner = nested(word, args)
+            inner = nested(word, args, ps)
             if piped or wrapped or (inner and word in SHELLS + ("eval",)
-                                    and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0])):
+                                    and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0][0])):
                 deny("6 (downloaded code piped straight into an interpreter)", "Download to a "
                      "file, read it, then run the file; or ask the user to run it.")
             if word in CHDIR:
@@ -1090,8 +1144,9 @@ def run(commands, cwd, base, level, ps):
             elif inner:
                 # the nested script follows the syntax of the shell that runs it
                 sub = word in ("cmd", "powershell", "pwsh") or (ps and word not in SHELLS)
-                run(split(drop_heredocs(inner[0], sub), sub) if len(inner) == 1 else [(";", inner, [], 0)],
-                    cwd, base, level + 1, sub)
+                for script in inner:
+                    for commands in script_readings(word, script, sub):
+                        run(commands, cwd, base, level + 1, sub)
             if word == "git":
                 check_git(args)
             if word in REMOVERS:

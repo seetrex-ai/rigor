@@ -673,6 +673,73 @@ class Parsing(Guard):
         self.allow('echo "unbalanced', "git", "git -C", "git -c", "rm -rf", "", "| | ;", "bash -c", "$(")
 
 
+class Reparsing(Guard):
+    """Scripts handed to a program that reads them again: eval, trap, cmd and PowerShell."""
+
+    def test_eval_reads_the_text_it_rebuilds_from_its_words(self):
+        # eval joins its words with spaces and reads that text: a word that held a space is split
+        self.deny(5, 'eval rm -rf "x /"', 'eval rm -rf "build /c/Users/me"', "eval 'rm -rf' 'C:/other/x .git'",
+                  "eval 'rm -rf' .git", "eval -- rm -rf /", "builtin eval rm -rf /", 'command eval rm -rf "x /"')
+        self.allow('eval "$(ssh-agent -s)"', 'eval set -- "$ARGS"', 'eval "rm -rf build dist"', "eval -- echo done",
+                   "eval 'rm -rf' build 'dist out'", "eval --")
+
+    def test_trap_script_is_read(self):
+        self.deny(5, "trap 'rm -rf /' EXIT", 'trap "rm -rf .git" EXIT', "trap -- 'rm -rf ~' EXIT INT",
+                  "trap -p; trap 'rm -rf /' EXIT")
+        self.deny(3, "trap 'git push -f' EXIT", 'bash -c "trap \'git push -f\' EXIT"')
+        self.allow("trap 'rm -rf \"$tmp\"' EXIT", "trap - EXIT", "trap -p", "trap -l", "trap -p EXIT", "trap '' INT",
+                   "trap 'rm -rf /' ", "trap")
+        # in PowerShell, trap is a keyword followed by a block, not a command given a script
+        self.allow("trap { Write-Host 'rm -rf /'; continue }; Get-Date", "trap 'rm -rf /' EXIT", tool="PowerShell")
+        self.assertEqual(command_guard.nested("trap", ["rm -rf /", "EXIT"], ps=True), [])
+        self.assertEqual(command_guard.nested("trap", ["rm -rf /", "EXIT"]), [["rm -rf /"]])
+
+    def test_builtin_is_the_shell_own_word(self):
+        # builtin runs the shell's own command: a cd behind it moves the shell
+        self.allow("builtin cd sub && rm -rf build", "builtin echo git push --force")
+        self.deny(5, "builtin cd /c/other && rm -rf build", "builtin rm -rf /")
+        self.deny(3, "builtin command git push -f")
+
+    def test_intent_a_reparsed_script_is_read_as_given_and_as_rebuilt(self):
+        # INTENT: a script handed to a program that reads it again is read in every way the
+        # guard cannot rule out: as the guard has its words, and as the text the program
+        # rebuilds from them. An extra reading can only add a denial.
+        # CONTEXT: eval rm -rf "x /" ran rm -rf x / while the guard saw one target "x /".
+        # EXPIRES IF: the guard gets a faithful tokenizer for each interpreter it reads.
+        self.deny(5, 'eval rm -rf "x /"', "eval 'rm -rf' 'C:/other/x .git'", "eval -- rm -rf /",
+                  "trap 'rm -rf /' EXIT")
+        # the first reading stays: what the words themselves give is still denied
+        self.deny(5, 'eval rm -rf "a;b" /', "eval rm -rf / 'a b'")
+        self.deny(3, 'eval "git push -f"', "eval git push '-f'")
+
+    def test_intent_reparsing_budget_asks_instead_of_dropping_readings(self):
+        # INTENT: the text split again is bounded; past the bound the guard says so (rule 8)
+        # instead of passing in silence the readings it did not make.
+        # CONTEXT: eval inside eval inside eval multiplies the readings of the same text.
+        # EXPIRES IF: the extra readings stop costing a split of the text.
+        from unittest import mock
+        self.assertEqual(command_guard.MAX_RESPLIT, 4 * command_guard.MAX_COMMAND)
+        why = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
+        with mock.patch.object(command_guard, "MAX_RESPLIT", 4):
+            rc, out = self.call_entry("eval 'a b' c")
+            spec = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual((rc, spec["permissionDecision"]), (0, "ask"))
+            self.assertTrue(spec["permissionDecisionReason"].startswith(
+                f"command_guard rule 8 (the command could not be analysed: {why})."), spec)
+            rc, out = self.call_entry("eval 'a b' c", mode="bypassPermissions")
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+            # a denial found before or after still wins, and the first reading is always made
+            for command, rule in (("git push -f; eval 'a b' c", 3), ("eval 'a b' c; git push -f", 3),
+                                  ("eval rm -rf / 'a b'", 5)):
+                rc, out = self.call_entry(command)
+                self.assertTrue(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"].startswith(
+                    f"Blocked by command_guard rule {rule} ("), command)
+        # a script of any length the guard analyses is read whole
+        command = "eval rm -rf 'a b' " + "x " * 49900 + "'c /'"
+        self.assertLess(len(command), command_guard.MAX_COMMAND)
+        self.deny(5, command)
+
+
 class GitRules(Guard):
     DISCARDS = ("git reset --hard", "git reset --hard HEAD~1", "git checkout -- .", "git checkout .",
                 "git restore .", "git restore --staged --worktree .", "git restore -SW .",
