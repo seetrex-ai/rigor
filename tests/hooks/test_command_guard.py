@@ -839,6 +839,12 @@ class Reparsing(Guard):
         self.deny(5, "pwsh -c \"iex -- 'Remove-Item -Recurse -Force .git'\"")
         self.allow("iex -- 'Get-Date'", tool="PowerShell")
         self.assertEqual(command_guard.nested("iex", ["-ea", "0", "--", "-x", "y"]), [["-x", "y"]])
+        self.assertEqual(command_guard.nested("iex", ["--", "-ea", "0", "x"]), [["-ea", "0", "x"]])
+        # PowerShell reads any two of its dashes as --
+        self.deny(5, "iex \u2013\u2013 'Remove-Item -Recurse -Force .git'", "iex \u2013- 'Remove-Item -Recurse -Force .git'",
+                  "iex -\u2013 'Remove-Item -Recurse -Force .git'", "iex \u2014\u2014 'Remove-Item -Recurse -Force .git'",
+                  tool="PowerShell")
+        self.deny(5, "pwsh -c \"iex \u2013\u2013 'Remove-Item -Recurse -Force .git'\"")
 
     def test_pwsh_script_runs_in_its_working_directory(self):
         # pwsh -WorkingDirectory DIR runs its script in DIR, as after cd DIR
@@ -883,6 +889,13 @@ class Reparsing(Guard):
             self.asked(self.ENCODED, "pwsh \u2013EncodedCommand X", "powershell \u2013e X", "pwsh \u2014ec X", tool=tool)
             self.allow("pwsh \u2013c Get-Date", tool=tool)
         self.assertEqual(command_guard.ps_option("\u2013Command"), "-command")
+        # two of them, as --x
+        for tool in ("Bash", "PowerShell"):
+            self.asked(self.ENCODED, "pwsh \u2013\u2013ec X", "pwsh \u2014\u2014e X", tool=tool)
+            self.deny(5, "pwsh \u2013\u2013wd .. -c 'Remove-Item -Recurse -Force proj'",
+                      "pwsh \u2014\u2014command 'Remove-Item -Recurse -Force .git'", tool=tool)
+            self.allow("pwsh \u2013\u2013c Get-Date", tool=tool)
+        self.assertEqual(command_guard.ps_option("\u2013\u2013wd"), "-wd")
         self.assertEqual(command_guard.first_switch("pwsh", ["\u2015c", "x"]), ["x"])
 
     def test_cmd_finds_its_switch_anywhere_in_a_word(self):

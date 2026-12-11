@@ -1147,7 +1147,11 @@ def powershell_script(args):
 
 
 def ps_dashed(word):
-    """word with a leading dash PowerShell accepts for a parameter (PS_DASHES) read as "-"."""
+    """word with the dashes PowerShell accepts for a parameter ("-" and PS_DASHES) read as
+    ASCII: two leading ones as "--" (pwsh takes --x and also, two alike, as ––x; read for
+    any pair, which can only add a denial), one as "-"."""
+    if word[1:2] and word[0] in "-" + PS_DASHES and word[1] in "-" + PS_DASHES:
+        return "--" + word[2:]
     return "-" + word[1:] if word[:1] in PS_DASHES else word
 
 
@@ -1200,7 +1204,7 @@ def handed(word, args, ps=False):
                 i += 1
             elif common_parameter(args[i]):
                 i += common_parameter(args[i])
-            elif args[i] == "--":  # the end of the parameters: what follows is the script
+            elif ps_dashed(args[i]) == "--":  # the end of the parameters: what follows is the script
                 i += 1
                 break
             else:
