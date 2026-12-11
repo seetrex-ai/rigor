@@ -709,8 +709,9 @@ def wrapper_named(token):
 def readings(toks):
     """Where the command may start among the tokens: one index for each way of reading
     the leading VAR=value assignments and the wrappers such as sudo, with their options and
-    the values of those options: [(index, outside)]. An index past the end stands for no
-    command; outside is true when one of the wrappers is a program (not in OWN_WORDS).
+    the values of those options: [(index, outside, own)]. An index past the end stands for
+    no command; outside is true when one of the wrappers is a program (not in OWN_WORDS);
+    own is true when one of them is builtin.
 
     The first one takes as a value the next token of every option that WRAPPER_VALUES or
     WRAPPER_LONG lists, and what follows "--" as the command. The others are what is left
@@ -720,28 +721,28 @@ def readings(toks):
     one the tool at hand follows, and rules are applied to all: a reading may only ever
     add a denial. Each state is visited once: linear in the number of tokens."""
     if not (toks and (wrapper_named(toks[0]) in WRAPPERS or ASSIGN.match(toks[0]))):
-        return [(0, False)]  # the usual case: the command is the first token, or there is none
-    starts, seen, todo, n = [], set(), [("", 0, False)], len(toks)
+        return [(0, False, False)]  # the usual case: the command is the first token, or there is none
+    starts, seen, todo, n = [], set(), [("", 0, False, False)], len(toks)
     while todo:
         state = todo.pop()  # the last one added: the first reading is followed to its end first
         if state in seen:
             continue
         seen.add(state)
-        wrapper, i, outside = state
+        wrapper, i, outside, own = state
         if not wrapper:  # a command is expected at i
             word = wrapper_named(toks[i]) if i < n else ""
             if i < n and ASSIGN.match(toks[i]):
-                todo.append(("", i + 1, outside))
+                todo.append(("", i + 1, outside, own))
             elif word in WRAPPERS:
-                todo.append((word, i + 1, outside or word not in OWN_WORDS))
+                todo.append((word, i + 1, outside or word not in OWN_WORDS, own or word == "builtin"))
             else:
-                starts.append((min(i, n), outside))
+                starts.append((min(i, n), outside, own))
         elif i < n and toks[i].startswith("-"):  # an option of the wrapper
             option = toks[i]
             if option == "--":  # end of the options: the command follows
                 if toks[i + 1:i + 2] and toks[i + 1].startswith("-"):
-                    todo.append((wrapper, i + 1, outside))
-                todo.append(("", i + 1 + WRAPPER_ARGS.get(wrapper, 0), outside))
+                    todo.append((wrapper, i + 1, outside, own))
+                todo.append(("", i + 1 + WRAPPER_ARGS.get(wrapper, 0), outside, own))
                 continue
             if option.startswith("--"):  # --signal=KILL is no prefix of --signal
                 value = any(o.startswith(option) for o in WRAPPER_LONG.get(wrapper, ()))
@@ -749,10 +750,10 @@ def readings(toks):
                 takes = WRAPPER_VALUES.get(wrapper, "")
                 value = next((k for k in range(1, len(option)) if option[k] in takes), -1) == len(option) - 1
             if value:
-                todo.append((wrapper, i + 1, outside))
-            todo.append((wrapper, i + 1 + value, outside))
+                todo.append((wrapper, i + 1, outside, own))
+            todo.append((wrapper, i + 1 + value, outside, own))
         else:
-            todo.append(("", i + WRAPPER_ARGS.get(wrapper, 0), outside))
+            todo.append(("", i + WRAPPER_ARGS.get(wrapper, 0), outside, own))
     return starts
 
 
@@ -1217,7 +1218,7 @@ def run(commands, cwd, base, level, ps):
         found, downloads = [], False  # the command under each reading of its wrappers
         # where each reading leaves the shell: ("cd", "push", "pop" or "" for where it was, directory)
         moves = set()
-        for start, outside in readings(toks):
+        for start, outside, own in readings(toks):
             word = name(toks[start]) if start < len(toks) else ""
             if found and word not in RULED:
                 moves.add(("", base))
@@ -1243,7 +1244,12 @@ def run(commands, cwd, base, level, ps):
                                     and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0][0])):
                 deny("6 (downloaded code piped straight into an interpreter)", "Download to a "
                      "file, read it, then run the file; or ask the user to run it.")
-            if word in CHDIR:
+            if own and (word in CHDIR or word in ("popd", "pop-location")):
+                # Behind builtin a cd is not followed: the guard reads the directory as earlier
+                # versions did, which took builtin for a command no rule looks at, so that no
+                # answer they gave changes (builtin cd /tmp; rm -rf Users/u from C:/ stays denied).
+                moves.add(("", base))
+            elif word in CHDIR:
                 dest = [a for a in args if not a.startswith("-") and a.lower() != "/d"]
                 moves.add(("push" if word.startswith("push") else "cd", resolve(base, dest[0]) if dest else None))
             elif word in ("popd", "pop-location"):  # None: unknown directory, nothing is denied

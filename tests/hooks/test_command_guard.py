@@ -698,10 +698,22 @@ class Reparsing(Guard):
         self.assertEqual(command_guard.nested("trap", ["rm -rf /", "EXIT"]), [["rm -rf /"]])
 
     def test_builtin_is_the_shell_own_word(self):
-        # builtin runs the shell's own command: a cd behind it moves the shell
+        # builtin runs the shell's own command: what it runs is read
         self.allow("builtin cd sub && rm -rf build", "builtin echo git push --force")
-        self.deny(5, "builtin cd /c/other && rm -rf build", "builtin rm -rf /")
+        self.deny(5, "builtin rm -rf /", "builtin eval rm -rf /")
         self.deny(3, "builtin command git push -f")
+
+    def test_cd_behind_builtin_leaves_the_directory_as_earlier_versions_read_it(self):
+        # Earlier versions took builtin for a command no rule looks at, so the shell stayed where
+        # it was: a cd behind it is not followed, and no answer they gave changes. From C:\ the
+        # home C:\fake|home is the relative fake|home, which a cd to /tmp would make harmless.
+        for command in ("builtin cd /tmp; rm -rf 'fake|home'", "builtin command cd /tmp; rm -rf 'fake|home'",
+                        "command builtin cd /tmp; rm -rf 'fake|home'", "builtin pushd /tmp; rm -rf 'fake|home'"):
+            reason = json.loads(self.shell(command, cwd="C:\\")[1])["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn("(recursive forced deletion of the home directory: fake|home)", reason, command)
+        self.allow("builtin cd sub && rm -rf build", "builtin cd /c/other && rm -rf build")
+        # sudo -u builtin cd: in the reading where builtin is the value of -u, the cd is behind sudo
+        self.deny(5, "sudo -u builtin cd /x; rm -rf build")
 
     ENCODED = "it hands PowerShell an encoded command"
 
