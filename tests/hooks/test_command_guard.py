@@ -993,8 +993,10 @@ class Reparsing(Guard):
         self.deny(5, 'cd "$X"; powershell -SettingsFile "x;Remove-Item -Recurse -Force sub"')
         self.deny(5, 'Set-Location $X; powershell /SettingsFile "x;Remove-Item -Recurse -Force sub"', tool="PowerShell")
         self.allow('cd "$X"; powershell -SettingsFile "x;Get-Date"')
-        self.deny(5, 'cd C:/ ; powershell -NoProfile -wd C:/work/proj/a "Remove-Item -Recurse -Force Users"',
-                  'cd C:/ ; powershell "-x;Remove-Item -Recurse -Force Users;" -wd C:/work/proj/a',
+        if os.name == "nt":  # C:/ is a root only where paths are Windows paths
+            self.deny(5, 'cd C:/ ; powershell -NoProfile -wd C:/work/proj/a "Remove-Item -Recurse -Force Users"',
+                      'cd C:/ ; powershell "-x;Remove-Item -Recurse -Force Users;" -wd C:/work/proj/a')
+        self.deny(5, 'cd / ; powershell -NoProfile -wd /work/proj/a "Remove-Item -Recurse -Force .git"',
                   "powershell -wd C:/work/proj/sub -c 'Remove-Item -Recurse -Force ../../other'")
         # a line read as 5.1 that holds another: both are read
         self.deny(5, "powershell -SettingsFile \"x;powershell -SettingsFile 'y;Remove-Item -Recurse -Force C:\\'\"")
