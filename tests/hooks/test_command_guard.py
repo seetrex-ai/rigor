@@ -1403,6 +1403,13 @@ class Deletion(Guard):
         self.allow('cd "$DIR" && rm -rf build', "popd; rm -rf sub/build/*")
         self.allow('cd "$DIR" && rm -rf build', "popd; rm -rf sub/build/*", cwd="/", env=env)
 
+    def test_each_target_is_judged_in_its_own_directory(self):
+        # the same target, judged once per directory in the call: outside the project after a cd
+        self.deny(5, "rm -rf build; cd /c/other; rm -rf build", "eval rm -rf build; cd /c/other && eval rm -rf build")
+        self.deny(5, "Remove-Item -Recurse -Force build; cd C:\\other; Remove-Item -Recurse -Force build",
+                  tool="PowerShell")
+        self.allow("rm -rf build; cd sub; rm -rf build")
+
     def test_project_is_denied_by_its_absolute_path_also_under_a_temp_directory(self):
         # the project, everything in it and the directories that hold it, where paths are otherwise allowed
         for cwd in ("/tmp/job/proj", r"D:\scratch\tmp\job\proj", r"C:\Users\x\AppData\Local\Temp\job\proj"):
