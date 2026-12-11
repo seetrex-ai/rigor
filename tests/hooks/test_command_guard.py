@@ -783,13 +783,28 @@ class Reparsing(Guard):
             self.deny(3, "powershell -enc X; git push -f", "powershell -enc X -c 'git push -f'", tool=tool)
         self.allow("pwsh -ex Bypass -c Get-Date", "pwsh -NoProfile -Command Write-Host -enc")
 
+    SPLATTED = "it gives a deletion its parameters by splatting"
+
+    def test_powershell_deletion_by_splatting_is_asked(self):
+        self.asked(self.SPLATTED, "Remove-Item @p", "Remove-Item -Recurse -Force @p", "ri @params", "rm @script:p",
+                   "$p=@{Path='C:\\';Recurse=$true;Force=$true}; Remove-Item @p", tool="PowerShell")
+        self.asked(self.SPLATTED, "powershell -NoProfile -Command 'Remove-Item @p'")
+        # a denial anywhere in the command still wins
+        self.deny(5, "Remove-Item @p; rm -Recurse -Force C:\\", "rm -Recurse -Force C:\\; Remove-Item @p",
+                  tool="PowerShell")
+        self.allow("$p=@{Path='build'}; Get-ChildItem @p", "Write-Host @args", "Remove-Item -Recurse -Force build",
+                   "Remove-Item build@2x.png", tool="PowerShell")
+        self.allow("rm -rf @p", "rm -f @p")
+
     def test_intent_unreadable_powershell_forms_are_asked_never_allowed(self):
         """INTENT: a PowerShell form whose script the guard cannot read is asked (rule 8) where a
         prompt follows and denied elsewhere, never allowed in silence.
-        CONTEXT: an encoded command is base64 text: the guard does not decode it.
-        EXPIRES IF: the guard decodes and reads encoded commands."""
+        CONTEXT: an encoded command is base64 text, and a splatted deletion takes its targets
+        from a variable: the guard reads neither.
+        EXPIRES IF: the guard decodes encoded commands and follows the values of variables."""
         self.unanalysed(self.ENCODED, "powershell -EncodedCommand UgBlAG0AbwB2AGUA")
         self.unanalysed(self.ENCODED, "pwsh -ec X", tool="PowerShell")
+        self.unanalysed(self.SPLATTED, "$p=@{Path='C:\\';Recurse=$true;Force=$true}; Remove-Item @p", tool="PowerShell")
 
     def test_intent_a_reparsed_script_is_read_as_given_and_as_rebuilt(self):
         """INTENT: a script handed to a program that reads it again is read in every way the

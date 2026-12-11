@@ -17,7 +17,8 @@ Rules (numbers appear in every reason):
      nested deeper than MAX_NESTING, wrapper options that leave more readings than
      MAX_REREAD covers, scripts handed to eval, cmd or PowerShell that leave more text
      to split again than MAX_RESPLIT covers, an encoded command handed to PowerShell
-     (-EncodedCommand), or the analysis itself failed): the person is asked to confirm,
+     (-EncodedCommand), a PowerShell deletion given its parameters by splatting
+     (Remove-Item @p), or the analysis itself failed): the person is asked to confirm,
      as for rule 2.
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
@@ -229,6 +230,7 @@ TOO_DEEP = f"it nests more than {MAX_NESTING} shells"
 TOO_MANY = "the options of its wrappers leave too many readings"
 TOO_MANY_SCRIPTS = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
 ENCODED = "it hands PowerShell an encoded command"
+SPLATTED = "it gives a deletion its parameters by splatting"
 FAILED = "the guard failed while reading it"
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
@@ -980,7 +982,11 @@ def bad_target(raw, base, cwd, known=None):
     return "an absolute path outside the working directory and the temp directories"
 
 
-def check_remove(word, args, base, cwd):
+def check_remove(word, args, base, cwd, ps=False):
+    if ps and any(re.fullmatch(r"@[\w:?]+", a) for a in args):
+        # Remove-Item @p: the parameters, the targets among them, are in a variable the
+        # guard does not read. The analysis of the rest goes on: a denial still wins.
+        CALL["unanalysed"] = SPLATTED
     switches = [a.lower() for a in args if re.fullmatch(r"(/[sSqQ])+", a)]  # cmd.exe: /s /q /s/q
     if word in ("rmdir", "rd") and any("/s" in s for s in switches):
         targets = [a for a in args if a.lower() not in switches]
@@ -1222,7 +1228,7 @@ def run(commands, cwd, base, level, ps):
             if word == "git":
                 check_git(args)
             if word in REMOVERS:
-                check_remove(word, args, base, cwd)
+                check_remove(word, args, base, cwd, ps)
             if word in READERS and any(secret(a) for a in ins + [a for a in args if not a.startswith("-")]):
                 deny("7 (reading a secret file)", "Do not print secrets: check that the file "
                      "exists or read its .example template, or ask the user for the value.")
