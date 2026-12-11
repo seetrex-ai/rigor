@@ -67,9 +67,12 @@ failures has not been verified by running them.
   lost. One script of any length the guard analyses, read in its three ways, stays within
   the limit; several long scripts in one call may not, such as `eval` inside `eval` of
   words that are read again, or `pwsh`, `cmd` and `--%` inside one another, each of whose
-  levels hands on more than one script. With it, the slowest command of 100 000 characters
-  measured takes under a second, where without it one took over 30 seconds, past the
-  timeout of the hook.
+  levels hands on more than one script. The values of `-WorkingDirectory` given to one
+  `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
+  under "Scripts read again"): before that bound, `pwsh` with thousands of `-wd` before a
+  long script took from 12 to 49 seconds, all of it spent before the limit above was
+  reached. With both, the slowest command of 100 000 characters measured takes under a
+  second, where without them one took over 30 seconds, past the timeout of the hook.
 - **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
   `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
   `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
@@ -209,7 +212,12 @@ How the guard reads a command, for every rule:
     a `-File`; reading it as a command can only add a denial). The value of
     `-WorkingDirectory` (`-wd`, and abbreviations from `-wo`) is where the script runs: the
     script is judged as after a `cd` there, and when the guard cannot follow that directory
-    (a variable, `-wd $d`) it is not sure of it, and a relative deletion is denied. An
+    (a variable, `-wd $d`) it is not sure of it, and a relative deletion is denied. Given
+    several times, each distinct value is a directory the script is judged in (`pwsh` 7.7.1
+    runs it in the last one; the guard does not rely on which), up to four: past four, the
+    last four are kept and rule 8 asks, so a deletion that only an earlier one would make
+    dangerous is asked about, not denied (`pwsh -wd .. -wd b -wd c -wd d -wd e -c
+    'Remove-Item -Recurse -Force proj'`). An
     encoded command is not read (rule 8). What earlier versions read, the words after the
     first `/c` or `/k` given to cmd or after the first abbreviation of `-Command` wherever
     it is, is read too, in the directory of the command, so that no denial they made is
@@ -221,8 +229,12 @@ How the guard reads a command, for every rule:
     `-Debug` (`-db`), and `-ErrorAction` (`-ea`), `-WarningAction` (`-wa`),
     `-InformationAction` (`-infa`), `-ErrorVariable` (`-ev`), `-WarningVariable` (`-wv`),
     `-InformationVariable` (`-iv`), `-OutVariable` (`-ov`), `-OutBuffer` (`-ob`) and
-    `-PipelineVariable` (`-pv`), which take the next word as their value unless it is glued
-    to them (`-ea:0`): `iex -ea 0 'Remove-Item -Recurse -Force .git'` is denied.
+    `-PipelineVariable` (`-pv`) and `-ProgressAction` (`-proga`), which take the next word
+    as their value unless it is glued to them (`-ea:0`). A colon followed by a space gives
+    the value as the next word, to a switch too (`-ea: 0`, `-Verbose: $true`), and an en
+    dash, an em dash or a horizontal bar is read as the dash of a parameter (`–Verbose`), as
+    PowerShell reads them: `iex -ea 0 'Remove-Item -Recurse -Force .git'` and
+    `iex -ea: 0 'Remove-Item -Recurse -Force .git'` are denied.
   - What the readings miss (allowed): delimiters between the arguments of `rd`
     (`cmd /c rd,/s,/q,C:\`, and `rd /s /q x,C:\`, where cmd reads `x` and `C:\`); a
     backtick inside a cmd script, which the guard reads with PowerShell's rules as an
@@ -549,3 +561,14 @@ Differential runs recorded:
   commands per mode went from a pass to a denial (drive-relative forms, `powershell`/`iex`,
   `eval`, `cmd`, `trap`); the only passes that became questions are encoded commands and
   splatting. No call of the run took more than 0.5 s.
+- **Bounded `-WorkingDirectory` values and the rest of `Invoke-Expression`'s common
+  parameters** (`-ProgressAction`, a colon followed by a space, the dashes PowerShell
+  accepts). Differential run (in-process, on Windows, against 5c14fe1 and against the
+  previous commit a6ec4f9): 3,463 commands (every string of the guard tests, plus
+  generated `iex` and `pwsh -wd` forms and 9 legitimate commands), each with both tools
+  and in the modes `default`, `bypassPermissions` and none. Against 5c14fe1: no
+  transition from a denial to a pass or a question, nor from a question to a pass, and no
+  legitimate command changed. Against a6ec4f9: 862 passes became denials (the `iex` forms)
+  and 98 passes became questions (more than four `-WorkingDirectory` values); 48 denials
+  became questions, all in the mode `default`, all with `..` among the earlier values
+  past the four kept. No call of the run took more than 0.12 s.
