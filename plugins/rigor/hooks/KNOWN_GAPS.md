@@ -350,7 +350,14 @@ How the guard reads a command, for every rule:
   Windows PowerShell 5.1.26100 takes it. For `pwsh`, an option that is not in the guard's
   list and takes a value hides the command that follows it: the value is read as the
   command and the real command as its arguments. For `powershell`, the table of 5.1 is
-  read too, in which every option it does not know starts the command.
+  read too, in which every option it does not know starts the command. With the Bash tool,
+  the line of `cmd`, `powershell` and `pwsh` is also read as Git Bash hands it to a Windows
+  program, where a word that begins with `//` loses one slash (`powershell //ep Bypass
+  "..."` runs its script: measured with Git for Windows, MSYS 3.6.6, and 5.1.26100). Git
+  Bash keeps `//a/b` as it is, and converts nothing under `MSYS_NO_PATHCONV=1` or
+  `MSYS2_ARG_CONV_EXCL`; the guard converts every such word, which can only add a denial
+  (also on Linux and macOS, where nothing is converted). A single `/x`, which Git Bash
+  turns into a path, is still read as an option.
 - **The command line of cmd.** Variables (`%var%`) and `set` are not modelled: a target
   built from them is not seen. Single quotes are plain characters in cmd, but the guard
   reads them as quotes, so a blank inside them separates two words for cmd and not for the

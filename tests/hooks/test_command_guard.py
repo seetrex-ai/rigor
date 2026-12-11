@@ -968,6 +968,11 @@ class Reparsing(Guard):
         command += "p" * (99000 - len(command)) + "'"
         self.assertLess(len(command), command_guard.MAX_COMMAND)
         self.deny(5, command)
+        # the line as Git Bash hands it over is read at the end of the call as well (read in
+        # the middle, its script, about 23,000 characters, would spend the budget left)
+        command = "pwsh //wd a -c " + unit * 1200 + "; pwsh -wd .. -c 'Remove-Item -Recurse -Force proj; #"
+        command += "p" * (99000 - len(command)) + "'"
+        self.deny(5, command)
         self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
                   "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 
@@ -1026,6 +1031,32 @@ class Reparsing(Guard):
         self.unanalysed("it nests more than 5 shells", "eval " * 5 + "powershell -SettingsFile x")
         self.unanalysed("it nests more than 5 shells", 'eval eval eval eval powershell -SettingsFile "x;powershell -SettingsFile y"')
         self.allow("eval " * 4 + "powershell -SettingsFile x", "eval " * 5 + "pwsh -SettingsFile x")
+
+    def test_intent_git_bash_hands_windows_programs_one_slash_fewer(self):
+        # Git Bash hands cmd, powershell and pwsh //ep as /ep (measured: 5.1 runs the script
+        # after //ep Bypass from Git Bash): under Bash the line is also read so, wherever it
+        # is nested; under PowerShell nothing is converted, and pwsh runs no //ep
+        self.deny(3, "powershell //ep Bypass 'git push --force origin main'",
+                  "powershell //in x 'git push --force origin main'",
+                  "powershell '//ep ' Bypass 'git push --force origin main'",
+                  "cmd //c powershell //ep Bypass 'git push --force origin main'",
+                  "bash -c \"powershell //ep Bypass 'git push --force origin main'\"",
+                  "env powershell //ep Bypass 'git push --force origin main'")
+        self.deny(5, "powershell //w Hidden 'Remove-Item -Recurse -Force C:/'",
+                  "powershell //ExecutionPolicy Bypass 'Remove-Item -Recurse -Force .git'",
+                  "pwsh //wd .. -c 'Remove-Item -Recurse -Force proj'",
+                  "pwsh -NoProfile //wd .. -c 'Remove-Item -Recurse -Force proj'",
+                  "pwsh '//wd ' .. -c 'Remove-Item -Recurse -Force proj'",  # trimmed after it
+                  # read by cmd, which drops its ^ escapes
+                  "cmd //c powershell //ep Bypass Remove-Item -Recurse -Force .gi^t")
+        self.allow("powershell //ep Bypass 'git push --force origin main'", tool="PowerShell")
+        self.allow("powershell //ep Bypass Get-Date", "cmd //c dir", "pwsh //wd .. -c Get-ChildItem")
+
+    def test_git_bash_line(self):
+        for given, passed in ((["//ep", "Bypass"], ["/ep", "Bypass"]), (["//", "x"], ["/", "x"]),
+                              (["///ep"], ["//ep"]), (["//ep "], ["/ep "]), (["/ep", "-c"], ["/ep", "-c"]),
+                              (["//a/b"], ["/a/b"]), ([" //ep"], [" //ep"])):
+            self.assertEqual(command_guard.git_bash_line(given), passed)
 
     def test_windows_powershell_script(self):
         script = command_guard.windows_powershell_script

@@ -1231,6 +1231,13 @@ def windows_powershell_script(args):
     return []
 
 
+def git_bash_line(args):
+    """The words of a command line as Git Bash hands them to a Windows program: a word that
+    begins with // loses one slash (//ep is /ep, the option). Git Bash keeps //a/b, which is
+    converted here too: an extra reading can only add a denial."""
+    return [a[1:] if a.startswith("//") else a for a in args]
+
+
 def ps_dashed(word):
     """word with the dashes PowerShell accepts for a parameter ("-" and PS_DASHES) read as
     ASCII: two leading ones as "--" (pwsh takes --x and also, two alike, as ––x; read for
@@ -1479,29 +1486,33 @@ def run(commands, cwd, base, level, ps, first=False):
             earlier = first_read(word, args) if first else []
             if earlier:
                 inner = [(earlier, None)] + [pair for pair in inner if pair != (earlier, None)]
-            if word in ("powershell", "pwsh") and [a.strip(PS_BLANKS) for a in args] != args:
-                # .NET trims each word of the command line (" -c" is -c): the line is also read so,
-                # once every other reading of the call is made (run_later), so that it takes no
-                # part of the budgets from them (5.1 also skips an empty word, which its own
-                # reading below does)
-                for script, where in handed(word, [a.strip(PS_BLANKS) for a in args], ps):
-                    if script is UNREADABLE:
-                        CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
-                    elif (script, where) not in inner:
-                        here = base if where is None else resolve(base, where)
-                        CALL.setdefault("later", []).append((script, UNSURE if here is None else here, level))
-            if word == "powershell":
-                # Windows PowerShell 5.1 reads its command line by its own table: its script is read
-                # too, in the directory of the command, once every other reading of the call is made
-                # (run_later), so that it takes no part of the budget from them. Under PowerShell
-                # syntax the line is also read without its first stop-parsing token --%.
-                lines = [args] + ([args[:args.index("--%")] + args[args.index("--%") + 1:]] if ps and "--%" in args else [])
-                for line in lines:
-                    script = windows_powershell_script(line)
-                    if script is UNREADABLE:
-                        CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
-                    elif script and (script, None) not in inner:
-                        CALL.setdefault("later", []).append((script, UNSURE if base is None else base, level))
+            # Git Bash hands a Windows program each word that begins with // with one slash fewer
+            # (//ep is /ep): under Bash syntax the line of cmd, powershell or pwsh is also read so
+            passed = git_bash_line(args) if not ps and word in ("cmd", "powershell", "pwsh") else args
+            for line in [args] + ([passed] if passed != args else []):
+                trimmed = [a.strip(PS_BLANKS) for a in line] if word in ("powershell", "pwsh") else line
+                # .NET trims each word of the command line (" -c" is -c): the line is also read so.
+                # These readings are made once every other reading of the call is made (run_later),
+                # so that they take no part of the budgets from them (5.1 also skips an empty word,
+                # which its own reading below does)
+                for given in ([line] if line is not args else []) + ([trimmed] if trimmed != line else []):
+                    for script, where in handed(word, given, ps):
+                        if script is UNREADABLE:
+                            CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
+                        elif (script, where) not in inner:
+                            here = base if where is None else resolve(base, where)
+                            CALL.setdefault("later", []).append((word, script, UNSURE if here is None else here, level))
+                if word == "powershell":
+                    # Windows PowerShell 5.1 reads its command line by its own table: its script is
+                    # read too, in the directory of the command, at the end of the call as above.
+                    # Under PowerShell syntax the line is also read without its first stop-parsing
+                    # token --%.
+                    stopped = [line[:line.index("--%")] + line[line.index("--%") + 1:]] if ps and "--%" in line else []
+                    for script in [windows_powershell_script(given) for given in [line] + stopped]:
+                        if script is UNREADABLE:
+                            CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
+                        elif script and (script, None) not in inner:
+                            CALL.setdefault("later", []).append((word, script, UNSURE if base is None else base, level))
             if inner and level >= MAX_NESTING:
                 CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             elif inner:
@@ -1536,16 +1547,16 @@ def run(commands, cwd, base, level, ps, first=False):
 
 
 def run_later(cwd):
-    """Read the scripts run() left for the end of the call (CALL["later"]): each in PowerShell
-    syntax, in the directory it was left with, one level deeper. A script read here may leave
-    another: it is read too."""
+    """Read the scripts run() left for the end of the call (CALL["later"]): each as the program
+    that runs it reads it (cmd, powershell or pwsh: in PowerShell syntax), in the directory it
+    was left with, one level deeper. A script read here may leave another: it is read too."""
     later = CALL.setdefault("later", [])
     while later:
-        script, base, level = later.pop(0)
+        word, script, base, level = later.pop(0)
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             continue
-        for commands, _ in script_readings("powershell", script, True, base, level):
+        for commands, _ in script_readings(word, script, True, base, level):
             run(commands, cwd, base, level + 1, True)
 
 
