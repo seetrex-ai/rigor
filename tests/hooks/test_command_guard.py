@@ -866,6 +866,24 @@ class Reparsing(Guard):
         self.assertLess(len(command), command_guard.MAX_COMMAND)
         self.deny(5, command)
 
+    def test_reparsed_scripts_are_fast_on_99000_hostile_characters(self):
+        # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
+        # may answer here (nesting, the budget of MAX_RESPLIT), so these are not in Parsing.HOSTILE.
+        dangerous = {("rm -rf C:x ", "Bash"), ("rm -rf C:x ", "PowerShell"), ("Remove-Item @p ", "PowerShell")}
+        for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ", "trap 'x' EXIT ",
+                     "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '", "cmd /c cmd /r cmd /k a^ ",
+                     "eval eval 'a b' "):
+            for tool in ("Bash", "PowerShell"):
+                command, best = (unit * (99000 // len(unit) + 1))[:99000], 9.0
+                for _ in range(3):
+                    started = time.perf_counter()
+                    rc, out = self.call_entry(command, tool=tool)
+                    best = min(best, time.perf_counter() - started)
+                self.assertEqual(rc, 0)
+                self.assertLess(best, 1.0, (tool, unit, best))
+                if (unit, tool) in dangerous:
+                    self.assertTrue(out, (tool, unit))  # never allowed
+
 
 class GitRules(Guard):
     DISCARDS = ("git reset --hard", "git reset --hard HEAD~1", "git checkout -- .", "git checkout .",
