@@ -1098,29 +1098,34 @@ def ps_option(word):
 
 
 def powershell_script(args):
-    """The script of a powershell or pwsh command line, as its words: [] for none (a
-    -File, or only options) and UNREADABLE for an encoded command."""
-    value = False
+    """The script of a powershell or pwsh command line, as its words ([] for none: a -File,
+    or only options; UNREADABLE for an encoded command), and the values of its
+    -WorkingDirectory options, the directory the script runs in."""
+    value, directories = "", []
     for j, a in enumerate(args):
         if value:  # the value of the option before
-            value = False
+            directories += [a] if value == "-workingdirectory" else []
+            value = ""
             continue
         option = ps_option(a)
         if not option:
             # the first word that is no option starts the command: -Command is the default
             # of powershell (pwsh takes it as a -File, and reading it as a command can only
             # add a denial). "-" alone, the input, is read as a command named "-": nothing.
-            return args[j:]
+            return args[j:], directories
         if option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
                 or (len(option) > 8 and "-encodedarguments".startswith(option)):
-            return UNREADABLE
+            return UNREADABLE, directories
         if "-command".startswith(option):
-            return args[j + 1:]  # the rest of the command line is the script
+            return args[j + 1:], directories  # the rest of the command line is the script
         if "-file".startswith(option):
-            return []
-        value = option in PS_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
-                                                for long, shortest in PS_VALUE_OPTIONS)
-    return []
+            return [], directories
+        if option == "-wd" or (len(option) > 2 and "-workingdirectory".startswith(option)):
+            value = "-workingdirectory"
+        elif option in PS_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
+                                             for long, shortest in PS_VALUE_OPTIONS):
+            value = option
+    return [], directories
 
 
 def common_parameter(word):
@@ -1137,13 +1142,15 @@ def common_parameter(word):
     return 0
 
 
-def nested(word, args, ps=False):
-    """The scripts handed to a program that runs them, each as its tokens, or []; UNREADABLE
-    among them for one the guard cannot read. ps: the command is read in PowerShell syntax."""
+def handed(word, args, ps=False):
+    """The scripts handed to a program that runs them, as (tokens, directory) pairs, or []:
+    directory is where the script runs, a value of pwsh -WorkingDirectory, or None for the
+    directory of the command. UNREADABLE stands for a script the guard cannot read. ps: the
+    command is read in PowerShell syntax."""
     if word in SHELLS:
         kind, text = runs(word, args)
-        return [[text]] if kind == "code" and text else []
-    script = []
+        return [([text], None)] if kind == "code" and text else []
+    script, directories = [], []
     if word == "eval":
         script = args[1:] if args[:1] == ["--"] else args
     elif word == "trap" and not ps:  # in PowerShell, trap { ... } is a keyword
@@ -1169,7 +1176,7 @@ def nested(word, args, ps=False):
             else:
                 break
     elif word in ("powershell", "pwsh"):
-        script = powershell_script(args)
+        script, directories = powershell_script(args)
     elif word == "cmd":
         for j, a in enumerate(args):
             # /c, /k or /r (//c from Git Bash) starts the script, wherever it is in its word
@@ -1182,20 +1189,28 @@ def nested(word, args, ps=False):
         while script and not script[0].lstrip(CMD_DELIMITERS):
             script = script[1:]
         script = [script[0].lstrip(CMD_DELIMITERS)] + script[1:] if script else []
-    scripts = [UNREADABLE] if script is UNREADABLE else [script] if script else []
+    pairs = [(UNREADABLE, None)] if script is UNREADABLE else \
+        [(script, directory) for directory in directories or [None]] if script else []
     if ps and word in ("cmd", "powershell", "pwsh") and "--%" in args:
         # PowerShell hands what follows its stop-parsing token --% to the program as it is:
         # the command line is read without the first such token too (an extra reading; ps is
         # false there, which stops at one token: cmd, powershell and pwsh read ps for it only)
         j = args.index("--%")
-        scripts += [extra for extra in nested(word, args[:j] + args[j + 1:]) if extra not in scripts]
+        pairs += [pair for pair in handed(word, args[:j] + args[j + 1:]) if pair not in pairs]
     if word in ("cmd", "powershell", "pwsh"):
         # What earlier versions read: the words that follow the first /c or /k alone, or the
-        # first abbreviation of -Command, wherever it is. It may only add a denial.
+        # first abbreviation of -Command, wherever it is, in the directory of the command. It
+        # may only add a denial.
         earlier = first_switch(word, args)
-        if earlier and earlier != script:
-            scripts.append(earlier)
-    return scripts
+        if earlier and (earlier, None) not in pairs:
+            pairs.append((earlier, None))
+    return pairs
+
+
+def nested(word, args, ps=False):
+    """The scripts handed to a program that runs them, each as its tokens, or []; UNREADABLE
+    among them for one the guard cannot read. ps: the command is read in PowerShell syntax."""
+    return [script for script, _ in handed(word, args, ps)]
 
 
 def first_switch(word, args):
@@ -1273,12 +1288,12 @@ def run(commands, cwd, base, level, ps):
                 or (sep in ("(", "$(") and before in ("eval",) + EVALUATORS)
                 or (sep == "$(" and before == "$")  # $(curl ..) as the command itself: its output is run
                 for before, given in prev)
-            inner = nested(word, args, ps)
-            if UNREADABLE in inner:  # the analysis of the rest goes on: a denial still wins
+            inner = handed(word, args, ps)
+            if any(script is UNREADABLE for script, _ in inner):  # the analysis of the rest goes on
                 CALL["unanalysed"] = ENCODED
-                inner = [script for script in inner if script is not UNREADABLE]
+                inner = [(script, where) for script, where in inner if script is not UNREADABLE]
             if piped or wrapped or (inner and word in SHELLS + ("eval",)
-                                    and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0][0])):
+                                    and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0][0][0])):
                 deny("6 (downloaded code piped straight into an interpreter)", "Download to a "
                      "file, read it, then run the file; or ask the user to run it.")
             if own and (word in CHDIR or word in ("popd", "pop-location")):
@@ -1302,9 +1317,13 @@ def run(commands, cwd, base, level, ps):
             elif inner:
                 # the nested script follows the syntax of the shell that runs it
                 sub = word in ("cmd", "powershell", "pwsh") or (ps and word not in SHELLS)
-                for script in inner:
+                for script, where in inner:
+                    # pwsh -WorkingDirectory: the script runs there, as after a cd (UNSURE when
+                    # the guard cannot follow it)
+                    here = base if where is None else resolve(base, where)
+                    here = UNSURE if here is None else here
                     for commands in script_readings(word, script, sub):
-                        run(commands, cwd, base, level + 1, sub)
+                        run(commands, cwd, here, level + 1, sub)
             if word == "git":
                 check_git(args)
             if word in REMOVERS:

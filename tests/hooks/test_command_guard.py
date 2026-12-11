@@ -815,6 +815,23 @@ class Reparsing(Guard):
         self.assertEqual(command_guard.nested("iex", ["-ea", "0", "-vb", "x"]), [["x"]])
         self.assertEqual(command_guard.nested("iex", ["-ea:0", "-Command:y", "z"]), [["y", "z"]])
 
+    def test_pwsh_script_runs_in_its_working_directory(self):
+        # pwsh -WorkingDirectory DIR runs its script in DIR, as after cd DIR
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, 'pwsh -wd .. -c "Remove-Item -Recurse -Force proj"',
+                      'pwsh -WorkingDirectory .. -Command "Remove-Item -Recurse -Force proj"',
+                      'pwsh -wo .. Remove-Item -Recurse -Force proj', tool=tool)
+            self.allow('pwsh -wd C:/work/proj/sub -c "Remove-Item -Recurse -Force build"', tool=tool)
+        self.deny(5, "pwsh -wd C:\\ -c Remove-Item -Recurse -Force .\\Users",
+                  "pwsh -wd .. --% -c Remove-Item -Recurse -Force proj", tool="PowerShell")
+        self.allow('pwsh -wd C:\\work\\proj\\sub -c "Remove-Item -Recurse -Force build"', tool="PowerShell")
+        # a directory the guard cannot follow leaves it unsure: a relative deletion is denied
+        reason = json.loads(self.shell('pwsh -wd $d -c "Remove-Item -Recurse -Force build"', tool="PowerShell")[1])
+        self.assertIn("a relative path after a change of directory the guard is not sure of",
+                      reason["hookSpecificOutput"]["permissionDecisionReason"])
+        # what earlier versions read stays read, in the directory of the command
+        self.deny(5, "cd /c/other; pwsh -wd C:/work/proj/x -c 'Remove-Item -Recurse -Force build'")
+
     def test_cmd_finds_its_switch_anywhere_in_a_word(self):
         # cmd takes /c, /k or /r wherever it is in a word, after other switches, and skips the
         # delimiters (blanks , ; =) that follow it
