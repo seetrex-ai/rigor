@@ -1532,11 +1532,13 @@ class Deletion(Guard):
         self.allow("Remove-Item -Recurse -Force C:\\work\\proj\\dist", tool="PowerShell")
 
     def test_cd_to_a_drive_relative_path_leaves_the_directory_unsure(self):
+        # cd C: alone too: Git Bash goes to the root of the drive, Windows to its current directory
         for command in ("cd C:.. && rm -rf build", "cd C:sub; rm -rf build", "cd D:x && rm -rf ./out",
-                        'cd "$DIR"; cd C:.. && rm -rf build'):
+                        'cd "$DIR"; cd C:.. && rm -rf build', "cd C: && rm -rf build", "cd d: && rm -rf build"):
             reason = json.loads(self.shell(command)[1])["hookSpecificOutput"]["permissionDecisionReason"]
             self.assertIn(f"(recursive forced deletion of {command_guard.UNSURE_TARGET}: ", reason, command)
-        self.deny(5, "Set-Location C:..; Remove-Item -Recurse -Force build", tool="PowerShell")
+        self.deny(5, "Set-Location C:..; Remove-Item -Recurse -Force build",
+                  "Set-Location C:; Remove-Item -Recurse -Force build", tool="PowerShell")
         self.allow("cd C:.. && rm -rf C:/work/proj/build", "cd C:sub; cd /c/work/proj && rm -rf build")
 
     def test_intent_drive_relative_deletion_target_is_denied(self):

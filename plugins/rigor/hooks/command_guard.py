@@ -772,14 +772,16 @@ def norm(path):
 
 def resolve(base, path):
     """Directory reached from base through path, None when it cannot be known, or UNSURE
-    when base is and the path is not absolute, or when the path is drive-relative (C:x)."""
+    when base is and the path is not absolute, or when the path is drive-relative (C:x, or
+    C: alone, which Git Bash takes to the root of the drive and Windows to its current
+    directory)."""
     path = os.path.expanduser(path)
     if os.name == "nt":
         path = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", path)  # Git Bash drive form
     if re.search(r"[$%`*]", path):
         return None
-    if re.match(r"[A-Za-z]:(?![/\\])", path) and len(path) > 2:
-        return UNSURE  # cd C:x: see DRIVE_RELATIVE
+    if re.match(r"[A-Za-z]:(?![/\\])", path):
+        return UNSURE  # cd C:x, cd C:: see DRIVE_RELATIVE
     if base is None and not os.path.isabs(path):
         return None
     if (norm(path) + "/").startswith("/tmp/"):
