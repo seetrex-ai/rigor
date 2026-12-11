@@ -899,6 +899,76 @@ class Reparsing(Guard):
                          (["y"], [], ["-NoProfile", "-c", "y"]))
         self.assertEqual(command_guard.powershell_script(["-wd", "a", "-c", "y"]), (["y"], ["a"], []))
 
+    def test_intent_each_powershell_executable_is_read_as_it_reads_its_command_line(self):
+        # AD1: powershell is Windows PowerShell 5.1 (or, elsewhere, an older pwsh): its line is
+        # read as both read it. pwsh is PowerShell 7 alone: an option only 5.1 lacks takes its
+        # value there (pwsh -SettingsFile x reads x as a file), and is no command.
+        payload = '"x;Remove-Item -Recurse -Force C:\\"'
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, *[f"powershell {options} {payload}" for options in (
+                "-SettingsFile", "-ConfigurationFile", "-CustomPipeName", "-ExecutionPolicy Bypass -SettingsFile",
+                "-ExecutionPolicy Bypass -ConfigurationFile", "-ExecutionPolicy Bypass -CustomPipeName",
+                "-ConfigurationFile c", "-v", "-Version", "-PSConsoleFile", "-con", "-Login", "-wd:x", "-NoProfile -l")],
+                "powershell -NoProfile -ep \"'\" -Login -ep \"x;Remove-Item -Recurse -Force C:\\ #'\"",
+                f"powershell.exe -SettingsFile {payload}",
+                f"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -v {payload}",
+                "powershell -wd .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)  # read as pwsh reads it
+            self.allow("pwsh -SettingsFile 'x;Remove-Item -Recurse -Force C:\\' -c Get-Date",
+                       "pwsh -Version 'x;Remove-Item -Recurse -Force C:\\'", tool=tool)
+
+    def test_intent_the_windows_powershell_reading_takes_nothing_from_the_others(self):
+        # AD2: the reading of powershell as 5.1 is made once every other reading of the call is
+        # made, so it takes no part of MAX_RESPLIT from them. Here it would (about 70,000
+        # characters read twice before the deletion): the deletion in .. is still read, and the
+        # 5.1 reading is still waiting when it is denied.
+        unit = "'a b c d e f g h' "
+        command = "powershell -SettingsFile x " + unit * 3800 + "; pwsh -wd .. -c 'Remove-Item -Recurse -Force proj; #"
+        command += "p" * (99000 - len(command)) + "'"
+        self.assertLess(len(command), command_guard.MAX_COMMAND)
+        rc, out = self.call_entry(command)
+        self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny")
+        self.assertTrue(command_guard.CALL.get("later"))
+        self.assertGreater(4 * len(unit) * 3800 * 16 // 18 + 2 * (99000 - 27 - len(unit) * 3800),
+                           command_guard.MAX_RESPLIT)  # the readings, had the 5.1 one been made first
+
+    def test_scenario_windows_powershell_runs_its_script_where_it_is_started(self):
+        # 5.1 takes -WorkingDirectory and does nothing with it: the script runs in the directory
+        # of the command, also when it is not the project
+        self.deny(5, 'cd C:/ ; powershell -NoProfile -wd C:/work/proj/a "Remove-Item -Recurse -Force Users"',
+                  'cd C:/ ; powershell "-x;Remove-Item -Recurse -Force Users;" -wd C:/work/proj/a',
+                  "powershell -wd C:/work/proj/sub -c 'Remove-Item -Recurse -Force ../../other'")
+        # a line read as 5.1 that holds another: both are read
+        self.deny(5, "powershell -SettingsFile \"x;powershell -SettingsFile 'y;Remove-Item -Recurse -Force C:\\'\"")
+        # under PowerShell syntax, the line is read without its stop-parsing token too
+        self.deny(5, 'powershell --% -SettingsFile "x;Remove-Item -Recurse -Force C:\\"',
+                  "powershell -nop --% -i Text Remove-Item -Recurse -Force C:\\", tool="PowerShell")
+        self.allow("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1",
+                   "pwsh -NoLogo -NonInteractive -Command Get-ChildItem",
+                   'powershell -NoProfile -Command "Remove-Item -Recurse -Force build"',
+                   "powershell -nop -noni -WindowStyle Hidden -File x.ps1", "powershell -Sta -NoProfile -Command Get-Date",
+                   "powershell -wd C:/work/proj/sub -c Get-Date", "powershell -ConfigurationName x -c Get-Date",
+                   "powershell -NoLogo -NoExit -Command Get-Date", "powershell -mta -imp -c Get-Date",
+                   "powershell -InputFormat Text -OutputFormat Text -c Get-Date", "powershell -ex Bypass -c Get-Date",
+                   "powershell /nop /c Get-Date", "powershell -NoProfile -Command -", "powershell -Help")
+
+    def test_windows_powershell_nesting_is_bounded(self):
+        # a 5.1 reading inside five shells is not made: rule 8 asks (pwsh reads x as a file there)
+        self.unanalysed("it nests more than 5 shells", "eval " * 5 + "powershell -SettingsFile x")
+        self.allow("eval " * 4 + "powershell -SettingsFile x", "eval " * 5 + "pwsh -SettingsFile x")
+
+    def test_windows_powershell_script(self):
+        script = command_guard.windows_powershell_script
+        for args, expected in (
+                (["--c", "x"], ["--c", "x"]), (["-wd", "a", "y"], ["y"]), (["-nop", "-SettingsFile", "x"], ["-SettingsFile", "x"]),
+                (["-con", "x"], ["-con", "x"]), (["-config", "x", "y"], ["y"]), (["-ec", "X"], command_guard.UNREADABLE),
+                (["-NoProfile", "-File", "a.ps1"], []), (["-c", "x", "y"], ["x", "y"]), (["-co", "x"], ["x"]),
+                (["-im", "x"], ["-im", "x"]), (["-imp", "x"], ["x"]), (["-n", "x"], ["-n", "x"]), (["-noni", "x"], ["x"]),
+                (["-mt", "x"], ["-mt", "x"]), (["-mta", "x"], ["x"]), (["-w", "Hidden", "x"], ["x"]),
+                (["-i", "Text", "x"], ["x"]), (["-int", "x"], ["-int", "x"]), (["/wd", "a", "x"], ["x"]),
+                (["\u2013nop", "x"], ["x"]), (["-nop:x", "y"], ["-nop:x", "y"]), (["-?"], []), (["-ep"], []),
+                (["-ss", "x"], ["-ss", "x"]), (["-s", "x"], ["x"]), (["-set", "x"], ["-set", "x"])):
+            self.assertEqual(script(args), expected, args)
+
     def test_powershell_options_written_with_a_powershell_dash(self):
         # PowerShell takes an en dash, an em dash or a horizontal bar for the dash of an option
         for tool in ("Bash", "PowerShell"):
@@ -1103,6 +1173,9 @@ class Reparsing(Guard):
                                          "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
                                          "cmd /c cmd /r cmd /k a^ ", "eval eval 'a b' ", "cmd /c --% ", "x/c ")]
         units += [("powershell ", "-x "), ("pwsh -NoProfile ", "\u2013\u2013x ")]  # a switch after another
+        # Windows PowerShell 5.1 reads powershell again, at the end of the call
+        units += [("powershell ", unit) for unit in ("-SettingsFile x ", "-nop ", "-wd a ", "--x ")]
+        units += [("", "powershell -v x; "), ('powershell -c "', "powershell -v x; ")]
         # one deletion of many targets, read again at each level: each reading repeats the targets
         # pwsh and cmd hand on several scripts at each level (the implicit command, the line read
         # without --%, the words after the first -c): each level multiplied them

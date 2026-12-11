@@ -184,6 +184,18 @@ PS_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdire
                     ("-inputformat", 4), ("-configurationname", 4), ("-configurationfile", 4),
                     ("-custompipename", 3), ("-settingsfile", 3), ("-psconsolefile", 3), ("-version", 2))
 PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
+# How Windows PowerShell 5.1 (powershell.exe) reads its own command line, measured on
+# 5.1.26100: the options whose value is the next word, then the switches (the modes that run
+# nothing, -ServerMode and -Help, read as switches), each with the length of its shortest
+# abbreviation, then other short names. Any other option starts the command
+# (powershell -v "x;Remove-Item ..." runs Remove-Item), as does a word in --x or -x:y.
+PS51_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdirectory", 3), ("-outputformat", 2),
+                      ("-inputformat", 2), ("-configurationname", 7))
+PS51_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
+PS51_SWITCHES = (("-noprofile", 4), ("-nologo", 4), ("-noninteractive", 5), ("-noexit", 4), ("-sta", 3), ("-mta", 4),
+                 ("-servermode", 2), ("-socketservermode", 3), ("-namedpipeservermode", 4),
+                 ("-importsystemmodules", 4), ("-help", 2))
+PS51_SWITCH_NAMES = ("-?",)
 # PowerShell's common parameters, which Invoke-Expression takes before its script: the
 # switches, then those whose value is the next word (or glued to them: -ea:0), each with
 # its alias (see common_parameter)
@@ -1135,8 +1147,7 @@ def powershell_script(args):
             # of powershell (pwsh takes it as a -File, and reading it as a command can only
             # add a denial). "-" alone, the input, is read as a command named "-": nothing.
             return args[j:], directories, switched or []
-        if option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
-                or (len(option) > 8 and "-encodedarguments".startswith(option)):
+        if ps_encoded(option):
             return UNREADABLE, directories, switched or []
         if "-command".startswith(option):
             return args[j + 1:], directories, switched or []  # the rest of the command line is the script
@@ -1150,6 +1161,49 @@ def powershell_script(args):
         elif switched is None:
             switched = args[j:]
     return [], directories, switched or []
+
+
+def ps_encoded(option):
+    """Whether option, as ps_option gives it, hands powershell or pwsh an encoded command."""
+    return option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
+        or (len(option) > 8 and "-encodedarguments".startswith(option))
+
+
+def ps51_option(word):
+    """A word given to Windows PowerShell 5.1 as an option, as -name in lower case (/name and
+    one dash of PS_DASHES alike), or "" when it is no option. --x, which 5.1 takes as text,
+    is read as an option it does not know: the command starts there all the same."""
+    option = ps_dashed(word).lower()
+    option = "-" + option[1:] if option.startswith("/") else option
+    return option if option.startswith("-") and len(option) > 1 else ""
+
+
+def windows_powershell_script(args):
+    """The script of a powershell command line as Windows PowerShell 5.1 reads it (see
+    PS51_VALUE_OPTIONS), as its words ([] for none: a -File, or only options; UNREADABLE for
+    an encoded command). 5.1 runs it in the directory of the command: it takes the value of
+    -WorkingDirectory and does nothing with it."""
+    value = False
+    for j, a in enumerate(args):
+        if value:  # the value of the option before
+            value = False
+            continue
+        option = ps51_option(a)
+        if not option:
+            return args[j:]
+        if ps_encoded(option):
+            return UNREADABLE
+        if "-command".startswith(option):
+            return args[j + 1:]
+        if "-file".startswith(option):
+            return []
+        if option in PS51_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
+                                             for long, shortest in PS51_VALUE_OPTIONS):
+            value = True
+        elif not (option in PS51_SWITCH_NAMES or any(len(option) >= shortest and long.startswith(option)
+                                                      for long, shortest in PS51_SWITCHES)):
+            return args[j:]  # an option 5.1 does not know: the command starts there
+    return []
 
 
 def ps_dashed(word):
@@ -1400,6 +1454,18 @@ def run(commands, cwd, base, level, ps, first=False):
             earlier = first_read(word, args) if first else []
             if earlier:
                 inner = [(earlier, None)] + [pair for pair in inner if pair != (earlier, None)]
+            if word == "powershell":
+                # Windows PowerShell 5.1 reads its command line by its own table: its script is read
+                # too, in the directory of the command, once every other reading of the call is made
+                # (run_later), so that it takes no part of the budget from them. Under PowerShell
+                # syntax the line is also read without its first stop-parsing token --%.
+                lines = [args] + ([args[:args.index("--%")] + args[args.index("--%") + 1:]] if ps and "--%" in args else [])
+                for line in lines:
+                    script = windows_powershell_script(line)
+                    if script is UNREADABLE:
+                        CALL["unanalysed"] = ENCODED  # the analysis of the rest goes on: a denial still wins
+                    elif script and (script, None) not in inner:
+                        CALL.setdefault("later", []).append((script, base, level))
             if inner and level >= MAX_NESTING:
                 CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             elif inner:
@@ -1433,6 +1499,20 @@ def run(commands, cwd, base, level, ps, first=False):
             base = where if how else base
 
 
+def run_later(cwd):
+    """Read the scripts run() left for the end of the call (CALL["later"]): each in PowerShell
+    syntax, in the directory it was left with, one level deeper. A script read here may leave
+    another: it is read too."""
+    later = CALL.setdefault("later", [])
+    while later:
+        script, base, level = later.pop(0)
+        if level >= MAX_NESTING:
+            CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
+            continue
+        for commands, _ in script_readings("powershell", script, True, base, level):
+            run(commands, cwd, base, level + 1, True)
+
+
 def main():
     data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     tool_input = data.get("tool_input") or {}
@@ -1450,6 +1530,7 @@ def main():
         ps = "powershell" in str(data.get("tool_name")).lower()
         try:
             run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps, first=True)
+            run_later(cwd)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
 
