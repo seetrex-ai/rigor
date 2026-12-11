@@ -166,7 +166,8 @@ MAX_REREAD = 20_000
 # read up to three ways, and each of them is counted. A reading that would go past it is
 # not made (rule 8 asks), except the one reading of each script that earlier versions
 # made, which is always made and counted. One script of any length the guard analyses,
-# read in its three ways, stays within it; several long scripts in one call may not.
+# read in its three ways in one directory, stays within it; several long scripts in one
+# call may not, nor one long script judged in several -WorkingDirectory values.
 MAX_RESPLIT = 3 * MAX_COMMAND
 # distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
 # directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
@@ -1107,9 +1108,9 @@ RULED = frozenset(("git", "eval", "trap", "cmd", "$", "popd", "pop-location") + 
 
 
 def ps_option(word):
-    """A word given to powershell or pwsh as an option, as -name in lower case (/name and
-    --name alike), or "" when it is no option."""
-    option = word.lower()
+    """A word given to powershell or pwsh as an option, as -name in lower case (/name, --name
+    and a dash of PS_DASHES alike), or "" when it is no option."""
+    option = ps_dashed(word).lower()
     option = option[1:] if option.startswith("--") else "-" + option[1:] if option.startswith("/") else option
     return option if option.startswith("-") and len(option) > 1 else ""
 
@@ -1185,8 +1186,9 @@ def handed(word, args, ps=False):
         # trap SCRIPT SIGNAL...: with one argument, or "-" or "" as the first, it resets
         script = rest[:1] if len(rest) > 1 and rest[0] not in ("-", "") else []
     elif word in EVALUATORS:
-        # Invoke-Expression [common parameters] [-Command] TEXT, or -Command:TEXT: the common
-        # parameters (-Verbose, -ErrorAction 0, -ov:x) and -Command are no part of the script
+        # Invoke-Expression [common parameters] [-Command] [--] TEXT, or -Command:TEXT: the
+        # common parameters (-Verbose, -ErrorAction 0, -ov:x), -Command and the end of the
+        # parameters -- are no part of the script
         i, glued = 0, []
         while i < len(args):
             option, colon, rest = ps_dashed(args[i]).partition(":")
@@ -1198,6 +1200,9 @@ def handed(word, args, ps=False):
                 i += 1
             elif common_parameter(args[i]):
                 i += common_parameter(args[i])
+            elif args[i] == "--":  # the end of the parameters: what follows is the script
+                i += 1
+                break
             else:
                 break
         script = glued + args[i:]
@@ -1256,7 +1261,7 @@ def first_switch(word, args):
     -Command given to powershell or pwsh, wherever it is: [] when there is none."""
     for j, a in enumerate(args):
         if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
-                (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
+                (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(ps_dashed(a).lower())):
             return args[j + 1:]
     return []
 

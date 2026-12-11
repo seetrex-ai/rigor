@@ -832,6 +832,13 @@ class Reparsing(Guard):
         self.allow("iex -Verbose:$true 'Get-Date'", "iex -ea: 0 'Get-Date'", "iex -proga 0 Get-Date", tool="PowerShell")
         for words in (["-ea:", "0", "x"], ["-Verbose:", "$true", "x"], ["\u2013vb", "x"], ["-proga", "0", "x"]):
             self.assertEqual(command_guard.nested("iex", words), [["x"]], words)
+        # -- ends the parameters: what follows is the script
+        self.deny(5, "iex -- 'Remove-Item -Recurse -Force .git'", "iex -Command -- 'Remove-Item -Recurse -Force .git'",
+                  "iex -c -- 'Remove-Item -Recurse -Force C:\\'", "iex -ea 0 -- 'Remove-Item -Recurse -Force .git'",
+                  tool="PowerShell")
+        self.deny(5, "pwsh -c \"iex -- 'Remove-Item -Recurse -Force .git'\"")
+        self.allow("iex -- 'Get-Date'", tool="PowerShell")
+        self.assertEqual(command_guard.nested("iex", ["-ea", "0", "--", "-x", "y"]), [["-x", "y"]])
 
     def test_pwsh_script_runs_in_its_working_directory(self):
         # pwsh -WorkingDirectory DIR runs its script in DIR, as after cd DIR
@@ -861,6 +868,22 @@ class Reparsing(Guard):
         for tool in ("Bash", "PowerShell"):
             self.asked(why, "pwsh -wd a -wd b -wd c -wd d -wd e -c Get-Date", tool=tool)
             self.deny(5, "pwsh -wd a -wd b -wd c -wd d -wd .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)
+            # only the last four are judged: a directory before them is not
+            self.asked(why, "pwsh -wd .. -wd b -wd c -wd d -wd e -c 'Remove-Item -Recurse -Force proj'", tool=tool)
+        self.assertEqual([d for _, d in command_guard.handed("pwsh", "-wd a -wd b -wd c -wd d -wd e -c x".split())],
+                         ["b", "c", "d", "e", None])
+
+    def test_powershell_options_written_with_a_powershell_dash(self):
+        # PowerShell takes an en dash, an em dash or a horizontal bar for the dash of an option
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, "pwsh \u2013Command 'Remove-Item -Recurse -Force C:\\'",
+                      "powershell \u2014Command Remove-Item -Recurse -Force .git",
+                      "pwsh -NoProfile \u2015c 'Remove-Item -Recurse -Force .git'",
+                      "pwsh \u2013wd .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)
+            self.asked(self.ENCODED, "pwsh \u2013EncodedCommand X", "powershell \u2013e X", "pwsh \u2014ec X", tool=tool)
+            self.allow("pwsh \u2013c Get-Date", tool=tool)
+        self.assertEqual(command_guard.ps_option("\u2013Command"), "-command")
+        self.assertEqual(command_guard.first_switch("pwsh", ["\u2015c", "x"]), ["x"])
 
     def test_cmd_finds_its_switch_anywhere_in_a_word(self):
         # cmd takes /c, /k or /r wherever it is in a word, after other switches, and skips the
