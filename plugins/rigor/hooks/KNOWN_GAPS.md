@@ -697,3 +697,19 @@ Differential runs recorded:
   of the run took more than 0.07 s. In round 2 of the review the trimmed reading, then made
   in place, was found to spend the budgets of the readings after it (a denial became a
   question past about 70,000 characters); it is now made at the end of the call.
+- **The line Git Bash hands to `cmd`, `powershell` and `pwsh`; their input read by their
+  own options; a change of directory read by its parameters and by the turns of the Bash
+  stack; a change of directory inside a PowerShell group.** Differential run (in-process,
+  on Windows, against eaa9c5e), on the code of the four changes together: 6,400 commands
+  (every string of the guard tests; the names of `powershell`, `pwsh` and `cmd` by options
+  written with `//`, `/`, `-` and `–` and five payloads; four downloads piped to
+  `powershell` and `pwsh` by ten options and nine tails, and handed to them by `<( )`;
+  eight changes of directory inside `( )`, `$( )` and `@( )`, in six places, after a
+  change of directory or not; six commands that change the directory by sixteen
+  parameters and four destinations; `pushd` and `popd` with `+N` and `-N`; each before
+  four deletions; 15 legitimate commands), each with both tools and in the modes
+  `default`, `bypassPermissions` and none: no transition from a denial to a pass or a
+  question, nor from a question to a pass; every string of the guard tests without
+  `powershell`, `pwsh`, `//`, a change of directory or a parenthesis kept its decision and
+  its reason; no legitimate command changed. 6,159 passes became denials and 942 denials
+  changed their reason, all these forms. No call of the run took more than 0.003 s.
