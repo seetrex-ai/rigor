@@ -204,12 +204,10 @@ How the guard reads a command, for every rule:
     token is dropped.
   - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`, and with an
     en dash, an em dash or a horizontal bar in place of each `-` (`–c`, `––c`), as pwsh takes
-    it (pwsh takes two dashes only when they are alike; the guard reads any two). Windows
-    PowerShell 5.1 takes no `--x` and starts the command at an option it does not know
-    (`powershell "-x;Remove-Item -Recurse -Force C:\"` runs `Remove-Item`): so the words from
-    the first switch on (an option that takes no value and is not `-Command`, `-File` or an
-    encoded command) are also read as a command, in the directories of the script, which
-    can only add a denial. Any
+    it (pwsh takes two dashes only when they are alike; the guard reads any two). The words
+    from the first switch on (an option that takes no value and is not `-Command`, `-File`
+    or an encoded command) are also read as a command, in the directories of the script,
+    which can only add a denial. Any
     abbreviation of `-Command` starts the script, which is the rest of the command line;
     any abbreviation of `-File` means there is no script to read; the options known to take
     a value (`-ExecutionPolicy`, `-WindowStyle`, `-WorkingDirectory`, `-OutputFormat`,
@@ -218,8 +216,8 @@ How the guard reads a command, for every rule:
     `-of`, `-if`) are skipped with their value, and the first word that is no option starts
     the script, since `-Command` is the default of `powershell` (`pwsh` takes that word as
     a `-File`; reading it as a command can only add a denial). The value of
-    `-WorkingDirectory` (`-wd`, and abbreviations from `-wo`) is where the script runs: the
-    script is judged as after a `cd` there, and when the guard cannot follow that directory
+    `-WorkingDirectory` (`-wd`, and abbreviations from `-wo`) is where `pwsh` runs the
+    script: the script is judged as after a `cd` there, and when the guard cannot follow that directory
     (a variable, `-wd $d`) it is not sure of it, and a relative deletion is denied. Given
     several times, each distinct value is a directory the script is judged in (`pwsh` 7.7.1
     runs it in the last one; the guard does not rely on which), up to four: past four, the
@@ -230,6 +228,29 @@ How the guard reads a command, for every rule:
     first `/c` or `/k` given to cmd or after the first abbreviation of `-Command` wherever
     it is, is read too, in the directory of the command, so that no denial they made is
     lost.
+  - `powershell` is Windows PowerShell 5.1 (elsewhere, an older `pwsh`): its command line is
+    also read as 5.1 reads it, by a table measured on 5.1.26100. Its options are written
+    `-x`, `/x` or with one dash of PowerShell (`–nop`); the ones that take a value are
+    `-ExecutionPolicy` (from `-ex`, and `-ep`), `-WindowStyle` (from `-w`),
+    `-WorkingDirectory` (from `-wo`, and `-wd`), `-OutputFormat` (from `-o`, and `-of`),
+    `-InputFormat` (from `-i`, and `-if`) and `-ConfigurationName` (from `-config`); the
+    switches are `-NoProfile` (from `-nop`), `-NoLogo` (`-nol`), `-NonInteractive`
+    (`-noni`), `-NoExit` (`-noe`), `-Sta` (`-st`), `-Mta` (whole), `-ImportSystemModules`
+    (`-imp`), and `-ServerMode` (`-s`), `-SocketServerMode` (`-so`),
+    `-NamedPipeServerMode` (`-nam`) and `-Help` (`-h`, `-?`), which run nothing and are read
+    as switches. Any other option starts the command, as the first word that is no option
+    does: `-SettingsFile`, `-ConfigurationFile`, `-CustomPipeName`, `-PSConsoleFile`,
+    `-Version`, `-Login`, the abbreviations 5.1 does not know (`-n`, `-m`, `-con`, `-im`),
+    `--x` and `-x:y`. So `powershell -v "x;Remove-Item -Recurse -Force C:\"` and
+    `powershell -NoProfile -ep "'" -Login -ep "x;Remove-Item -Recurse -Force C:\ #'"` run
+    `Remove-Item` and are denied. 5.1 takes the value of `-WorkingDirectory` and does
+    nothing with it: this script is judged in the directory of the command. It is read once
+    every other reading of the call is made, so it takes no part of the budget of
+    `MAX_RESPLIT` from them, and it can only add a denial or a question. `pwsh` is read as
+    PowerShell 7 alone (`pwsh -SettingsFile 'x;...'` reads that text as a file). A function
+    or an alias in the same line that names `powershell` as `pwsh` is not followed (see
+    below). Not measured: other builds of 5.1, and the abbreviations of each option between
+    those listed, which are taken to follow the same rule.
   - `Invoke-Expression` and `iex`: their arguments, after the leading common parameters of
     PowerShell and an abbreviation of `-Command`, in any order; with `-Command:TEXT` (or
     `-c:TEXT`), the rest of that word is the script. The common parameters are known by
@@ -314,11 +335,11 @@ How the guard reads a command, for every rule:
   guard keeps the two characters in the word, where bash removes them: `git push "--for\`
   / `ce"` is allowed. With the PowerShell tool the continuation is the backtick, and the
   guard takes it as the end of the word.
-- **The command line of PowerShell.** `-co` is read as an abbreviation of `-Command`. If
-  PowerShell takes it for `-ConfigurationName` instead, the word after its value is the
-  command, and the guard does not read it. An option that is not in the guard's list and
-  takes a value hides the command that follows it: the value is read as the command and
-  the real command as its arguments.
+- **The command line of PowerShell.** `-co` is read as an abbreviation of `-Command`, as
+  Windows PowerShell 5.1.26100 takes it. For `pwsh`, an option that is not in the guard's
+  list and takes a value hides the command that follows it: the value is read as the
+  command and the real command as its arguments. For `powershell`, the table of 5.1 is
+  read too, in which every option it does not know starts the command.
 - **The command line of cmd.** Variables (`%var%`) and `set` are not modelled: a target
   built from them is not seen. Single quotes are plain characters in cmd, but the guard
   reads them as quotes, so a blank inside them separates two words for cmd and not for the
@@ -605,3 +626,15 @@ Differential runs recorded:
   denial. Against d62cfd4: 2,778 passes became denials and 402 became questions, all
   these forms (every question an encoded command written with a dash). No call of the run
   took more than 0.13 s.
+- **`powershell` read as Windows PowerShell 5.1 too.** Differential run (in-process, on
+  Windows, against adabee1 and against 5c14fe1): 28,377 commands (every string of the guard
+  tests; 25,920 generated from eight names of `powershell` and `pwsh`, with a path, `.exe`,
+  `sudo` and `env`, by 27 options or none, including the ones 5.1 does not know, `--nop`,
+  `–nop`, `/nop`, `-nop:x` and the quote of `-ep "'"`, by five places of the payload, by six
+  payloads, after a `cd C:/` or not, with `--%` or not; 20 legitimate commands; the case of
+  the budget), each with both tools and in the modes `default`, `bypassPermissions` and
+  none: no transition from a denial to a pass or a question, nor from a question to a pass,
+  against either; every command without `powershell` kept its decision and its reason
+  against adabee1; no generated command with a harmless payload went from a pass; no
+  legitimate command changed. Against adabee1: 1,527 passes became denials, all these
+  forms. No call of the run took more than 0.07 s.
