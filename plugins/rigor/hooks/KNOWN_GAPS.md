@@ -64,8 +64,9 @@ failures has not been verified by running them.
   another reading of the same script is not counted. Past 300 000 characters the remaining
   readings are not made, except the one reading of each script that earlier versions of
   the guard made, which is always made (and counted), so that no denial they gave is
-  lost. One script of any length the guard analyses, read in its three ways, stays within
-  the limit; several long scripts in one call may not, such as `eval` inside `eval` of
+  lost. One script of any length the guard analyses, read in its three ways in one
+  directory, stays within the limit (judged in four `-WorkingDirectory` values of `pwsh`, a
+  long one may not, and rule 8 asks); several long scripts in one call may not, such as `eval` inside `eval` of
   words that are read again, or `pwsh`, `cmd` and `--%` inside one another, each of whose
   levels hands on more than one script. The values of `-WorkingDirectory` given to one
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
@@ -201,7 +202,8 @@ How the guard reads a command, for every rule:
     `pwsh` (PowerShell hands what follows it to the program as it is) is dropped in an
     extra reading of the command line: `cmd /c --% rd /s /q .git`. Only the first such
     token is dropped.
-  - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`. Any
+  - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`, and with an
+    en dash, an em dash or a horizontal bar in place of `-` (`–c`), as PowerShell takes it. Any
     abbreviation of `-Command` starts the script, which is the rest of the command line;
     any abbreviation of `-File` means there is no script to read; the options known to take
     a value (`-ExecutionPolicy`, `-WindowStyle`, `-WorkingDirectory`, `-OutputFormat`,
@@ -234,7 +236,9 @@ How the guard reads a command, for every rule:
     the value as the next word, to a switch too (`-ea: 0`, `-Verbose: $true`), and an en
     dash, an em dash or a horizontal bar is read as the dash of a parameter (`–Verbose`), as
     PowerShell reads them: `iex -ea 0 'Remove-Item -Recurse -Force .git'` and
-    `iex -ea: 0 'Remove-Item -Recurse -Force .git'` are denied.
+    `iex -ea: 0 'Remove-Item -Recurse -Force .git'` are denied. A `--` among them ends the
+    parameters: what follows is the script (`iex -- 'Remove-Item -Recurse -Force .git'` is
+    denied).
   - What the readings miss (allowed): delimiters between the arguments of `rd`
     (`cmd /c rd,/s,/q,C:\`, and `rd /s /q x,C:\`, where cmd reads `x` and `C:\`); a
     backtick inside a cmd script, which the guard reads with PowerShell's rules as an
@@ -366,6 +370,10 @@ PowerShell:
   `(Get-Location)` included.
 - `Remove-Item -Recurse -Force -LiteralPath:<abs>`: a value glued to its parameter.
 - `Remove-Item -Recurse -Force FileSystem::<abs>`: a path with its provider prefix.
+- `Remove-Item –Recurse –Force C:\`: the parameters of a deletion written with an en dash,
+  an em dash or a horizontal bar, which PowerShell takes for `-`. The guard reads those
+  dashes only in the options of `powershell` and `pwsh` and the parameters
+  `Invoke-Expression` takes before its script.
 
 cmd.exe:
 
@@ -571,4 +579,18 @@ Differential runs recorded:
   legitimate command changed. Against a6ec4f9: 862 passes became denials (the `iex` forms)
   and 98 passes became questions (more than four `-WorkingDirectory` values); 48 denials
   became questions, all in the mode `default`, all with `..` among the earlier values
-  past the four kept. No call of the run took more than 0.12 s.
+  past the four kept. No call of the run took more than 0.12 s. Not in the corpus, and
+  found by a reviewer: `iex -Verbose: 'Remove-Item -Recurse -Force .git'` and
+  `iex -OutVariable: '...'` went from a denial at a6ec4f9 to a pass (5c14fe1 passed them
+  too). That is correct: the colon then a space gives the string to the switch or to the
+  parameter, and PowerShell runs nothing (`-Verbose` cannot take a string; with
+  `-OutVariable` the script is missing).
+- **PowerShell dashes on the options of `powershell` and `pwsh`, and `--` given to
+  `Invoke-Expression`.** Differential run (in-process, on Windows, against 5c14fe1 and
+  against d62cfd4): 3,872 commands (every string of the guard tests, the generated forms of
+  the run above, and the options `-c`, `-Command`, `-wd`, `-ec`, `-e`, `-File` written with
+  each dash, `iex --` forms, 11 legitimate commands), each with both tools and in the modes
+  `default`, `bypassPermissions` and none: no transition from a denial to a pass or a
+  question, nor from a question to a pass, against either; no legitimate command changed.
+  Against d62cfd4: 798 passes became denials and 174 became questions (encoded commands
+  given with a dash), all these forms. No call of the run took more than 0.03 s.
