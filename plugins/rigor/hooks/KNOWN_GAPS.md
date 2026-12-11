@@ -10,8 +10,8 @@ what review has found so far, not a complete one.
 
 It is a PreToolUse hook that denies a small set of destructive commands (dropping every
 stash, deleting ignored files, force pushes, skipping checks, recursive forced deletion of
-the home, a root, the project, `.git` or an outside path, downloaded code piped into an
-interpreter, reading secret files) and asks the person to confirm the git commands that
+the home, a root, the project, `.git`, an outside path or a drive-relative path, downloaded
+code piped into an interpreter, reading secret files) and asks the person to confirm the git commands that
 discard uncommitted changes, delete untracked files or drop a stash, and any command it
 could not analyse.
 
@@ -52,10 +52,26 @@ failures has not been verified by running them.
   An ordinary command line reads nothing again (in `sudo -u www ls` the other reading
   starts at `www`, which no rule looks at); it takes a command built for it, such as
   `sudo -u git -u git ...` three hundred times.
+- **More text split again than the guard follows** (`MAX_RESPLIT`, four times
+  `MAX_COMMAND`: 400 000 characters). A script handed to `eval`, `cmd` or PowerShell is also
+  read as the text the program rebuilds from it (see "Scripts read again" below), and that
+  text is split again. Past 400 000 characters split again in one call, the remaining
+  rebuilt texts are not read; the script as the guard has its words always is. The two
+  extra readings of a script of any length the guard analyses stay below the limit; it
+  takes scripts nested inside one another, such as `eval` inside `eval` inside `eval`,
+  each of whose levels is read in more than one way.
+- **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
+  `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
+  `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
+  the guard cannot read. The rest of the command is analysed.
+- **A PowerShell deletion given its parameters by splatting** (`Remove-Item @p`, also `rm`,
+  `del` or another remover read in PowerShell syntax): the targets are in a variable the
+  guard does not read. The rest of the command is analysed, and a denial found in it still
+  wins.
 - **The analysis failed**: any error of the guard while it parsed the command or applied
   the rules.
 
-In the four cases the guard answers with rule 8 and the same convention as the question of
+In the seven cases the guard answers with rule 8 and the same convention as the question of
 rule 2 (below): `ask` in the modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`,
 `deny` in `bypassPermissions`, with a missing mode or with one the guard does not know. A
 denial found before the analysis stopped still wins, and the question of rule 8 comes
@@ -141,13 +157,43 @@ How the guard reads a command, for every rule:
 
 - **Commands inside double quotes are not read.** `echo "$(git push --force)"` and
   ``x="`rm -rf ~`"`` run the inner command; the guard takes the whole quoted string as
-  text. Only an unquoted `$( ... )` or backticks are analysed. The one exception is the
-  script of `bash -c "..."`, `sh -c`, `cmd /c`, `powershell -Command` and `eval`.
+  text. Only an unquoted `$( ... )` or backticks are analysed. The exception is the script
+  handed to a program that runs it: `bash -c "..."`, `sh -c` and the other shells, `eval`
+  (also `builtin eval` and `eval --`), `trap` with the Bash tool, `cmd /c`, `/k` or `/r`,
+  `powershell` and `pwsh` (see "Scripts read again"), and `Invoke-Expression` (`iex`).
+- **Scripts read again.** A program that joins the words of its script with spaces and
+  reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
+  `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
+  `Invoke-Expression` in every way it cannot rule out: as it has its words, and as the text
+  rebuilt from them, split again. An extra reading can only add a denial. A reading the
+  same as one already made is not made again. How each program's script is found:
+  - `eval`: its arguments, after a first `--`. `builtin` is read as a wrapper, so
+    `builtin eval` is the same.
+  - `trap`, with the Bash tool only (in PowerShell `trap { ... }` is a keyword): `-p`, `-l`
+    and a first `--` are dropped, and with two or more arguments left the first is the
+    script, unless it is `-` or empty (which resets the signals).
+  - `cmd`: the words after the first `/c`, `/k` or `/r` (also `//c` from Git Bash, and a
+    switch glued to the script, `/c"rd ..."`). cmd also reads `^x` as `x`, inside quotes
+    too, so the text with every `^` dropped is read as well (`.gi^t` is `.git`).
+  - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`. Any
+    abbreviation of `-Command` starts the script, which is the rest of the command line;
+    any abbreviation of `-File` means there is no script to read; the options known to take
+    a value (`-ExecutionPolicy`, `-WindowStyle`, `-WorkingDirectory`, `-OutputFormat`,
+    `-InputFormat`, `-ConfigurationName`, `-ConfigurationFile`, `-CustomPipeName`,
+    `-SettingsFile`, `-PSConsoleFile`, `-Version`, by their abbreviations, and `-ep`, `-wd`,
+    `-of`, `-if`) are skipped with their value, and the first word that is no option starts
+    the script, since `-Command` is the default of `powershell` (`pwsh` takes that word as
+    a `-File`; reading it as a command can only add a denial). An encoded command is not
+    read (rule 8). What earlier versions read, the words after the first `/c` or `/k`
+    given to cmd or after the first abbreviation of `-Command` wherever it is, is read too,
+    so that no denial they made is lost.
+  - `Invoke-Expression` and `iex`: their arguments, after a leading abbreviation of
+    `-Command`.
 - **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
   guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
   split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
 - **Programs that run another command.** A command is read after `sudo`, `doas`, `env`,
-  `command`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` and
+  `command`, `builtin`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` and
   `xargs`, named by a path too. The guard skips their options, and the value of an option
   that takes one as a separate word: it knows those options by a fixed list (GNU coreutils,
   util-linux, findutils, sudo and doas, plus `-J`, `-R` and `-S` of the BSD `xargs` and
@@ -200,6 +246,20 @@ How the guard reads a command, for every rule:
   guard keeps the two characters in the word, where bash removes them: `git push "--for\`
   / `ce"` is allowed. With the PowerShell tool the continuation is the backtick, and the
   guard takes it as the end of the word.
+- **The command line of PowerShell.** `-co` is read as an abbreviation of `-Command`. If
+  PowerShell takes it for `-ConfigurationName` instead, the word after its value is the
+  command, and the guard does not read it. An option that is not in the guard's list and
+  takes a value hides the command that follows it: the value is read as the command and
+  the real command as its arguments.
+- **The command line of cmd.** Variables (`%var%`) and `set` are not modelled: a target
+  built from them is not seen. Single quotes are plain characters in cmd, but the guard
+  reads them as quotes, so a blank inside them separates two words for cmd and not for the
+  guard: `cmd /c "rd /s /q ' .git"` is allowed.
+- **Programs that run a script the guard does not look for.** These run their text as a
+  command and are allowed: a script on the input of a shell (`echo 'rm -rf /' | bash`,
+  `bash <<< '...'`), `source <(echo ...)`, `su -c '...'`, `flock <file> -c '...'`,
+  `Start-Process cmd -ArgumentList '/c ...'`, `[scriptblock]::Create('...').Invoke()`, and
+  `& {Remove-Item ...}` with the braces glued to the words.
 
 The next lists are recursive forced deletions that are allowed today.
 
@@ -351,6 +411,18 @@ Smaller ones, from the same caution:
   to an absolute path or the end of the subshell; a path written in full is judged as
   usual.
 - A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
+- A recursive forced deletion of a drive-relative path, a drive letter with no slash after
+  it (`rm -rf C:build`, `C:..`, `C:.git`), is denied by rule 5 wherever it lands: Git Bash
+  resolves it against the root of the drive, Windows programs against the current directory
+  of that drive, which the guard does not know. Under Bash, `C:\.git` written without
+  quotes is the same, since bash drops the backslash. A bare `C:` is read as the root of
+  the drive. After a `cd` to a drive-relative path the guard is not sure of the directory.
+- A script handed to `cmd`, `eval` or PowerShell is also read as the text rebuilt from its
+  words ("Scripts read again"), so a quoted word with a blank inside is split again even
+  where the program keeps it whole: `cmd /c rd /s /q "x .git"` is denied as a deletion of
+  `.git`.
+- `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
+  the script, where bash prints the traps of the signals named and runs nothing.
 
 ## The denial log
 
@@ -404,3 +476,18 @@ Denials removed on purpose so far:
   `tmp/x` and `rm -rf /tmp/x\` / `/y` were denied. The guard now joins the two lines as
   bash does, reads `/tmp/x` and `/tmp/x/y`, and allows them. Inside double quotes it still
   keeps the two characters in the word (see "Line continuation").
+
+Differential runs recorded:
+
+- **Scripts read again, drive-relative paths, encoded commands and splatting** (the change
+  that reads the scripts of `eval`, `trap`, `cmd` and PowerShell as given and as rebuilt).
+  Run on Windows, in-process, the previous guard (`5c14fe1`) against the new one: 13 927
+  calls (3 414 recorded from the guard tests, 10 346 generated, 167 written for the change,
+  61 of them legitimate commands), each in the modes `default` and `bypassPermissions` and
+  with no mode. No transition from deny to allow, from deny to ask or from ask to allow;
+  none of the 61 legitimate commands changed its answer. Five reasons of a denial changed,
+  all a deletion after a `cd` to a drive-relative path, now denied as a deletion after a
+  change of directory the guard is not sure of. From allow to deny: 3 292 generated
+  commands in each mode, all of the forms the change targets (drive-relative paths,
+  `powershell` and `iex`, `eval`, `cmd`, `trap`). From allow to ask: only encoded commands
+  and splatting. No denial was removed on purpose.

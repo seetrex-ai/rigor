@@ -2,6 +2,15 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## Unreleased
+
+**Plugin**
+
+- The command guard reads the script handed to a program that reads it again in every way it cannot rule out: as it has its words, and as the text the program rebuilds from them, split again. `eval` (also `builtin eval` and `eval --`), `cmd`, `powershell`, `pwsh` and `Invoke-Expression` join the words of their script with spaces, which can split a quoted word (`eval rm -rf "x /"` runs `rm -rf x /`); cmd also drops each `^` (`.gi^t` is `.git`). Before, such a script was read only as the guard had its words, and `eval rm -rf "x /"` was allowed. An extra reading can only add a denial.
+- The script of `trap` is read, with the Bash tool: with two or more arguments, after `-p`, `-l` and `--`, the first is the script. cmd's script also starts after `/r` and after a switch glued to it (`/c"rd ..."`). The options of `powershell` and `pwsh` are read as PowerShell reads them: written `-x`, `/x` or `--x`, any abbreviation of `-Command`, of `-File` (no script) and of the options that take a value, and the first word that is no option as the command, which is the default of `powershell`. What earlier versions read is read too, so no denial is lost.
+- Three new cases of rule 8, which asks you to confirm (and denies where nobody is known to be asked): an encoded command handed to PowerShell (`-EncodedCommand` and its abbreviations, `-EncodedArguments`); a PowerShell deletion given its parameters by splatting (`Remove-Item @p`); and scripts nested so deep that the text to split again passes 400 000 characters in one call. A denial found in the rest of the command still wins.
+- Rule 5 denies a recursive forced deletion of a drive-relative path, a drive letter with no slash after it (`rm -rf C:x`, `C:..`, `C:.git`, and `C:\.git` unquoted under Bash, which bash turns into `C:.git`): Git Bash resolves it against the root of the drive and Windows programs against the current directory of that drive. A bare `C:` stays the root. After a `cd` to a drive-relative path the guard is not sure of the directory. Known false denials that follow, and the gaps that remain, are listed in [`KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md).
+
 ## 0.3.0
 
 **Plugin**
