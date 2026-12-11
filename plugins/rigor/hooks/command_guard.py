@@ -1131,13 +1131,19 @@ def interpreter_runs(word, args, ps=False):
     powershell, of Windows PowerShell 5.1 too. A script that is "-" (-Command -, or the
     first word that is no option), a -File that is "-" or has no value, and a line with no
     script read the input; a script that is a process substitution is that file (its path,
-    which begins with /, is read as no option: Git Bash hands pwsh a Windows path)."""
+    which begins with /, is read as no option: Git Bash hands pwsh a Windows path). With
+    -NoExit (-noe and longer, in both tables) the input is read too, after the script or the
+    file: measured with pwsh 7 and 5.1, curl ... | pwsh -NoExit -c 'Write-Output a' runs the
+    download. The switch is looked for in every word of the line, its script included, which
+    can only add a denial."""
     out = [runs(word, args)] if interpreter(word) else []
     if word in ("powershell", "pwsh"):
         args = ["<(" if a == PROCSUB else a for a in args]
         passed = args if ps else git_bash_line(args)
         for line in (args, passed, [a.strip(PS_BLANKS) for a in args], [a.strip(PS_BLANKS) for a in passed]):
             for windows in ((False, True) if word == "powershell" else (False,)):
+                if any(len(o) >= 4 and "-noexit".startswith(o) for o in (ps_option(a).partition(":")[0] for a in line)):
+                    out.append(("stdin", ""))
                 files = []
                 script = windows_powershell_script(line, files) if windows else powershell_script(line, files)[0]
                 if script is UNREADABLE:
@@ -1324,8 +1330,12 @@ def ps_location(args, base):
         if not names and common_parameter(a):
             i += common_parameter(a) - 1
             continue
+        # a parameter the guard does not know, or that could be another; the second test (an
+        # abbreviation that is also a common parameter) finds nothing with today's tables,
+        # where the one such word, -p, is ambiguous already: it keeps the reading unsure if a
+        # parameter is added to PS_LOCATION
         if len(names) != 1 or (common_parameter(a) and names[0][0] != option):
-            return UNSURE  # a parameter the guard does not know, or that could be another
+            return UNSURE
         takes = names[0][1]
         if takes is None:
             i += 1 if colon and not value else 0  # -PassThru: $true
@@ -1521,28 +1531,37 @@ def script_readings(word, script, sub, base, level, first=False):
 
 def arguments_move(commands):
     """For each command of commands, read in PowerShell or cmd syntax, whether the directory
-    may change before it runs: a group that follows it one level deeper, opened by ( or $(
-    (Remove-Item -Recurse -Force proj -ea $(Set-Location ..; 'Stop')), holds at any depth
-    inside a command with a word that names a cd, pushd or popd, wherever the word stands
-    (behind if, {, $null = or a dot as well: a word it cannot place counts); or such a group
-    is in the arguments of a later command of its pipeline, which PowerShell evaluates before
-    the pipeline starts (Remove-Item -Recurse -Force proj | Write-Output $(Set-Location ..)).
-    One pass from the end: changed[d] says whether the commands read since the last one
-    above depth d hold such a word, piped[d] whether the later commands of the pipeline at
-    depth d have such arguments."""
-    out, changed, piped = [False for _ in commands], [], []
+    may change before it runs: a group that follows it one level deeper or more, opened by
+    ( or $( (Remove-Item -Recurse -Force proj -ea $(Set-Location ..; 'Stop')), holds at any
+    depth inside a command with a word that names a cd, pushd or popd, wherever the word
+    stands (behind if, {, $null = or a dot as well: a word it cannot place counts); or such
+    a group is in the arguments of a later command of its pipeline, which PowerShell
+    evaluates before the pipeline starts (Remove-Item -Recurse -Force proj | Write-Output
+    $(Set-Location ..)). split() starts a new command at a block, {, and at a ; or a line
+    inside braces (@{a=1; b=$(cd ..)}): a command that begins with { and the command after
+    one that leaves braces open are read as more arguments of the one before. One pass from
+    the end: changed[d] says whether the commands read since the last one above depth d
+    hold such a word, piped[d] whether the later commands of the pipeline at depth d have
+    such arguments, after[d] whether the next command at depth d has them."""
+    out, changed, piped, after = [False for _ in commands], [], [], []
     for i in range(len(commands) - 1, -1, -1):
         sep, toks, ins, depth = commands[i]
         inside = any(changed[depth + 1:])
         del changed[depth + 1:]
         del piped[depth + 1:]
+        del after[depth + 1:]
         while len(changed) <= depth:
             changed.append(False)
         while len(piped) <= depth:
             piped.append(False)
+        while len(after) <= depth:
+            after.append(False)
         follows = commands[i + 1] if i + 1 < len(commands) else None
-        out[i] = (inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")) or piped[depth]
-        piped[depth] = out[i] and sep == "|"
+        opened = len([c for t in toks for c in t if c == "{"]) > len([c for t in toks for c in t if c == "}"])
+        out[i] = (inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")) \
+            or piped[depth] or (opened and after[depth])
+        piped[depth] = out[i] and (sep == "|" or toks[:1] == ["{"])
+        after[depth] = out[i]
         moving = any(name(t) in CHDIR or name(t) in ("popd", "pop-location") for t in toks)
         changed[depth] = changed[depth] or inside or moving
     return out
