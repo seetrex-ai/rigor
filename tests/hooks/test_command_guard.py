@@ -879,6 +879,25 @@ class Reparsing(Guard):
         self.assertEqual([d for _, d in command_guard.handed("pwsh", "-wd a -wd b -wd c -wd d -wd e -c x".split())],
                          ["b", "c", "d", "e", None])
 
+    def test_powershell_reads_the_words_from_its_first_switch_as_a_command_too(self):
+        # Windows PowerShell 5.1 starts the command at an unknown option: the words from the
+        # first switch on are also read as a command, in the directories of the script
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, 'powershell "-x;Remove-Item -Recurse -Force C:\\"',
+                      'powershell "\u2013x;Remove-Item -Recurse -Force C:\\"',
+                      'powershell -NoProfile "\u2014x;Remove-Item -Recurse -Force .git"',
+                      "powershell '\u2013\u2013$c;Remove-Item -Recurse -Force .git'",
+                      "powershell '--$c;Remove-Item -Recurse -Force .git'",
+                      'powershell -ExecutionPolicy Bypass "-x;Remove-Item -Recurse -Force .git"',
+                      "powershell -wd .. '-x;Remove-Item -Recurse -Force proj'",
+                      'powershell "-x;Remove-Item -Recurse -Force .git" -NoProfile', tool=tool)
+            self.allow("powershell -NoProfile -Command Get-Date", "pwsh -NoLogo -NonInteractive -c Get-ChildItem",
+                       'powershell -NoProfile -c "Remove-Item -Recurse -Force build"',
+                       "pwsh -NoProfile -wd C:/work/proj/sub -c 'Get-Date; Remove-Item -Recurse -Force build'", tool=tool)
+        self.assertEqual(command_guard.powershell_script(["-ep", "x", "-NoProfile", "-c", "y"]),
+                         (["y"], [], ["-NoProfile", "-c", "y"]))
+        self.assertEqual(command_guard.powershell_script(["-wd", "a", "-c", "y"]), (["y"], ["a"], []))
+
     def test_powershell_options_written_with_a_powershell_dash(self):
         # PowerShell takes an en dash, an em dash or a horizontal bar for the dash of an option
         for tool in ("Bash", "PowerShell"):
@@ -1079,6 +1098,7 @@ class Reparsing(Guard):
         units = [("", unit) for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ",
                                          "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
                                          "cmd /c cmd /r cmd /k a^ ", "eval eval 'a b' ", "cmd /c --% ", "x/c ")]
+        units += [("powershell ", "-x "), ("pwsh -NoProfile ", "\u2013\u2013x ")]  # a switch after another
         # one deletion of many targets, read again at each level: each reading repeats the targets
         # pwsh and cmd hand on several scripts at each level (the implicit command, the line read
         # without --%, the words after the first -c): each level multiplied them

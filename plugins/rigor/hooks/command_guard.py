@@ -1117,9 +1117,13 @@ def ps_option(word):
 
 def powershell_script(args):
     """The script of a powershell or pwsh command line, as its words ([] for none: a -File,
-    or only options; UNREADABLE for an encoded command), and the values of its
-    -WorkingDirectory options, the directory the script runs in."""
-    value, directories = "", []
+    or only options; UNREADABLE for an encoded command), the values of its
+    -WorkingDirectory options, the directory the script runs in, and the words from its
+    first switch on ([] for none). A switch is an option that takes no value and is not
+    -Command, -File or an encoded command: Windows PowerShell 5.1 starts the command at an
+    unknown one (powershell "-x;Remove-Item ..." runs Remove-Item), so the words from the
+    first switch on are also read as a command, which can only add a denial."""
+    value, directories, switched = "", [], None
     for j, a in enumerate(args):
         if value:  # the value of the option before
             directories += [a] if value == "-workingdirectory" else []
@@ -1130,20 +1134,22 @@ def powershell_script(args):
             # the first word that is no option starts the command: -Command is the default
             # of powershell (pwsh takes it as a -File, and reading it as a command can only
             # add a denial). "-" alone, the input, is read as a command named "-": nothing.
-            return args[j:], directories
+            return args[j:], directories, switched or []
         if option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
                 or (len(option) > 8 and "-encodedarguments".startswith(option)):
-            return UNREADABLE, directories
+            return UNREADABLE, directories, switched or []
         if "-command".startswith(option):
-            return args[j + 1:], directories  # the rest of the command line is the script
+            return args[j + 1:], directories, switched or []  # the rest of the command line is the script
         if "-file".startswith(option):
-            return [], directories
+            return [], directories, switched or []
         if option == "-wd" or (len(option) > 2 and "-workingdirectory".startswith(option)):
             value = "-workingdirectory"
         elif option in PS_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
                                              for long, shortest in PS_VALUE_OPTIONS):
             value = option
-    return [], directories
+        elif switched is None:
+            switched = args[j:]
+    return [], directories, switched or []
 
 
 def ps_dashed(word):
@@ -1211,7 +1217,7 @@ def handed(word, args, ps=False):
                 break
         script = glued + args[i:]
     elif word in ("powershell", "pwsh"):
-        script, directories = powershell_script(args)
+        script, directories, switched = powershell_script(args)
         # each directory once, in the order of their last mention (the script is judged in
         # each); past MAX_WORKING_DIRECTORIES the last ones are kept and rule 8 asks. The
         # search stops there: what comes before is never compared.
@@ -1238,6 +1244,9 @@ def handed(word, args, ps=False):
         script = [script[0].lstrip(CMD_DELIMITERS)] + script[1:] if script else []
     pairs = [(UNREADABLE, None)] if script is UNREADABLE else \
         [(script, directory) for directory in directories or [None]] if script else []
+    if word in ("powershell", "pwsh") and switched:
+        # the words from the first switch on, read as a command too (see powershell_script)
+        pairs += [(switched, directory) for directory in directories or [None] if (switched, directory) not in pairs]
     if ps and word in ("cmd", "powershell", "pwsh") and "--%" in args:
         # PowerShell hands what follows its stop-parsing token --% to the program as it is:
         # the command line is read without the first such token too (an extra reading; ps is
