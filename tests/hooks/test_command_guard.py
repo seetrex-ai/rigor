@@ -944,8 +944,17 @@ class Reparsing(Guard):
                     self.deny(5, f'{name} -NoProfile "{blank}-c" "Remove-Item -Recurse -Force C:\\"',
                               f"{name} -NoProfile '-wd{blank}' .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)
             self.unanalysed(self.ENCODED, 'pwsh -NoProfile " -ec" VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAB4AA==', tool=tool)
+            # a directory the guard cannot follow, read with the trimmed words too
+            self.deny(5, "pwsh \" -wd\" '$d' -c 'Remove-Item -Recurse -Force build'",
+                      "powershell \" -wd\" '$d' -c 'Remove-Item -Recurse -Force build'", tool=tool)
             self.deny(5, "powershell \" -wd\" .. -c 'Remove-Item -Recurse -Force proj'",
                       "pwsh -NoProfile '-c\u00a0' 'Remove-Item -Recurse -Force C:\\'", tool=tool)
+        self.deny(5, 'pwsh " -c" --% Remove-Item -Recurse -Force C:\\', tool="PowerShell")
+        # the trimmed reading is one level deeper, as the reading it repeats
+        self.unanalysed("it nests more than 5 shells", 'eval eval eval eval eval pwsh " -c" "rm -rf /"')
+        # 5.1 compares option names in ASCII: the Kelvin sign is no k there
+        self.deny(5, 'powershell -wor\u212a "x;Remove-Item -Recurse -Force C:\\"',
+                  'powershell -NoProfile -\u212a "x;Remove-Item -Recurse -Force C:\\"')
 
     def test_intent_the_trimmed_reading_takes_nothing_from_the_others(self):
         # the line read with its words trimmed is read at the end of the call too, so that it
@@ -1024,8 +1033,19 @@ class Reparsing(Guard):
                 (["--v", "x"], ["--v", "x"]), (["-v:5.1", "x"], ["-v:5.1", "x"]), (["-v ", "x"], ["-v ", "x"]),
                 (["", "-v", "5.1", "x"], ["-v", "5.1", "x"]), (["-nop", "-v", "5.1", "x"], ["-v", "5.1", "x"]),
                 ([" -c", "x"], ["x"]), (["", "-ep", "B", "x"], ["x"]), (["-nop", "\u00a0-c", "x"], ["x"]),
-                (["-wd ", "a", "x"], ["x"]), (["\t", "x"], ["x"])):
+                (["-wd ", "a", "x"], ["x"]), (["\t", "x"], ["x"]),
+                # 5.1 compares option names in ASCII: the Kelvin sign is no k there
+                (["-wor\u212a", "x;y"], ["-wor\u212a", "x;y"]), (["-\u212a", "x"], ["-\u212a", "x"]),
+                (["-P", "c.psc1", "x"], ["x"]), (["-V", "5.1", "x"], ["x"]), (["-ep", "", "x"], ["x"])):
             self.assertEqual(script(args), expected, args)
+        # the shortest abbreviation of each option, measured on 5.1.26100, and the word one
+        # letter shorter where 5.1 does not know it
+        for option in ("-ex", "-ep", "-w", "-wo", "-wd", "-o", "-of", "-i", "-if", "-config"):
+            self.assertEqual(script([option, "V", "x"]), ["x"], option)
+        for option in ("-nop", "-nol", "-noni", "-noe", "-st", "-mta", "-imp", "-s", "-so", "-nam", "-h", "-?"):
+            self.assertEqual(script([option, "x"]), ["x"], option)
+        for option in ("-no", "-non", "-mt", "-im", "-na", "-confi", "-n", "-m"):
+            self.assertEqual(script([option, "x"]), [option, "x"], option)
 
     def test_powershell_options_written_with_a_powershell_dash(self):
         # PowerShell takes an en dash, an em dash or a horizontal bar for the dash of an option

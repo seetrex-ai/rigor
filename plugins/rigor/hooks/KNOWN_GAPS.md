@@ -246,10 +246,12 @@ How the guard reads a command, for every rule:
     `-im`), `--x` and `-x:y`. So `powershell -SettingsFile "x;Remove-Item -Recurse -Force
     C:\"`, `powershell -p cons.psc1 "Remove-Item -Recurse -Force C:\"` and `powershell
     -NoProfile -ep "'" -Login -ep "x;Remove-Item -Recurse -Force C:\ #'"` run `Remove-Item`
-    and are denied. As .NET does, each word is trimmed of its blanks (`" -c"` is `-c`, a tab
-    and a no-break space too) and an empty word is skipped; `pwsh` trims them too (and does
-    not skip an empty word), and a line of `powershell` or `pwsh` is also read with its words
-    so trimmed, at the end of the call as the reading of 5.1 below. 5.1 takes the value of
+    and are denied. 5.1 compares the names of its options in ASCII letters: `-wor\u212a`,
+    with the Kelvin sign, is no `-WorkingDirectory` there, and starts the command. To read
+    a word as an option, 5.1 trims its blanks (`" -c"` is `-c`, a tab and a no-break space
+    too; the words of the command are not trimmed) and skips an empty word; `pwsh` trims
+    them too (and does not skip an empty word), and a line of `powershell` or `pwsh` is also
+    read with its words so trimmed, at the end of the call as the reading of 5.1 below. 5.1 takes the value of
     `-WorkingDirectory` and does
     nothing with it: this script is judged in the directory of the command. It is read once
     every other reading of the call is made, so it takes no part of the budget of
@@ -649,16 +651,16 @@ Differential runs recorded:
   entry.)
 - **Trimmed words of `powershell` and `pwsh`, and `-Version` and `-PSConsoleFile` as the
   first word of 5.1.** Differential run (in-process, on Windows, against adabee1 and
-  against 5c14fe1), on the code after round 3 of the review: 36,108 commands (the run above, with eight more options: `" -c"`,
+  against 5c14fe1), on the code after round 4 of the review: 39,014 commands (the run above, with eleven more options: `-wor\u212a`, `-\u212a`, `-ExecutionPolicy Bypass -wor\u212a`, `" -c"`,
   `""`, `"-ep " Bypass`, a tab before `-nop`, `-p c.psc1`, `–v 5.1`, `-ps c`, `" -wd" ..`),
   each with both tools and in the modes `default`, `bypassPermissions` and none: no
   transition from a denial to a pass or a question, nor from a question to a pass, against
   either; every command without `powershell` or `pwsh` kept its decision and its reason
-  against adabee1; no legitimate command changed. Against adabee1: 9,265 passes became
-  denials and 8 became questions; the only generated commands with a harmless payload that
+  against adabee1; no legitimate command changed. Against adabee1: 10,244 passes became
+  denials and 10 became questions; the only generated commands with a harmless payload that
   went from a pass are 480 deletions of `build` after `" -wd" ..`, which `pwsh` runs in the
   directory above the project; for the names of `powershell` they are false denials when it
   is 5.1, which ignores `-wd`, from the reading of `powershell` as an older `pwsh`. No call
-  of the run took more than 0.08 s. In round 2 of the review the trimmed reading, then made
+  of the run took more than 0.07 s. In round 2 of the review the trimmed reading, then made
   in place, was found to spend the budgets of the readings after it (a denial became a
   question past about 70,000 characters); it is now made at the end of the call.

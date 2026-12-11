@@ -1178,11 +1178,19 @@ def ps_encoded(option):
         or (len(option) > 8 and "-encodedarguments".startswith(option))
 
 
+def ascii_lower(word):
+    """word with its letters A-Z in lower case and nothing else changed: Windows PowerShell
+    5.1 compares the names of its options so, where str.lower() also folds other letters
+    to ASCII (the Kelvin sign to k: 5.1 does not know -wor\u212a, and starts the command
+    there)."""
+    return "".join(c.lower() if c.isascii() else c for c in word)
+
+
 def ps51_option(word):
     """A word given to Windows PowerShell 5.1 as an option, as -name in lower case (/name and
     one dash of PS_DASHES alike), or "" when it is no option. --x, which 5.1 takes as text,
     is read as an option it does not know: the command starts there all the same."""
-    option = ps_dashed(word).lower()
+    option = ascii_lower(ps_dashed(word))
     option = "-" + option[1:] if option.startswith("/") else option
     return option if option.startswith("-") and len(option) > 1 else ""
 
@@ -1194,7 +1202,7 @@ def windows_powershell_script(args):
     -WorkingDirectory and does nothing with it. Each word is read trimmed of PS_BLANKS, and
     an empty one is skipped, as 5.1 does; -Version and -PSConsoleFile, written with one
     dash as the first word as it is given, take the next word."""
-    first = ps_dashed(args[0]).lower() if args else ""
+    first = ascii_lower(ps_dashed(args[0])) if args else ""
     value = False
     for j, a in enumerate(args):
         if value:  # the value of the option before
