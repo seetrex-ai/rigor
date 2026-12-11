@@ -768,6 +768,10 @@ class Reparsing(Guard):
         self.allow("cmd /c dir", "cmd /c npm run build", 'cmd /c "rd /s /q build"', 'cmd /c "echo ^<x^>"',
                    "cmd /c rd /s /q bu^ild", "cmd /d /s /c dir", "cmd /e:on /v:on /c echo done", tool="PowerShell")
         self.allow("cmd //c echo ^<done^>", "cmd //c mklink /J link target", "cmd //c dir")
+        # a ^ that ends the text is dropped too
+        self.deny(5, "cmd /c rd /s /q .git^", 'cmd /c "rd /s /q .git^"', tool="PowerShell")
+        self.deny(5, "cmd //c rd /s /q .git^")
+        self.allow("cmd /c rd /s /q build^", "cmd /c echo done^", tool="PowerShell")
         # a script of any length the guard analyses is read whole, in each of its readings
         self.allow("cmd /r echo " + "a^ " * 16000 + "/c echo " + "b^ " * 16000, tool="PowerShell")
 
@@ -775,7 +779,58 @@ class Reparsing(Guard):
         self.deny(5, "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'",
                   "iex -c 'Remove-Item -Recurse -Force C:\\'", "iex -Command Remove-Item -Recurse -Force 'x C:\\'",
                   tool="PowerShell")
-        self.allow("Invoke-Expression -Command 'Get-Date'", "iex 'Get-Date'", tool="PowerShell")
+        # -Command:TEXT: the rest of the word is the script
+        self.deny(5, "iex -Command:'Remove-Item -Recurse -Force C:\\'",
+                  'Invoke-Expression -Command:"Remove-Item -Recurse -Force .git"',
+                  "iex -c:'Remove-Item -Recurse -Force C:\\'", "iex -Command:Remove-Item -Recurse -Force .git",
+                  tool="PowerShell")
+        self.allow("Invoke-Expression -Command 'Get-Date'", "iex 'Get-Date'", "iex -Command:'Get-Date'", "iex -Command:",
+                   "iex -Command: 'Get-Date'", tool="PowerShell")
+
+    def test_cmd_finds_its_switch_anywhere_in_a_word(self):
+        # cmd takes /c, /k or /r wherever it is in a word, after other switches, and skips the
+        # delimiters (blanks , ; =) that follow it
+        self.deny(5, "cmd x/c rd /s /q .git", "cmd //d//c rd /s /q .git")
+        self.deny(5, 'cmd x/c "rd /s /q .git"', 'cmd /q/c "rd /s /q C:\\"', "cmd /d/c rd /s /q C:\\",
+                  "cmd /s/c rd /s /q C:\\", "cmd /e:on/c rd /s /q .git", "cmd /t:0a/c rd /s /q .git",
+                  "cmd /v:on/c rd /s /q .git", "cmd /D/K rd /s /q .git", "cmd /c,rd /s /q C:\\",
+                  "cmd /c=rd /s /q C:\\", "cmd /c, rd /s /q C:\\", "cmd /c';'rd /s /q C:\\", "cmd /c ',' rd /s /q C:\\",
+                  'cmd /c ", rd /s /q C:\\"', tool="PowerShell")
+        self.allow("cmd /d/c dir", "cmd /e:on/c echo done", "cmd /c,dir", "cmd /c, npm run build", "cmd /c ','",
+                   "cmd /q/c rd /s /q build", tool="PowerShell")
+        self.allow("cmd x/c dir", "cmd //d//c dir")
+
+    def test_stop_parsing_token_is_read_without_it(self):
+        # PowerShell hands what follows --% to the program as it is
+        self.deny(5, "cmd /c --% rd /s /q C:\\", "cmd /c --% rd /s /q .git", "cmd --% /c rd /s /q .git",
+                  "powershell -Command --% Remove-Item -Recurse -Force C:\\",
+                  "pwsh -c --% Remove-Item -Recurse -Force .git", "pwsh --% -c Remove-Item -Recurse -Force .git",
+                  tool="PowerShell")
+        self.deny(3, "cmd /c --% git push -f", tool="PowerShell")
+        self.allow("cmd /c --% dir", "pwsh -c --% Get-Date", "cmd /c --% rd /s /q build", tool="PowerShell")
+        # only the first --% is the token: one extra reading, also for many of them
+        self.assertEqual(command_guard.nested("cmd", ["/c", "--%", "--%", "x"], ps=True),
+                         [["--%", "--%", "x"], ["--%", "x"]])
+        self.assertEqual(command_guard.nested("cmd", ["/c", "--%", "x"]), [["--%", "x"]])
+
+    def test_rd_switches_in_git_bash_form(self):
+        # Git Bash hands cmd //s //q as /s /q
+        self.deny(5, "cmd //c rd //s //q C:/", "cmd //c rd //s //q .git", "cmd //c rd //s //q ..",
+                  "cmd //c rmdir //S//Q .git")
+        self.allow("cmd //c rd //s //q build", "cmd //c rd //q C:/other")
+
+    def test_caret_is_read_as_an_escape_by_cmd_only(self):
+        # in Bash and PowerShell ^ is an ordinary character: .gi^t is no .git there
+        self.allow("eval rm -rf .gi^t", "eval 'rm -rf' '.gi^t'", "trap 'rm -rf .gi^t' EXIT", "bash -c 'rm -rf .gi^t'")
+        self.allow("iex 'Remove-Item -Recurse -Force .gi^t'", "pwsh -c Remove-Item -Recurse -Force .gi^t",
+                   "powershell -Command 'Remove-Item -Recurse -Force .gi^t'", tool="PowerShell")
+        self.deny(5, "cmd /c rd /s /q .gi^t", tool="PowerShell")
+
+    def test_trap_is_read_behind_a_wrapper_option_that_may_take_it(self):
+        # env -u trap ...: in the reading where -u takes no value, trap is the command
+        self.deny(5, "env -u trap 'rm -rf /' EXIT", "sudo -u trap 'rm -rf /' EXIT", "nice -n trap 'rm -rf /' EXIT",
+                  "env -u trap 'rm -rf .git' EXIT")
+        self.assertIn("trap", command_guard.RULED)
 
     def test_encoded_powershell_command_is_asked(self):
         for tool in ("Bash", "PowerShell"):

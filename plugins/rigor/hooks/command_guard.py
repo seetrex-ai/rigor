@@ -170,6 +170,7 @@ PS_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdire
                     ("-inputformat", 4), ("-configurationname", 4), ("-configurationfile", 4),
                     ("-custompipename", 3), ("-settingsfile", 3), ("-psconsolefile", 3), ("-version", 2))
 PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
+CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word
 PLAIN = re.compile(r"[\w./:=+,%-]+")
@@ -1005,9 +1006,10 @@ def check_remove(word, args, base, cwd, ps=False):
         # Remove-Item @p: the parameters, the targets among them, are in a variable the
         # guard does not read. The analysis of the rest goes on: a denial still wins.
         CALL["unanalysed"] = SPLATTED
-    switches = [a.lower() for a in args if re.fullmatch(r"(/[sSqQ])+", a)]  # cmd.exe: /s /q /s/q
+    # cmd.exe: /s /q /s/q, and //s //q as Git Bash writes them (it hands cmd /s /q)
+    switches = [a.lower().replace("//", "/") for a in args if re.fullmatch(r"(//?[sSqQ])+", a)]
     if word in ("rmdir", "rd") and any("/s" in s for s in switches):
-        targets = [a for a in args if a.lower() not in switches]
+        targets = [a for a in args if not re.fullmatch(r"(//?[sSqQ])+", a)]
     else:
         recursive, force, targets, skip = False, False, [], False
         for j, a in enumerate(args):
@@ -1120,18 +1122,33 @@ def nested(word, args, ps=False):
         rest = rest[1:] if rest[:1] == ["--"] else rest
         # trap SCRIPT SIGNAL...: with one argument, or "-" or "" as the first, it resets
         script = rest[:1] if len(rest) > 1 and rest[0] not in ("-", "") else []
-    elif word in EVALUATORS:  # Invoke-Expression -Command TEXT
-        script = args[1:] if args[:1] and len(args[0]) > 1 and "-command".startswith(args[0].lower()) else args
+    elif word in EVALUATORS:  # Invoke-Expression -Command TEXT, or -Command:TEXT
+        option, colon, rest = args[0].partition(":") if args else ("", "", "")
+        if len(option) > 1 and "-command".startswith(option.lower()):
+            script = ([rest] if rest else []) + args[1:] if colon else args[1:]
+        else:
+            script = args
     elif word in ("powershell", "pwsh"):
         script = powershell_script(args)
     elif word == "cmd":
         for j, a in enumerate(args):
-            # /c, /k or /r (//c from Git Bash) starts the script, also glued to it: /c"rd ..."
-            switch = re.match(r"//?[ckr]", a.lower())
+            # /c, /k or /r (//c from Git Bash) starts the script, wherever it is in its word
+            # (after other switches: /d/c, /e:on/c, x/c) and also glued to it: /c"rd ..."
+            switch = re.search(r"//?[ckr]", a, re.I)
             if switch:
-                script = ([a[switch.end():]] if switch.end() < len(a) else []) + args[j + 1:]
+                script = [a[switch.end():]] + args[j + 1:]
                 break
+        # cmd skips the delimiters (blanks , ; =) that follow its switch: /c,rd is /c rd
+        while script and not script[0].lstrip(CMD_DELIMITERS):
+            script = script[1:]
+        script = [script[0].lstrip(CMD_DELIMITERS)] + script[1:] if script else []
     scripts = [UNREADABLE] if script is UNREADABLE else [script] if script else []
+    if ps and word in ("cmd", "powershell", "pwsh") and "--%" in args:
+        # PowerShell hands what follows its stop-parsing token --% to the program as it is:
+        # the command line is read without the first such token too (an extra reading; ps is
+        # false there, which stops at one token: cmd, powershell and pwsh read ps for it only)
+        j = args.index("--%")
+        scripts += [extra for extra in nested(word, args[:j] + args[j + 1:]) if extra not in scripts]
     if word in ("cmd", "powershell", "pwsh"):
         # What earlier versions read: the words that follow the first /c or /k alone, or the
         # first abbreviation of -Command, wherever it is. It may only add a denial.
@@ -1156,8 +1173,8 @@ def script_readings(word, script, sub):
     guard has it: its one text split, or its tokens as one command. eval, cmd and PowerShell
     join their words with spaces and read that text again, which can split a word that held
     a space ("x /" becomes x and /): when there is more than one word, that text is read too.
-    cmd also reads ^x as x, also inside the quotes the guard has removed (.gi^t is .git): the
-    text with every ^ dropped is read as well. A reading the same as one already made is not
+    cmd also reads ^x as x, also inside the quotes the guard has removed (.gi^t is .git), and
+    drops a ^ that ends the text: the text with every ^ dropped is read as well. A reading the same as one already made is not
     made again, so that eval eval ... stays linear. An extra reading can only add a denial.
     Past MAX_RESPLIT characters split again in the call, the rebuilt text is not read and
     rule 8 asks."""
@@ -1168,7 +1185,7 @@ def script_readings(word, script, sub):
     joined = " ".join(script)
     # the same words again, when every word is plain: the first reading
     texts = [joined] if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script) else []
-    unescaped = re.sub(r"\^([\s\S])", r"\1", joined) if word == "cmd" else joined
+    unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
     if unescaped != joined:
         texts.append(unescaped)
     for text in texts:
