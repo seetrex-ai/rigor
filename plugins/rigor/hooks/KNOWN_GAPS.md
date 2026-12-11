@@ -164,17 +164,29 @@ How the guard reads a command, for every rule:
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
   `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
-  `Invoke-Expression` in every way it cannot rule out: as it has its words, and as the text
-  rebuilt from them, split again. An extra reading can only add a denial. A reading the
-  same as one already made is not made again. How each program's script is found:
+  `Invoke-Expression` as it has its words, and as the text rebuilt from them by joining
+  them with spaces, split again; the script of `cmd` also with every `^` dropped. These
+  readings approximate each program's own parser and do not replace it: what they miss is
+  listed below, under "What the readings miss". An extra reading can only add a denial. A
+  reading the same as one already made is not made again, and each deletion target is
+  judged once in a call, whatever the number of readings that repeat it. How each
+  program's script is found:
   - `eval`: its arguments, after a first `--`. `builtin` is read as a wrapper, so
     `builtin eval` is the same.
   - `trap`, with the Bash tool only (in PowerShell `trap { ... }` is a keyword): `-p`, `-l`
     and a first `--` are dropped, and with two or more arguments left the first is the
     script, unless it is `-` or empty (which resets the signals).
-  - `cmd`: the words after the first `/c`, `/k` or `/r` (also `//c` from Git Bash, and a
-    switch glued to the script, `/c"rd ..."`). cmd also reads `^x` as `x`, inside quotes
-    too, so the text with every `^` dropped is read as well (`.gi^t` is `.git`).
+  - `cmd`: the words after the first `/c`, `/k` or `/r`, found anywhere in a word, as cmd
+    finds it: after other switches (`/d/c`, `/q/c`, `/e:on/c`, `/t:0a/c`, `x/c`), as `//c`
+    from Git Bash, and glued to the script (`/c"rd ..."`). The delimiters cmd skips after
+    the switch (blanks, `,`, `;`, `=`) are dropped (`/c,rd` is `/c rd`). cmd also reads
+    `^x` as `x`, inside quotes too, and drops a `^` that ends the text, so the text with
+    every `^` dropped is read as well (`.gi^t` and `.git^` are `.git`). `rd` and `rmdir`
+    take `//s` and `//q`, as Git Bash writes `/s` and `/q`, for their switches.
+  - With the PowerShell tool, a stop-parsing token `--%` given to `cmd`, `powershell` or
+    `pwsh` (PowerShell hands what follows it to the program as it is) is dropped in an
+    extra reading of the command line: `cmd /c --% rd /s /q .git`. Only the first such
+    token is dropped.
   - `powershell` and `pwsh`: an option is the same written `-x`, `/x` or `--x`. Any
     abbreviation of `-Command` starts the script, which is the rest of the command line;
     any abbreviation of `-File` means there is no script to read; the options known to take
@@ -188,7 +200,15 @@ How the guard reads a command, for every rule:
     given to cmd or after the first abbreviation of `-Command` wherever it is, is read too,
     so that no denial they made is lost.
   - `Invoke-Expression` and `iex`: their arguments, after a leading abbreviation of
-    `-Command`.
+    `-Command`; with `-Command:TEXT` (or `-c:TEXT`), the rest of that word is the script.
+  - What the readings miss (allowed): delimiters between the arguments of `rd`
+    (`cmd /c rd,/s,/q,C:\`, and `rd /s /q x,C:\`, where cmd reads `x` and `C:\`); a
+    backtick inside a cmd script, which the guard reads with PowerShell's rules as an
+    escape and cmd as a plain character (`cmd //c 'rd /s /q build` .git'` is read as one
+    target, ``build` .git``, where cmd deletes ``build` `` and `.git`); PowerShell's
+    dot-sourcing (`. Remove-Item -Recurse -Force C:\`); pipeline input to `Remove-Item`
+    (`'.git' | Remove-Item -Recurse -Force`); and a comma array of items given to
+    `Remove-Item` when they are relative (`Remove-Item -Recurse -Force build,.git`).
 - **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
   guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
   split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
@@ -416,11 +436,17 @@ Smaller ones, from the same caution:
   resolves it against the root of the drive, Windows programs against the current directory
   of that drive, which the guard does not know. Under Bash, `C:\.git` written without
   quotes is the same, since bash drops the backslash. A bare `C:` is read as the root of
-  the drive. After a `cd` to a drive-relative path the guard is not sure of the directory.
+  the drive. After a `cd` to a drive-relative path, a bare `cd C:` included (Git Bash goes
+  to the root of the drive, Windows to the current directory of that drive), the guard is
+  not sure of the directory.
 - A script handed to `cmd`, `eval` or PowerShell is also read as the text rebuilt from its
   words ("Scripts read again"), so a quoted word with a blank inside is split again even
-  where the program keeps it whole: `cmd /c rd /s /q "x .git"` is denied as a deletion of
-  `.git`.
+  where the program keeps it whole. `cmd /c rd /s /q "x .git"` is denied as a deletion of
+  `.git`; `cmd /c rd /s /q "<absolute path with a space>"` is denied whenever the part
+  before the space is a path that may not be deleted, such as a folder that holds the
+  project (`cmd /c rd /s /q "C:\work\my proj\build"` from `C:\work\my proj` is read as
+  a deletion of `C:\work\my` too); and a forbidden word inside quotes is read as a word of
+  the command (`cmd /c git commit -m "docs: explain --no-verify"` is denied by rule 4).
 - `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
   the script, where bash prints the traps of the signals named and runs nothing.
 
@@ -481,13 +507,4 @@ Differential runs recorded:
 
 - **Scripts read again, drive-relative paths, encoded commands and splatting** (the change
   that reads the scripts of `eval`, `trap`, `cmd` and PowerShell as given and as rebuilt).
-  Run on Windows, in-process, the previous guard (`5c14fe1`) against the new one: 13 927
-  calls (3 414 recorded from the guard tests, 10 346 generated, 167 written for the change,
-  61 of them legitimate commands), each in the modes `default` and `bypassPermissions` and
-  with no mode. No transition from deny to allow, from deny to ask or from ask to allow;
-  none of the 61 legitimate commands changed its answer. Five reasons of a denial changed,
-  all a deletion after a `cd` to a drive-relative path, now denied as a deletion after a
-  change of directory the guard is not sure of. From allow to deny: 3 292 generated
-  commands in each mode, all of the forms the change targets (drive-relative paths,
-  `powershell` and `iex`, `eval`, `cmd`, `trap`). From allow to ask: only encoded commands
-  and splatting. No denial was removed on purpose.
+  Differential run: <to be refilled>
