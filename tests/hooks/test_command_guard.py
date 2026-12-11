@@ -727,6 +727,34 @@ class Reparsing(Guard):
         self.deny(5, 'powershell -Command Remove-Item -Recurse -Force "x C:\\"',
                   'pwsh -c Remove-Item -Recurse -Force "x C:\\"', tool="PowerShell")
 
+    def test_powershell_without_command_option_runs_its_first_word(self):
+        # the first word that is no option starts the command; the values of options are skipped
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, "powershell Remove-Item -Recurse -Force C:\\", "pwsh -NoProfile Remove-Item -Recurse -Force .git",
+                      "powershell -ExecutionPolicy Bypass Remove-Item -Recurse -Force .git",
+                      "powershell -ex Bypass Remove-Item -Recurse -Force .git",
+                      "powershell -ep Bypass Remove-Item -Recurse -Force .git",
+                      "powershell /ExecutionPolicy Bypass Remove-Item -Recurse -Force .git",
+                      "pwsh --executionpolicy Bypass Remove-Item -Recurse -Force .git",
+                      "pwsh -w Hidden Remove-Item -Recurse -Force .git", "pwsh -WindowStyle Hidden rm -Recurse -Force .git",
+                      "pwsh -wd C:/x Remove-Item -Recurse -Force .git", "pwsh -wo C:/x Remove-Item -Recurse -Force .git",
+                      "pwsh -o Text Remove-Item -Recurse -Force .git", "pwsh -of Text Remove-Item -Recurse -Force .git",
+                      "pwsh -OutputFormat Text Remove-Item -Recurse -Force .git",
+                      "pwsh -inp Text Remove-Item -Recurse -Force .git", "pwsh -if Text Remove-Item -Recurse -Force .git",
+                      "pwsh -InputFormat Text Remove-Item -Recurse -Force .git",
+                      "pwsh -ConfigurationName c Remove-Item -Recurse -Force .git",
+                      "pwsh -ConfigurationFile c Remove-Item -Recurse -Force .git",
+                      "pwsh -CustomPipeName p Remove-Item -Recurse -Force .git",
+                      "pwsh -SettingsFile s.json Remove-Item -Recurse -Force .git",
+                      "powershell -PSConsoleFile c Remove-Item -Recurse -Force .git",
+                      "powershell -Version 5.1 Remove-Item -Recurse -Force .git", tool=tool)
+            self.deny(3, "powershell git push --force", "pwsh -NoLogo -NonInteractive git push -f", tool=tool)
+            # PowerShell reads a word after a word that is no option as part of the command
+            self.deny(3, "powershell Get-Date -c 'git push -f'", tool=tool)
+            self.allow("powershell Get-Date", "pwsh -NoProfile Get-ChildItem build", "powershell -", "pwsh -NoProfile -",
+                       "powershell -NoProfile -File git push --force", "pwsh -f git push --force",
+                       "powershell Remove-Item -Recurse -Force dist", tool=tool)
+
     def test_invoke_expression_command_parameter_is_not_the_script(self):
         self.deny(5, "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'",
                   "iex -c 'Remove-Item -Recurse -Force C:\\'", "iex -Command Remove-Item -Recurse -Force 'x C:\\'",
