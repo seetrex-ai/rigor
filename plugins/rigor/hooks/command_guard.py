@@ -1101,11 +1101,16 @@ def nested(word, args, ps=False):
     elif word in ("powershell", "pwsh"):
         script = powershell_script(args)
     elif word == "cmd":
-        script = first_switch(word, args)
+        for j, a in enumerate(args):
+            # /c, /k or /r (//c from Git Bash) starts the script, also glued to it: /c"rd ..."
+            switch = re.match(r"//?[ckr]", a.lower())
+            if switch:
+                script = ([a[switch.end():]] if switch.end() < len(a) else []) + args[j + 1:]
+                break
     scripts = [UNREADABLE] if script is UNREADABLE else [script] if script else []
-    if word in ("powershell", "pwsh"):
-        # What earlier versions read, also after a word that is no option: the words that
-        # follow the first abbreviation of -Command. It may only add a denial.
+    if word in ("cmd", "powershell", "pwsh"):
+        # What earlier versions read: the words that follow the first /c or /k alone, or the
+        # first abbreviation of -Command, wherever it is. It may only add a denial.
         earlier = first_switch(word, args)
         if earlier and earlier != script:
             scripts.append(earlier)
@@ -1127,16 +1132,22 @@ def script_readings(word, script, sub):
     guard has it: its one text split, or its tokens as one command. eval, cmd and PowerShell
     join their words with spaces and read that text again, which can split a word that held
     a space ("x /" becomes x and /): when there is more than one word, that text is read too.
-    A reading the same as one already made is not made again, so that eval eval ... stays
-    linear. An extra reading can only add a denial. Past MAX_RESPLIT characters split again
-    in the call, the rebuilt text is not read and rule 8 asks."""
+    cmd also reads ^x as x, also inside the quotes the guard has removed (.gi^t is .git): the
+    text with every ^ dropped is read as well. A reading the same as one already made is not
+    made again, so that eval eval ... stays linear. An extra reading can only add a denial.
+    Past MAX_RESPLIT characters split again in the call, the rebuilt text is not read and
+    rule 8 asks."""
     first = split(drop_heredocs(script[0], sub), sub) if len(script) == 1 else [(";", script, [], 0)]
     out = [first]
-    if word not in REBUILT or len(script) == 1:
+    if word not in REBUILT:
         return out
-    for text in (" ".join(script),):
-        if all(PLAIN.fullmatch(w) for w in script):
-            continue  # the same words again: the first reading
+    joined = " ".join(script)
+    # the same words again, when every word is plain: the first reading
+    texts = [joined] if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script) else []
+    unescaped = re.sub(r"\^([\s\S])", r"\1", joined) if word == "cmd" else joined
+    if unescaped != joined:
+        texts.append(unescaped)
+    for text in texts:
         CALL["resplit"] = CALL.get("resplit", 0) + len(text)
         if CALL["resplit"] > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins

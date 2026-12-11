@@ -755,6 +755,19 @@ class Reparsing(Guard):
                        "powershell -NoProfile -File git push --force", "pwsh -f git push --force",
                        "powershell Remove-Item -Recurse -Force dist", tool=tool)
 
+    def test_cmd_reads_its_carets_and_every_form_of_its_switch(self):
+        self.deny(5, 'cmd /c "rd /s /q .gi^t"', "cmd /c rd /s /q ..^\\..^\\Users\\me", 'cmd /c"rd /s /q C:\\"',
+                  "cmd /r rd /s /q C:\\", "cmd /R RD /S /Q C:\\", "cmd /d /k rd /s /q .gi^t", 'cmd /k"rd /s /q .git"',
+                  "cmd /crd /s /q C:\\", 'cmd /c rd /s /q "x C:\\"', tool="PowerShell")
+        self.deny(5, 'cmd //c "rd /s /q .gi^t"', "cmd //r rd /s /q .git", "cmd //c 'rd /s /q ^C:\\'")
+        # what earlier versions read stays read: the words after the first /c or /k alone
+        self.deny(3, "cmd /r x /c git push -f", tool="PowerShell")
+        self.allow("cmd /c dir", "cmd /c npm run build", 'cmd /c "rd /s /q build"', 'cmd /c "echo ^<x^>"',
+                   "cmd /c rd /s /q bu^ild", "cmd /d /s /c dir", "cmd /e:on /v:on /c echo done", tool="PowerShell")
+        self.allow("cmd //c echo ^<done^>", "cmd //c mklink /J link target", "cmd //c dir")
+        # a script of any length the guard analyses is read whole, in each of its readings
+        self.allow("cmd /r echo " + "a^ " * 16000 + "/c echo " + "b^ " * 16000, tool="PowerShell")
+
     def test_invoke_expression_command_parameter_is_not_the_script(self):
         self.deny(5, "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'",
                   "iex -c 'Remove-Item -Recurse -Force C:\\'", "iex -Command Remove-Item -Recurse -Force 'x C:\\'",
@@ -771,30 +784,51 @@ class Reparsing(Guard):
         self.allow("pwsh -ex Bypass -c Get-Date", "pwsh -NoProfile -Command Write-Host -enc")
 
     def test_intent_unreadable_powershell_forms_are_asked_never_allowed(self):
-        # INTENT: a PowerShell form whose script the guard cannot read is asked (rule 8) where a
-        # prompt follows and denied elsewhere, never allowed in silence.
-        # CONTEXT: an encoded command is base64 text: the guard does not decode it.
-        # EXPIRES IF: the guard decodes and reads encoded commands.
+        """INTENT: a PowerShell form whose script the guard cannot read is asked (rule 8) where a
+        prompt follows and denied elsewhere, never allowed in silence.
+        CONTEXT: an encoded command is base64 text: the guard does not decode it.
+        EXPIRES IF: the guard decodes and reads encoded commands."""
         self.unanalysed(self.ENCODED, "powershell -EncodedCommand UgBlAG0AbwB2AGUA")
         self.unanalysed(self.ENCODED, "pwsh -ec X", tool="PowerShell")
 
     def test_intent_a_reparsed_script_is_read_as_given_and_as_rebuilt(self):
-        # INTENT: a script handed to a program that reads it again is read in every way the
-        # guard cannot rule out: as the guard has its words, and as the text the program
-        # rebuilds from them. An extra reading can only add a denial.
-        # CONTEXT: eval rm -rf "x /" ran rm -rf x / while the guard saw one target "x /".
-        # EXPIRES IF: the guard gets a faithful tokenizer for each interpreter it reads.
+        """INTENT: a script handed to a program that reads it again is read in every way the
+        guard cannot rule out: as the guard has its words, and as the text the program
+        rebuilds from them. An extra reading can only add a denial.
+        CONTEXT: eval rm -rf "x /" ran rm -rf x / while the guard saw one target "x /".
+        EXPIRES IF: the guard gets a faithful tokenizer for each interpreter it reads."""
         self.deny(5, 'eval rm -rf "x /"', "eval 'rm -rf' 'C:/other/x .git'", "eval -- rm -rf /",
                   "trap 'rm -rf /' EXIT")
         # the first reading stays: what the words themselves give is still denied
         self.deny(5, 'eval rm -rf "a;b" /', "eval rm -rf / 'a b'")
         self.deny(3, 'eval "git push -f"', "eval git push '-f'")
+        self.deny(5, 'powershell -Command Remove-Item -Recurse -Force "x C:\\"', 'cmd /c "rd /s /q .gi^t"',
+                  "cmd /c rd /s /q ..^\\..^\\Users\\me", "powershell Remove-Item -Recurse -Force C:\\",
+                  "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'", tool="PowerShell")
+
+    def test_scenario_cleanup_through_cmd_and_powershell_from_both_tools(self):
+        # a build cleans its output through cmd and PowerShell, from either tool: allowed;
+        # the same steps pointed at .git, a root or a path above the project: denied
+        for tool in ("Bash", "PowerShell"):
+            slash = "//c" if tool == "Bash" else "/c"
+            self.allow(f'cmd {slash} "rd /s /q build" && powershell -NoProfile -Command Remove-Item -Recurse -Force dist',
+                       f"cmd {slash} rd /s /q out && pwsh -NoLogo -c 'Remove-Item -Recurse -Force .cache' && npm run build",
+                       tool=tool)
+            self.deny(5, f'cmd {slash} "rd /s /q build .gi^t"', f"cmd {slash} rd /s /q '..^/..^/Users/me'",
+                      "powershell -NoProfile -Command Remove-Item -Recurse -Force 'dist .git'",
+                      "pwsh -NoLogo Remove-Item -Recurse -Force .git", tool=tool)
+            self.asked(self.ENCODED, "npm run build && powershell -NoProfile -EncodedCommand UgBlAG0AbwB2AGUA", tool=tool)
+
+    def test_scenario_a_trap_cleanup_script_stays_allowed(self):
+        self.allow("tmp=$(mktemp -d); trap 'rm -rf \"$tmp\"' EXIT INT TERM; make",
+                   "trap 'rm -rf build/tmp' EXIT; make", "trap - EXIT INT TERM; make")
+        self.deny(5, "tmp=$(mktemp -d); trap 'rm -rf ~' EXIT; make", "trap 'rm -rf \"$tmp\" /' EXIT; make")
 
     def test_intent_reparsing_budget_asks_instead_of_dropping_readings(self):
-        # INTENT: the text split again is bounded; past the bound the guard says so (rule 8)
-        # instead of passing in silence the readings it did not make.
-        # CONTEXT: eval inside eval inside eval multiplies the readings of the same text.
-        # EXPIRES IF: the extra readings stop costing a split of the text.
+        """INTENT: the text split again is bounded; past the bound the guard says so (rule 8)
+        instead of passing in silence the readings it did not make.
+        CONTEXT: eval inside eval inside eval multiplies the readings of the same text.
+        EXPIRES IF: the extra readings stop costing a split of the text."""
         from unittest import mock
         self.assertEqual(command_guard.MAX_RESPLIT, 4 * command_guard.MAX_COMMAND)
         why = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
