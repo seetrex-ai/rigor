@@ -908,13 +908,35 @@ class Reparsing(Guard):
             self.deny(5, *[f"powershell {options} {payload}" for options in (
                 "-SettingsFile", "-ConfigurationFile", "-CustomPipeName", "-ExecutionPolicy Bypass -SettingsFile",
                 "-ExecutionPolicy Bypass -ConfigurationFile", "-ExecutionPolicy Bypass -CustomPipeName",
-                "-ConfigurationFile c", "-v", "-Version", "-PSConsoleFile", "-con", "-Login", "-wd:x", "-NoProfile -l")],
+                "-ConfigurationFile c", "-NoProfile -v", "-NoProfile -Version", "-NoProfile -PSConsoleFile", "-con",
+                "-confi", "-Login", "-wd:x", "-NoProfile -l", "-v:5.1", "/v")],
                 "powershell -NoProfile -ep \"'\" -Login -ep \"x;Remove-Item -Recurse -Force C:\\ #'\"",
                 f"powershell.exe -SettingsFile {payload}",
-                f"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -v {payload}",
+                f"C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe -Login {payload}",
                 "powershell -wd .. -c 'Remove-Item -Recurse -Force proj'", tool=tool)  # read as pwsh reads it
             self.allow("pwsh -SettingsFile 'x;Remove-Item -Recurse -Force C:\\' -c Get-Date",
                        "pwsh -Version 'x;Remove-Item -Recurse -Force C:\\'", tool=tool)
+            # -Version and -PSConsoleFile take a value as the first word of the line only
+            self.deny(5, 'powershell -p cons.psc1 "Remove-Item -Recurse -Force C:\\"',
+                      'powershell \u2013p cons.psc1 "Remove-Item -Recurse -Force C:\\"',
+                      "powershell -NoProfile -p cons.psc1 'x;Remove-Item -Recurse -Force C:\\'", tool=tool)
+            self.deny(3, 'powershell -ps cons.psc1 "git push --force origin main"', tool=tool)
+            self.allow('powershell -v "x;Remove-Item -Recurse -Force C:\\"', "powershell -Version 5.1 -NoProfile -c Get-Date",
+                       tool=tool)
+
+    def test_powershell_and_pwsh_trim_each_word_and_skip_an_empty_one(self):
+        # .NET trims each word of the command line: " -c" is -c; PowerShell skips an empty word
+        for tool in ("Bash", "PowerShell"):
+            for name in ("powershell", "pwsh"):
+                self.deny(5, f'{name} " -c" "Remove-Item -Recurse -Force C:\\"',
+                          f'{name} -NoProfile " -c" "Remove-Item -Recurse -Force .git"',
+                          f'{name} "\t-Command" "Remove-Item -Recurse -Force ..\\other"',
+                          f'{name} -NoProfile "\u00a0-c" "Remove-Item -Recurse -Force C:\\"', tool=tool)
+            self.deny(5, 'powershell " -nop" "Remove-Item -Recurse -Force C:\\"',
+                      'powershell "" -ExecutionPolicy Bypass "Remove-Item -Recurse -Force C:\\"',
+                      'powershell -NoProfile "-ep " Bypass "Remove-Item -Recurse -Force C:\\"', tool=tool)
+            self.deny(3, 'powershell "" -wd x "git push --force origin main"', tool=tool)
+            self.allow('powershell " -c" Get-Date', 'pwsh "" -NoProfile -c Get-Date', tool=tool)
 
     def test_intent_the_windows_powershell_reading_takes_nothing_from_the_others(self):
         # AD2: the reading of powershell as 5.1 is made once every other reading of the call is
@@ -940,6 +962,15 @@ class Reparsing(Guard):
         # a line read as 5.1 that holds another: both are read
         self.deny(5, "powershell -SettingsFile \"x;powershell -SettingsFile 'y;Remove-Item -Recurse -Force C:\\'\"")
         # under PowerShell syntax, the line is read without its stop-parsing token too
+        # the 5.1 reading is in PowerShell syntax: \ escapes nothing, ` does
+        self.deny(5, "powershell -SettingsFile 'x\\;Remove-Item -Recurse -Force C:\\'",
+                  "powershell -SettingsFile 'x;cmd /c --% rd /s /q C:\\'")
+        self.deny(5, 'powershell -SettingsFile "x;Remove-Item -Recurse -Force `"C:\\`""', tool="PowerShell")
+        self.unanalysed("it gives a deletion its parameters by splatting", "powershell -SettingsFile 'x;Remove-Item @p'")
+        # an encoded command only 5.1 sees: -i takes a value there, and not in pwsh
+        for command in ("powershell -i Text -e VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAB4AA==",
+                        "powershell -in Text -EncodedCommand VwByAGkAdABlAC0ATwB1AHQAcAB1AHQAIAB4AA=="):
+            self.unanalysed(self.ENCODED, command)
         self.deny(5, 'powershell --% -SettingsFile "x;Remove-Item -Recurse -Force C:\\"',
                   "powershell -nop --% -i Text Remove-Item -Recurse -Force C:\\", tool="PowerShell")
         self.allow("powershell -NoProfile -ExecutionPolicy Bypass -File build.ps1",
@@ -954,6 +985,7 @@ class Reparsing(Guard):
     def test_windows_powershell_nesting_is_bounded(self):
         # a 5.1 reading inside five shells is not made: rule 8 asks (pwsh reads x as a file there)
         self.unanalysed("it nests more than 5 shells", "eval " * 5 + "powershell -SettingsFile x")
+        self.unanalysed("it nests more than 5 shells", 'eval eval eval eval powershell -SettingsFile "x;powershell -SettingsFile y"')
         self.allow("eval " * 4 + "powershell -SettingsFile x", "eval " * 5 + "pwsh -SettingsFile x")
 
     def test_windows_powershell_script(self):
@@ -966,7 +998,13 @@ class Reparsing(Guard):
                 (["-mt", "x"], ["-mt", "x"]), (["-mta", "x"], ["x"]), (["-w", "Hidden", "x"], ["x"]),
                 (["-i", "Text", "x"], ["x"]), (["-int", "x"], ["-int", "x"]), (["/wd", "a", "x"], ["x"]),
                 (["\u2013nop", "x"], ["x"]), (["-nop:x", "y"], ["-nop:x", "y"]), (["-?"], []), (["-ep"], []),
-                (["-ss", "x"], ["-ss", "x"]), (["-s", "x"], ["x"]), (["-set", "x"], ["-set", "x"])):
+                (["-ss", "x"], ["-ss", "x"]), (["-s", "x"], ["x"]), (["-set", "x"], ["-set", "x"]),
+                (["-confi", "x"], ["-confi", "x"]), (["-v", "5.1", "x"], ["x"]), (["-v", "x;y"], []),
+                (["\u2013p", "c.psc1", "x"], ["x"]), (["-psc", "c.psc1", "x"], ["x"]), (["/v", "x"], ["/v", "x"]),
+                (["--v", "x"], ["--v", "x"]), (["-v:5.1", "x"], ["-v:5.1", "x"]), (["-v ", "x"], ["-v ", "x"]),
+                (["", "-v", "5.1", "x"], ["-v", "5.1", "x"]), (["-nop", "-v", "5.1", "x"], ["-v", "5.1", "x"]),
+                ([" -c", "x"], ["x"]), (["", "-ep", "B", "x"], ["x"]), (["-nop", "\u00a0-c", "x"], ["x"]),
+                (["-wd ", "a", "x"], ["x"]), (["\t", "x"], ["x"])):
             self.assertEqual(script(args), expected, args)
 
     def test_powershell_options_written_with_a_powershell_dash(self):

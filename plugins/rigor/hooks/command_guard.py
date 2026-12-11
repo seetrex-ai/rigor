@@ -188,7 +188,9 @@ PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
 # 5.1.26100: the options whose value is the next word, then the switches (the modes that run
 # nothing, -ServerMode and -Help, read as switches), each with the length of its shortest
 # abbreviation, then other short names. Any other option starts the command
-# (powershell -v "x;Remove-Item ..." runs Remove-Item), as does a word in --x or -x:y.
+# (powershell -SettingsFile "x;Remove-Item ..." runs Remove-Item), as does a word in --x or
+# -x:y. -Version and -PSConsoleFile take a value as the first word of the line only
+# (PS51_FIRST); anywhere else 5.1 does not know them.
 PS51_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdirectory", 3), ("-outputformat", 2),
                       ("-inputformat", 2), ("-configurationname", 7))
 PS51_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
@@ -196,6 +198,10 @@ PS51_SWITCHES = (("-noprofile", 4), ("-nologo", 4), ("-noninteractive", 5), ("-n
                  ("-servermode", 2), ("-socketservermode", 3), ("-namedpipeservermode", 4),
                  ("-importsystemmodules", 4), ("-help", 2))
 PS51_SWITCH_NAMES = ("-?",)
+PS51_FIRST = ("-version", "-psconsolefile")
+# what .NET trims from each word of the command line of powershell and pwsh (" -c" is -c)
+PS_BLANKS = "\t\n\v\f\r \x85\xa0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" \
+            "\u2028\u2029\u202f\u205f\u3000"
 # PowerShell's common parameters, which Invoke-Expression takes before its script: the
 # switches, then those whose value is the next word (or glued to them: -ea:0), each with
 # its alias (see common_parameter)
@@ -1182,13 +1188,21 @@ def windows_powershell_script(args):
     """The script of a powershell command line as Windows PowerShell 5.1 reads it (see
     PS51_VALUE_OPTIONS), as its words ([] for none: a -File, or only options; UNREADABLE for
     an encoded command). 5.1 runs it in the directory of the command: it takes the value of
-    -WorkingDirectory and does nothing with it."""
+    -WorkingDirectory and does nothing with it. Each word is read trimmed of PS_BLANKS, and
+    an empty one is skipped, as 5.1 does; -Version and -PSConsoleFile, written with one
+    dash as the first word as it is given, take the next word."""
+    first = ps_dashed(args[0]).lower() if args else ""
     value = False
     for j, a in enumerate(args):
         if value:  # the value of the option before
             value = False
             continue
-        option = ps51_option(a)
+        if j == 0 and len(first) > 1 and any(long.startswith(first) for long in PS51_FIRST):
+            value = True
+            continue
+        if not a.strip(PS_BLANKS):
+            continue
+        option = ps51_option(a.strip(PS_BLANKS))
         if not option:
             return args[j:]
         if ps_encoded(option):
@@ -1301,6 +1315,13 @@ def handed(word, args, ps=False):
     if word in ("powershell", "pwsh") and switched:
         # the words from the first switch on, read as a command too (see powershell_script)
         pairs += [(switched, directory) for directory in directories or [None] if (switched, directory) not in pairs]
+    if word in ("powershell", "pwsh"):
+        # .NET trims each word of the command line (" -c" is -c): the line is also read so (an
+        # extra reading, which can only add a denial; 5.1 also skips an empty word, which its
+        # own reading does)
+        trimmed = [a.strip(PS_BLANKS) for a in args]
+        if trimmed != args:
+            pairs += [pair for pair in handed(word, trimmed, ps) if pair not in pairs]
     if ps and word in ("cmd", "powershell", "pwsh") and "--%" in args:
         # PowerShell hands what follows its stop-parsing token --% to the program as it is:
         # the command line is read without the first such token too (an extra reading; ps is

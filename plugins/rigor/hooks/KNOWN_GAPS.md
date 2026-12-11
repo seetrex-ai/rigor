@@ -238,12 +238,18 @@ How the guard reads a command, for every rule:
     (`-noni`), `-NoExit` (`-noe`), `-Sta` (`-st`), `-Mta` (whole), `-ImportSystemModules`
     (`-imp`), and `-ServerMode` (`-s`), `-SocketServerMode` (`-so`),
     `-NamedPipeServerMode` (`-nam`) and `-Help` (`-h`, `-?`), which run nothing and are read
-    as switches. Any other option starts the command, as the first word that is no option
-    does: `-SettingsFile`, `-ConfigurationFile`, `-CustomPipeName`, `-PSConsoleFile`,
-    `-Version`, `-Login`, the abbreviations 5.1 does not know (`-n`, `-m`, `-con`, `-im`),
-    `--x` and `-x:y`. So `powershell -v "x;Remove-Item -Recurse -Force C:\"` and
-    `powershell -NoProfile -ep "'" -Login -ep "x;Remove-Item -Recurse -Force C:\ #'"` run
-    `Remove-Item` and are denied. 5.1 takes the value of `-WorkingDirectory` and does
+    as switches. `-Version` (from `-v`) and `-PSConsoleFile` (from `-p`), written with one
+    dash, take a value as the first word of the line only. Any other option starts the
+    command, as the first word that is no option does: `-SettingsFile`,
+    `-ConfigurationFile`, `-CustomPipeName`, `-Login`, `-Version` and `-PSConsoleFile` after
+    the first word, the abbreviations 5.1 does not know (`-n`, `-m`, `-con`, `-confi`,
+    `-im`), `--x` and `-x:y`. So `powershell -SettingsFile "x;Remove-Item -Recurse -Force
+    C:\"`, `powershell -p cons.psc1 "Remove-Item -Recurse -Force C:\"` and `powershell
+    -NoProfile -ep "'" -Login -ep "x;Remove-Item -Recurse -Force C:\ #'"` run `Remove-Item`
+    and are denied. As .NET does, each word is trimmed of its blanks (`" -c"` is `-c`, a tab
+    and a no-break space too) and an empty word is skipped; `pwsh` trims them too (and does
+    not skip an empty word), and a line of `powershell` or `pwsh` is also read with its words
+    so trimmed. 5.1 takes the value of `-WorkingDirectory` and does
     nothing with it: this script is judged in the directory of the command. It is read once
     every other reading of the call is made, so it takes no part of the budget of
     `MAX_RESPLIT` from them, and it can only add a denial or a question. `pwsh` is read as
@@ -637,4 +643,17 @@ Differential runs recorded:
   against either; every command without `powershell` kept its decision and its reason
   against adabee1; no generated command with a harmless payload went from a pass; no
   legitimate command changed. Against adabee1: 1,527 passes became denials, all these
-  forms. No call of the run took more than 0.07 s.
+  forms. No call of the run took more than 0.07 s. (Measured before the round-2 fix of the
+  trimmed words and of `-Version` and `-PSConsoleFile` as the first word; see the next
+  entry.)
+- **Trimmed words of `powershell` and `pwsh`, and `-Version` and `-PSConsoleFile` as the
+  first word of 5.1.** Differential run (in-process, on Windows, against adabee1 and
+  against 5c14fe1): 36,096 commands (the run above, with eight more options: `" -c"`,
+  `""`, `"-ep " Bypass`, a tab before `-nop`, `-p c.psc1`, `–v 5.1`, `-ps c`, `" -wd" ..`),
+  each with both tools and in the modes `default`, `bypassPermissions` and none: no
+  transition from a denial to a pass or a question, nor from a question to a pass, against
+  either; every command without `powershell` or `pwsh` kept its decision and its reason
+  against adabee1; no legitimate command changed. Against adabee1: 9,259 passes became
+  denials and 8 became questions; the only generated commands with a harmless payload that
+  went from a pass are 480 deletions of `build` after `" -wd" ..`, which `pwsh` runs in the
+  directory above the project. No call of the run took more than 0.05 s.
