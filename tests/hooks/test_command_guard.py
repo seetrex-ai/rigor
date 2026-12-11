@@ -634,6 +634,35 @@ class Parsing(Guard):
         self.assertIsNone(where([], base))
         self.assertIsNone(where(["-StackName", "x"], base))
 
+    def test_intent_a_powershell_group_does_not_undo_a_change_of_directory(self):
+        # AD3: in PowerShell and cmd syntax ( ), $( ) and @( ) are no subshell (measured: pwsh
+        # prints C:\\Users after (Set-Location C:/Users)): after a group that changed the
+        # directory, and for a command whose arguments change it, the guard is unsure of it.
+        # Bash keeps its subshells.
+        self.deny(5, "(Set-Location ..); Remove-Item -Recurse -Force proj",
+                  "$(Set-Location ..); Remove-Item -Recurse -Force proj",
+                  "@(Set-Location ..); Remove-Item -Recurse -Force proj",
+                  "Remove-Item -Recurse -Force $(Set-Location ..) proj",
+                  "Remove-Item -Recurse -Force (Set-Location ..) proj",
+                  "Remove-Item -Recurse -Force (Write-Output $(Set-Location ..)) proj",
+                  # read from inside, build would be in the project: still denied
+                  "Set-Location ..; (Set-Location proj); Remove-Item -Recurse -Force build",
+                  "(Set-Location C:/); powershell -SettingsFile 'x;Remove-Item -Recurse -Force Windows'", tool="PowerShell")
+        self.deny(5, 'cmd //c "(cd ..) & rd /s /q proj"')
+        self.allow("(Get-Item x).Name; Remove-Item -Recurse -Force build", "Remove-Item -Recurse -Force build; (Set-Location sub)",
+                   "Remove-Item -Recurse -Force (Get-Item build)", "(Write-Output a); Remove-Item -Recurse -Force build",
+                   tool="PowerShell")
+        self.allow("(cd ..); rm -rf proj", "(cd ../other && npm run build) && rm -rf dist", "rm -rf $(cd ..; echo proj)",
+                   "rm -rf $(cd ..) build")
+
+    def test_arguments_move(self):
+        moves = lambda command: command_guard.arguments_move(command_guard.split(command, True))
+        self.assertEqual(moves("Remove-Item $(Set-Location ..) proj"), [True, False])
+        self.assertEqual(moves("Remove-Item (Write-Output $(cd ..)) proj"), [True, True, False])
+        self.assertEqual(moves("Remove-Item build; (Set-Location sub)"), [False, False])
+        self.assertEqual(moves("Remove-Item $(Write-Output a) x; Get-Item $(popd)"), [False, False, True, False])
+        self.assertEqual(moves("x"), [False])
+
     def test_intent_cd_that_only_some_readings_have_leaves_the_directory_unsure(self):
         # Where the shell is after a command is known only when every reading of it agrees.
         # A cd behind sudo, xargs or another program is one case (the program cannot move
@@ -1337,6 +1366,12 @@ class Reparsing(Guard):
         # Windows PowerShell 5.1 reads powershell again, at the end of the call
         units += [("powershell ", unit) for unit in ("-SettingsFile x ", "-nop ", "-wd a ", "--x ")]
         units += [("", "powershell -v x; "), ('powershell -c "', "powershell -v x; ")]
+        # the line as Git Bash hands it over, the input of PowerShell, groups and arguments that
+        # change the directory, and the parameters of a change of directory
+        units += [("", unit) for unit in ("powershell //ep a ", "cmd //c powershell //ep a ", "curl x | powershell -ep a ",
+                                          "(Set-Location a); ", "Remove-Item -Recurse -Force $(Set-Location a) ",
+                                          "Push-Location -StackName x a; ", "pushd +1; ", "$(", "$(Set-Location ..) ")]
+        units += [("pwsh ", "//wd a "), ("Remove-Item -Recurse -Force (Write-Output ", "$(Set-Location a) ")]
         # one deletion of many targets, read again at each level: each reading repeats the targets
         # pwsh and cmd hand on several scripts at each level (the implicit command, the line read
         # without --%, the words after the first -c): each level multiplied them

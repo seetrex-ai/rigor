@@ -1518,15 +1518,43 @@ def script_readings(word, script, sub, base, level, first=False):
     return out
 
 
+def arguments_move(commands):
+    """For each command of commands, read in PowerShell or cmd syntax, whether its arguments
+    change the directory before it runs: a group that follows it one level deeper, opened by
+    ( or $( (Remove-Item -Recurse -Force $(Set-Location ..) proj), holds a cd, pushd or popd,
+    at any depth inside. One pass from the end: changed[d] says whether the commands read
+    since the last one above depth d hold one."""
+    out, changed = [False for _ in commands], []
+    for i in range(len(commands) - 1, -1, -1):
+        sep, toks, ins, depth = commands[i]
+        inside = any(changed[depth + 1:])
+        del changed[depth + 1:]
+        while len(changed) <= depth:
+            changed.append(False)
+        follows = commands[i + 1] if i + 1 < len(commands) else None
+        out[i] = inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")
+        word = name(toks[0]) if toks else ""
+        changed[depth] = changed[depth] or inside or word in CHDIR or word in ("popd", "pop-location")
+    return out
+
+
 def run(commands, cwd, base, level, ps, first=False):
     """Apply the rules to commands, run in directory base at nesting level, in PowerShell
     syntax when ps. first: these are commands earlier versions read (see script_readings)."""
     # saved: base on entering each subshell; prev: the command before, under each reading;
     # lost: the directories pushd saved are no longer known (see UNSURE)
     pipes, saved, dirs, prev, lost = {}, [], [], [], False
-    for sep, toks, ins, depth in commands:
+    moved = arguments_move(commands) if ps else []
+    for index, (sep, toks, ins, depth) in enumerate(commands):
         while len(saved) > depth:  # a subshell ended: its cd is undone
-            base = saved.pop()
+            # In PowerShell and cmd syntax a group, ( ), $( ) or @( ), is no subshell: a change
+            # of directory inside it lasts. The guard keeps the directory when the group did
+            # not change it, and is unsure of it when it did (reading the directory from
+            # inside would let a deletion that is denied from outside pass).
+            outer = saved.pop()
+            base = outer if not ps or base == outer else UNSURE
+        if moved and moved[index]:
+            base = UNSURE  # its arguments change the directory before it runs (see arguments_move)
         for d in range(len(saved), depth):  # subshells opened by this command
             saved.append(base)
             pipes[d + 1] = pipes.get(d, False) if sep == "|" else False  # fed by the outer pipe

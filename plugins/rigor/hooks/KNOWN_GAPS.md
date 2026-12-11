@@ -538,6 +538,13 @@ Smaller ones, from the same caution:
   unsure too. `cd -`, a bare `cd`, `pushd -n` and a change of directory inside a script
   block (`& { Set-Location .. }`, `ForEach-Object { ... }`), which persists in PowerShell,
   are not followed.
+- In PowerShell and cmd syntax a group, `( )`, `$( )` or `@( )`, is no subshell: a change of
+  directory inside it lasts. After a group that changed the directory, and for a command
+  whose arguments hold one (`Remove-Item -Recurse -Force $(Set-Location ..) proj`), the
+  guard is not sure of the directory, so a relative deletion is denied even where it is
+  harmless: `(Set-Location sub); Remove-Item -Recurse -Force build`. A command followed by
+  one group and then, at the same depth, by another that holds a change of directory
+  (`Get-Item $(Write-Output a); (Set-Location ..)`) is read as if its arguments held it.
 - A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
 - A recursive forced deletion of a drive-relative path, a drive letter with no slash after
   it (`rm -rf C:build`, `C:..`, `C:.git`), is denied by rule 5 wherever it lands: Git Bash
