@@ -700,6 +700,56 @@ class Reparsing(Guard):
         self.deny(5, "builtin cd /c/other && rm -rf build", "builtin rm -rf /")
         self.deny(3, "builtin command git push -f")
 
+    ENCODED = "it hands PowerShell an encoded command"
+
+    def asked(self, why, *commands, tool="Bash"):
+        """Rule 8 asks, in the default mode, for each command (self.unanalysed checks every mode)."""
+        for c in commands:
+            out = self.shell(c, tool=tool)[1]
+            self.assertTrue(out, f"expected ask: {c}")
+            spec = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(spec["permissionDecision"], "ask", c)
+            self.assertTrue(spec["permissionDecisionReason"].startswith(
+                f"command_guard rule 8 (the command could not be analysed: {why})."), (c, spec))
+
+    def test_powershell_reads_its_options_and_the_rebuilt_command(self):
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, 'powershell -NoProfile -ExecutionPolicy Bypass -Command Remove-Item -Recurse -Force "x .git"',
+                      "pwsh -NoLogo -c Remove-Item -Recurse -Force 'x .git'",
+                      "powershell /Command 'Remove-Item -Recurse -Force .git'",
+                      "pwsh --command 'Remove-Item -Recurse -Force .git'",
+                      "powershell -NoProfile /c 'Remove-Item -Recurse -Force .git'", tool=tool)
+            # what earlier versions read stays read: the words after -Command wherever it is
+            self.deny(3, "powershell -File x.ps1 -Command 'git push -f'", tool=tool)
+            self.allow("powershell -NoProfile -Command Get-Process node", "powershell -ExecutionPolicy Bypass -File x.ps1",
+                       "pwsh -NoLogo -NoProfile -c Get-Date", "powershell -NoProfile -Command Remove-Item -Recurse -Force dist",
+                       "pwsh -wd C:/work/proj -c Get-Date", "powershell -Command -", tool=tool)
+        self.deny(5, 'powershell -Command Remove-Item -Recurse -Force "x C:\\"',
+                  'pwsh -c Remove-Item -Recurse -Force "x C:\\"', tool="PowerShell")
+
+    def test_invoke_expression_command_parameter_is_not_the_script(self):
+        self.deny(5, "Invoke-Expression -Command 'Remove-Item -Recurse -Force C:\\'",
+                  "iex -c 'Remove-Item -Recurse -Force C:\\'", "iex -Command Remove-Item -Recurse -Force 'x C:\\'",
+                  tool="PowerShell")
+        self.allow("Invoke-Expression -Command 'Get-Date'", "iex 'Get-Date'", tool="PowerShell")
+
+    def test_encoded_powershell_command_is_asked(self):
+        for tool in ("Bash", "PowerShell"):
+            self.asked(self.ENCODED, "powershell -EncodedCommand UgBlAG0AbwB2AGUA", "pwsh -ec X", "powershell -enc X",
+                       "powershell -e X", "pwsh -NoProfile -en X", "powershell /enc X", "pwsh --EncodedCommand X",
+                       "pwsh -encodeda X", "pwsh -ea X", "pwsh -ExecutionPolicy Bypass -enc X", tool=tool)
+            # a denial anywhere in the command still wins
+            self.deny(3, "powershell -enc X; git push -f", "powershell -enc X -c 'git push -f'", tool=tool)
+        self.allow("pwsh -ex Bypass -c Get-Date", "pwsh -NoProfile -Command Write-Host -enc")
+
+    def test_intent_unreadable_powershell_forms_are_asked_never_allowed(self):
+        # INTENT: a PowerShell form whose script the guard cannot read is asked (rule 8) where a
+        # prompt follows and denied elsewhere, never allowed in silence.
+        # CONTEXT: an encoded command is base64 text: the guard does not decode it.
+        # EXPIRES IF: the guard decodes and reads encoded commands.
+        self.unanalysed(self.ENCODED, "powershell -EncodedCommand UgBlAG0AbwB2AGUA")
+        self.unanalysed(self.ENCODED, "pwsh -ec X", tool="PowerShell")
+
     def test_intent_a_reparsed_script_is_read_as_given_and_as_rebuilt(self):
         # INTENT: a script handed to a program that reads it again is read in every way the
         # guard cannot rule out: as the guard has its words, and as the text the program

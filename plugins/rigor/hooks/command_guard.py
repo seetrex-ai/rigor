@@ -16,8 +16,9 @@ Rules (numbers appear in every reason):
   8. a command the guard could not analyse (longer than MAX_COMMAND characters, shells
      nested deeper than MAX_NESTING, wrapper options that leave more readings than
      MAX_REREAD covers, scripts handed to eval, cmd or PowerShell that leave more text
-     to split again than MAX_RESPLIT covers, or the analysis itself failed): the person
-     is asked to confirm, as for rule 2.
+     to split again than MAX_RESPLIT covers, an encoded command handed to PowerShell
+     (-EncodedCommand), or the analysis itself failed): the person is asked to confirm,
+     as for rule 2.
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
 It catches common accidents and obvious hostile commands. It is not a sandbox.
@@ -156,6 +157,13 @@ MAX_REREAD = 20_000
 MAX_RESPLIT = 4 * MAX_COMMAND
 # the programs that join the words of their script into one text and read that text again
 REBUILT = ("eval", "cmd", "powershell", "pwsh") + EVALUATORS
+# Options of powershell and pwsh (written -x, /x or --x) whose value is the next word: the
+# name and the length of its shortest abbreviation the guard takes, then other short names.
+PS_VALUE_OPTIONS = (("-executionpolicy", 3), ("-windowstyle", 2), ("-workingdirectory", 3), ("-outputformat", 2),
+                    ("-inputformat", 4), ("-configurationname", 4), ("-configurationfile", 4),
+                    ("-custompipename", 3), ("-settingsfile", 3), ("-psconsolefile", 3), ("-version", 2))
+PS_VALUE_NAMES = ("-ep", "-wd", "-of", "-if")
+UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word
 PLAIN = re.compile(r"[\w./:=+,%-]+")
 # where drop_heredocs looks next, by what encloses the position: commands, "..." or $'...'
@@ -220,6 +228,7 @@ TOO_LONG = f"it is longer than {MAX_COMMAND} characters"
 TOO_DEEP = f"it nests more than {MAX_NESTING} shells"
 TOO_MANY = "the options of its wrappers leave too many readings"
 TOO_MANY_SCRIPTS = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
+ENCODED = "it hands PowerShell an encoded command"
 FAILED = "the guard failed while reading it"
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
@@ -1037,9 +1046,40 @@ RULED = frozenset(("git", "eval", "trap", "cmd", "$", "popd", "pop-location") + 
                   + DOWNLOADERS + SOURCERS + READERS + REMOVERS + CHDIR)
 
 
+def ps_option(word):
+    """A word given to powershell or pwsh as an option, as -name in lower case (/name and
+    --name alike), or "" when it is no option."""
+    option = word.lower()
+    option = option[1:] if option.startswith("--") else "-" + option[1:] if option.startswith("/") else option
+    return option if option.startswith("-") and len(option) > 1 else ""
+
+
+def powershell_script(args):
+    """The script of a powershell or pwsh command line, as its words: [] for none (a
+    -File, or only options) and UNREADABLE for an encoded command."""
+    value = False
+    for j, a in enumerate(args):
+        if value:  # the value of the option before
+            value = False
+            continue
+        option = ps_option(a)
+        if not option:
+            return []
+        if option in ("-e", "-ec", "-ea") or (len(option) > 2 and "-encodedcommand".startswith(option)) \
+                or (len(option) > 8 and "-encodedarguments".startswith(option)):
+            return UNREADABLE
+        if "-command".startswith(option):
+            return args[j + 1:]  # the rest of the command line is the script
+        if "-file".startswith(option):
+            return []
+        value = option in PS_VALUE_NAMES or any(len(option) >= shortest and long.startswith(option)
+                                                for long, shortest in PS_VALUE_OPTIONS)
+    return []
+
+
 def nested(word, args, ps=False):
-    """The scripts handed to a program that runs them, each as its tokens, or [].
-    ps: the command is read in PowerShell syntax."""
+    """The scripts handed to a program that runs them, each as its tokens, or []; UNREADABLE
+    among them for one the guard cannot read. ps: the command is read in PowerShell syntax."""
     if word in SHELLS:
         kind, text = runs(word, args)
         return [[text]] if kind == "code" and text else []
@@ -1053,15 +1093,30 @@ def nested(word, args, ps=False):
         rest = rest[1:] if rest[:1] == ["--"] else rest
         # trap SCRIPT SIGNAL...: with one argument, or "-" or "" as the first, it resets
         script = rest[:1] if len(rest) > 1 and rest[0] not in ("-", "") else []
-    elif word in EVALUATORS:
-        script = args
-    else:
-        for j, a in enumerate(args):
-            if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
-                    (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
-                script = args[j + 1:]
-                break
-    return [script] if script else []
+    elif word in EVALUATORS:  # Invoke-Expression -Command TEXT
+        script = args[1:] if args[:1] and len(args[0]) > 1 and "-command".startswith(args[0].lower()) else args
+    elif word in ("powershell", "pwsh"):
+        script = powershell_script(args)
+    elif word == "cmd":
+        script = first_switch(word, args)
+    scripts = [UNREADABLE] if script is UNREADABLE else [script] if script else []
+    if word in ("powershell", "pwsh"):
+        # What earlier versions read, also after a word that is no option: the words that
+        # follow the first abbreviation of -Command. It may only add a denial.
+        earlier = first_switch(word, args)
+        if earlier and earlier != script:
+            scripts.append(earlier)
+    return scripts
+
+
+def first_switch(word, args):
+    """The words after the first /c or /k given to cmd, or the first abbreviation of
+    -Command given to powershell or pwsh, wherever it is: [] when there is none."""
+    for j, a in enumerate(args):
+        if (word == "cmd" and a.lower() in ("/c", "//c", "/k", "//k")) or \
+                (word in ("powershell", "pwsh") and len(a) > 1 and "-command".startswith(a.lower())):
+            return args[j + 1:]
+    return []
 
 
 def script_readings(word, script, sub):
@@ -1124,6 +1179,9 @@ def run(commands, cwd, base, level, ps):
                 or (sep == "$(" and before == "$")  # $(curl ..) as the command itself: its output is run
                 for before, given in prev)
             inner = nested(word, args, ps)
+            if UNREADABLE in inner:  # the analysis of the rest goes on: a denial still wins
+                CALL["unanalysed"] = ENCODED
+                inner = [script for script in inner if script is not UNREADABLE]
             if piped or wrapped or (inner and word in SHELLS + ("eval",)
                                     and re.match(r"\s*\$\(\s*(curl|wget)\b", inner[0][0])):
                 deny("6 (downloaded code piped straight into an interpreter)", "Download to a "
