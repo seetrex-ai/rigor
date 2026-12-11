@@ -1414,6 +1414,52 @@ class Deletion(Guard):
                    "Remove-Item -Recurse -Force build\\* -Exclude .git",
                    "Remove-Item -Recurse -Force build -Include * -ErrorAction SilentlyContinue")
 
+    DRIVE_REASON = ("Blocked by command_guard rule 5 (recursive forced deletion of a drive-relative path, which "
+                    "programs resolve differently: {}). Write the full path (C:/...) inside the project or a temp "
+                    "directory, or quote a path written with backslashes, or ask the user to run it.")
+
+    def drive_reason(self, command, target, **where):
+        reason = json.loads(self.shell(command, **where)[1])["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertEqual(reason, self.DRIVE_REASON.format(target), command)
+
+    def test_drive_relative_targets_denied(self):
+        # Git Bash reads C:\.git as C:.git and C:\Users\me as C:Usersme; C:x is resolved against the
+        # root of the drive by MSYS and against the drive's current directory by Windows programs
+        for command, target in (("rm -rf C:..", "C:.."), ("rm -rf C:.", "C:."), ("rm -rf C:.git", "C:.git"),
+                                ("rm -rf C:\\.git", "C:.git"), ("rm -rf C:\\..", "C:.."),
+                                ("rm -rf C:\\Users\\me", "C:Usersme"), ("rm -rf C:build", "C:build"), ("rm -rf D:x", "D:x"),
+                                ("rm -rf build C:x", "C:x"), ('rm -rf "C:$DIR"', "C:$DIR")):
+            self.drive_reason(command, target)
+        self.drive_reason("Remove-Item C:.. -Recurse -Force", "C:..", tool="PowerShell")
+        self.drive_reason("rd /s /q C:build", "C:build", tool="PowerShell")
+        # another reason found first stays the reason: C:/.. is the root, C:../.. is read as it was
+        reason = json.loads(self.shell("rm -rf C:../..")[1])["hookSpecificOutput"]["permissionDecisionReason"]
+        self.assertIn("(recursive forced deletion of the working directory itself or a path above it: C:../..)", reason)
+        self.deny(5, "rm -rf C:", "rm -rf C:/..")
+        self.allow("rm -rf C:/work/proj/build", "rm -rf 'C:\\work\\proj\\dist'", "rm -f C:file", "cat C:x", "ls C:..",
+                   "rm -r C:build")
+        self.allow("Remove-Item -Recurse -Force C:\\work\\proj\\dist", tool="PowerShell")
+
+    def test_cd_to_a_drive_relative_path_leaves_the_directory_unsure(self):
+        for command in ("cd C:.. && rm -rf build", "cd C:sub; rm -rf build", "cd D:x && rm -rf ./out",
+                        'cd "$DIR"; cd C:.. && rm -rf build'):
+            reason = json.loads(self.shell(command)[1])["hookSpecificOutput"]["permissionDecisionReason"]
+            self.assertIn(f"(recursive forced deletion of {command_guard.UNSURE_TARGET}: ", reason, command)
+        self.deny(5, "Set-Location C:..; Remove-Item -Recurse -Force build", tool="PowerShell")
+        self.allow("cd C:.. && rm -rf C:/work/proj/build", "cd C:sub; cd /c/work/proj && rm -rf build")
+
+    def test_intent_drive_relative_deletion_target_is_denied(self):
+        """INTENT: a drive-relative deletion target (C:x, C:..) is denied, from any directory:
+        the guard cannot know which directory it names.
+        CONTEXT: Git Bash turns C:\\.git into C:.git and resolves it against the root of the
+        drive, so rm -rf C:\\.git deleted a .git the guard took for a path inside the project.
+        EXPIRES IF: the guard learns the current directory of every drive."""
+        env = dict(ENV, HOME="/home/user", USERPROFILE="/home/user")
+        for cwd in (CWD, "/home/user", "C:\\", "/tmp/job"):
+            self.deny(5, "rm -rf C:..", "rm -rf C:\\.git", "rm -rf C:build", cwd=cwd, env=env)
+            self.deny(5, "Remove-Item -Recurse -Force C:..", cwd=cwd, env=env, tool="PowerShell")
+            self.drive_reason("rm -rf C:build", "C:build", cwd=cwd, env=env)
+
     def test_intent_cd_out_of_session_cwd_never_unlocks_deletion(self):
         # Decision of the owner: what the guard knows about a cd is approximate, so it may
         # make the guard refuse a deletion but never allow one. A relative target after a cd

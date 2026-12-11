@@ -7,8 +7,8 @@ Rules (numbers appear in every reason):
      in a permission mode where nobody is known to be asked).
   3. git push --force (or --force-with-lease onto main/master).
   4. skipping checks: --no-verify, commit -n, core.hooksPath.
-  5. recursive forced deletion of home, roots, the project, .git or outside paths
-     (paths under a temp directory are allowed).
+  5. recursive forced deletion of home, roots, the project, .git, outside paths or
+     drive-relative paths such as C:x (paths under a temp directory are allowed).
   6. a download (curl, wget, iwr, irm) piped into a shell or interpreter, or run as a
      command ($(curl ..)).
   7. reading secret files (.env, private keys, and the credential stores of common
@@ -107,6 +107,12 @@ UNSURE = "<unsure>"
 UNSURE_TARGET = "a relative path after a change of directory the guard is not sure of"
 UNSURE_ADVICE = ("Give the path in full, as an absolute path inside the project or a temp "
                  "directory, or run a plain cd to an absolute path first, or ask the user to run it.")
+# What rule 5 calls a path such as C:x or C:.. (a drive letter and no slash after it): Git
+# Bash resolves it against the root of the drive, Windows programs against the current
+# directory of that drive, which the guard does not know. A bare C: is the root.
+DRIVE_RELATIVE = "a drive-relative path, which programs resolve differently"
+DRIVE_ADVICE = ("Write the full path (C:/...) inside the project or a temp directory, or quote a path "
+                "written with backslashes, or ask the user to run it.")
 HOME_FORMS = ("~", "$home", "${home}", "%userprofile%", "$env:userprofile", "$userprofile", "$env:home")
 # the directory the command runs in, as a deletion target: judged as "." is
 CWD_FORMS = ("$pwd", "$pwd.path", "$env:pwd", "%cd%")
@@ -765,11 +771,15 @@ def norm(path):
 
 def resolve(base, path):
     """Directory reached from base through path, None when it cannot be known, or UNSURE
-    when base is and the path is not absolute."""
+    when base is and the path is not absolute, or when the path is drive-relative (C:x)."""
     path = os.path.expanduser(path)
     if os.name == "nt":
         path = re.sub(r"^/([A-Za-z])(?=/|$)", r"\1:/", path)  # Git Bash drive form
-    if re.search(r"[$%`*]", path) or (base is None and not os.path.isabs(path)):
+    if re.search(r"[$%`*]", path):
+        return None
+    if re.match(r"[A-Za-z]:(?![/\\])", path) and len(path) > 2:
+        return UNSURE  # cd C:x: see DRIVE_RELATIVE
+    if base is None and not os.path.isabs(path):
         return None
     if (norm(path) + "/").startswith("/tmp/"):
         return path  # Git Bash temp directory: no Windows path to map it to
@@ -938,7 +948,15 @@ def places(cwd):
 
 def bad_target(raw, base, cwd, known=None):
     """Why a recursive forced deletion of this target is refused, or "" when it is fine.
-    known: places(cwd), when the caller already has it."""
+    known: places(cwd), when the caller already has it. A drive-relative target (C:x) that
+    no other reason refuses is refused as such: see DRIVE_RELATIVE."""
+    why = judged_target(raw, base, cwd, known)
+    t = raw.strip("\"'")
+    return why or (DRIVE_RELATIVE if re.match(r"[A-Za-z]:(?![/\\])", t) and len(t) > 2 else "")
+
+
+def judged_target(raw, base, cwd, known):
+    """bad_target, except for the drive-relative paths."""
     t = raw.strip("\"'").replace("\\", "/")
     if not t:
         return ""
@@ -1016,7 +1034,7 @@ def check_remove(word, args, base, cwd, ps=False):
         why = bad_target(t, base, cwd, known)
         if why:
             deny(f"5 (recursive forced deletion of {why}: {t[:80]})", UNSURE_ADVICE
-                 if why == UNSURE_TARGET else "Delete a specific "
+                 if why == UNSURE_TARGET else DRIVE_ADVICE if why == DRIVE_RELATIVE else "Delete a specific "
                  "relative path inside the project or a temp directory, or ask the user to run it.")
 
 
