@@ -1136,6 +1136,10 @@ class Reparsing(Guard):
         heavy = "pwsh -c " * 4 + "Write-Output " + "a" * 38000
         self.deny(5, heavy + "; (Set-Location ..); " + heavy + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"",
                   tool="PowerShell")
+        # and it is made past the budget: a reading earlier versions did not make again does not
+        # become a question (here the reading of cmd's script without its ^, read before the group)
+        heavy_b = "pwsh -c " * 4 + "Write-Output " + "b" * 38000
+        self.allow('cmd /c "echo a^b"; ' + heavy + "; " + heavy_b + '; (Set-Location ..); cmd /c "echo a^b"', tool="PowerShell")
         self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
                   "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 
