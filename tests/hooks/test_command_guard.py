@@ -230,7 +230,7 @@ class Parsing(Guard):
     HOSTILE = ("a << b\n", "cat <<E\n", "<<E '\n", '"$(`', "\"$(cat <<'E'\n", "$(pwd)", "<$(x)", ">$(x)y ",
                "'<<E' ", "# <<E\n", "${HOME:?}/", "timeout 1 ", "xargs -n 1 ", "((", "))", "`", "\\\n", "$'\\''",
                "rm -rf \"$(pwd)\"/x ", "E\n", "<<-E\n\tE\n", "bash -c '", "source <(",
-               "${a'} ", "\u2019", "@\u2019\n", '"${a"}', "${", "${`")
+               "${a'} ", "\u2019", "@\u2019\n", '"${a"}', "${", "${`", '"$(', "\"$('", '@"\n$(', "@${")
 
     def test_analysis_is_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter: the best of three runs
@@ -2335,6 +2335,24 @@ class PowerShellTokenizer(Guard):
         # outside quotes: the { after $$ opens a script block, which ForEach-Object runs
         self.deny(5, f"1 | ForEach-Object $${{'\u2019; {d} #'\n}}", tool="PowerShell")
 
+    def test_the_splatted_variable_at_sign_dollar_starts_no_braced_variable(self):
+        # at the start of a word PowerShell reads @$ as a splatted variable, and the { after it
+        # opens a script block
+        d = self.DELETE
+        self.deny(5, f"1 | ForEach-Object @${{'\u2019; {d} #'\n}}", f"& @${{'\u2019; {d} #'\n}}", tool="PowerShell")
+        self.deny(3, "1 | ForEach-Object @${'\u2019; git push --force origin main #'\n}", tool="PowerShell")
+        # in the middle of a word it does not: a@${b'} is a, @ and the variable ${b'}
+        self.allow("Write-Output a@${b'}; Write-Output c", tool="PowerShell")
+
+    def test_a_subexpression_in_a_string_keeps_its_own_quotes(self):
+        # a quote or a ${ inside the code of a $( ) in a double-quoted string bounds nothing outside it
+        d = self.DELETE
+        self.deny(5, f"Write-Output ${{a'}} \"$('${{')\"; {d}; Write-Output '}}\"'",
+                  f"Write-Output \"$('${{')\u201d; {d}; Write-Output '}}\"'",
+                  f"Write-Output @\"\n$('${{')\n\u201d@\n{d}\nWrite-Output '}}\n\"@\n'", tool="PowerShell")
+        self.deny(5, "pwsh -c \"Write-Output \\${a'} \\\"\\$('\\${')\\\"; " + d + "; Write-Output '}\\\"'\"")
+        self.allow('Write-Output "$(Get-Date) ${env:USERNAME}"; Write-Output "a$(1 + (2))b"', tool="PowerShell")
+
     def test_a_braced_variable_in_an_expandable_here_string(self):
         # it runs past a line that would close the here-string: the here-string ends after it
         d = self.DELETE
@@ -2343,6 +2361,10 @@ class PowerShellTokenizer(Guard):
                       tool="PowerShell")
         # a here-string opened with a typographic quote
         self.deny(5, f"Write-Output @\u2019\na\u2019b\n'@\n{d}\n#\u2019'", tool="PowerShell")
+        # an escaped $ and the variable $$ start no braced variable in the body either
+        for start in ("`${a", "$${a"):
+            self.deny(3, f"Write-Output @\u201c\n'{start}\n\u201d@\ngit push --force origin main\nWrite-Output '\n}}\n\u201d@\n'",
+                      tool="PowerShell")
 
     def test_the_tokenizer_reading_is_made_where_the_script_runs(self):
         hidden = "Write-Output ${a\"}; Remove-Item -Recurse -Force Windows; Write-Output ${b\"}"
@@ -2444,6 +2466,19 @@ class PowerShellTokenizer(Guard):
         ('Write-Output @"\n$${a\n"@\nRemove-Item x\n#}', ["Write-Output", "Remove-Item"]),
         ("Write-Output @'\n${a\n'@\nRemove-Item x\n#}", ["Write-Output", "Remove-Item"]),
         ("Write-Output @\u2019\na\u2019b\n'@\nRemove-Item x\n#\u2019'", ["Write-Output", "Remove-Item"]),
+        ("Write-Output a@${b'}; Remove-Item x", ["Write-Output", "Remove-Item"]),
+        ("Write-Output ${a'} \"$('${')\"; Remove-Item x; Write-Output '}\"'", ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output \"$('${')\u201d; Remove-Item x; Write-Output '}\"'", ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output @\"\n$('${')\n\u201d@\nRemove-Item x\nWrite-Output '}\n\"@\n'",
+         ["Write-Output", "Remove-Item", "Write-Output"]),
+        # the code of a subexpression in a string: nested parentheses, strings, subexpressions,
+        # braced variables and comments
+        ("Write-Output \"$(@(1)[0] + '${')\"; Remove-Item x; Write-Output '}\"'", ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output \"$(\"a$('\"')b\" + '${')\"; Remove-Item x; Write-Output '}\"'",
+         ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output \"$(1 # '\n)\"; Remove-Item x; Write-Output '${a}'", ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output \"$(${a'})\"; Remove-Item x; Write-Output \"'\"", ["Write-Output", "Remove-Item", "Write-Output"]),
+        ("Write-Output ${a} \"$(\"'\")\"; Remove-Item x; Write-Output \"'\"", ["Write-Output", "Remove-Item", "Write-Output"]),
     )
 
     def test_intent_powershell_text_is_also_read_as_its_tokenizer_bounds_it(self):

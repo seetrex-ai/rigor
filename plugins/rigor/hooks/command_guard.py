@@ -158,11 +158,11 @@ HERESTRING = re.compile(r"@(['\"])[ \t\r]*\n")  # PowerShell @' or @" at the end
 PS_QUOTES = {"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
              "\u201c": '"', "\u201d": '"', "\u201e": '"'}
 PS_HERESTRING = re.compile("@(['\"\u2018-\u201e])[ \t\r]*\n")  # as HERESTRING, with those quotes
-PS_HERESTRING_END = {"'": re.compile("\n['\u2018-\u201b]@"), '"': re.compile('\n["\u201c-\u201e]@')}
+PS_HERESTRING_END = re.compile("\n['\u2018-\u201b]@")  # the end of a @' here-string, with those quotes
 # in the body of an expandable here-string (@"): an escaped character, the variable $$, the
-# start of a braced variable (which may run past a line that would close the here-string)
-# and the end of the here-string
-PS_HERESTRING_STOPS = re.compile('`[\\s\\S]|\\$\\$|\\$\\{|\n["\u201c-\u201e]@')
+# start of a braced variable or of a subexpression (either may run past a line that would
+# close the here-string) and the end of the here-string
+PS_HERESTRING_STOPS = re.compile('`[\\s\\S]|\\$\\$|\\$\\{|\\$\\(|\n["\u201c-\u201e]@')
 # PowerShell text that its tokenizer may bound otherwise than split does (see ps_tokenized)
 PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
 BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
@@ -638,8 +638,9 @@ def split(cmd, ps=False, tokenizer=False):
     too; one that opens or closes nothing stays in the text of its word. A braced variable
     ${...} is part of the word, outside quotes, inside double quotes and in the body of an
     expandable here-string: it ends at the first } that a backtick does not escape, and a
-    quote inside it is literal. The variable $$ is one part of a word too, so no ${ starts
-    at its second $. An unclosed one, which PowerShell does
+    quote inside it is literal. The variable $$, and @$ at the start of a word, are one part
+    of a word too, so no ${ starts at their $. A subexpression $( ) in a double-quoted string
+    or a @" here-string is part of the word, with the quotes of its own code. An unclosed one, which PowerShell does
     not parse, is read as without braces (an empty one, which it does not parse either, gives
     the same word read either way).
     """
@@ -669,7 +670,7 @@ def split(cmd, ps=False, tokenizer=False):
         """The index of the newline before the line that closes the here-string of kind
         whose body starts after start, as PowerShell's tokenizer reads it, or -1."""
         if kind == "'":
-            found = PS_HERESTRING_END[kind].search(cmd, start)
+            found = PS_HERESTRING_END.search(cmd, start)
             return found.start() if found else -1
         j = start
         while True:
@@ -678,8 +679,75 @@ def split(cmd, ps=False, tokenizer=False):
                 return -1
             if m.group().startswith("\n"):
                 return m.start()
-            k = brace_end(m.start()) if m.group() == "${" else -1
+            if m.group() == "$(":
+                k = subexpression_end(m.end())
+                if k < 0:
+                    return -1  # PowerShell does not parse it
+            else:
+                k = brace_end(m.start()) if m.group() == "${" else -1
             j = k + 1 if k > 0 else m.end()
+
+    def subexpression_end(start):
+        """The index of the ) that ends the subexpression $( whose code starts at start, in a
+        double-quoted string or a @" here-string, as PowerShell's tokenizer reads it, or -1
+        when none does (PowerShell does not parse it). The code inside is not read as
+        commands (see KNOWN_GAPS): only its own quotes, braced variables, comments and
+        parentheses are followed, so that a quote or a ${ inside it bounds nothing outside."""
+        stack, j = ["("], start  # "(": code, up to its ); '"': a double-quoted string in it
+        while j < len(cmd):
+            c, two = cmd[j], cmd[j:j + 2]
+            if c == "`":
+                j += 2
+            elif two == "$$":
+                j += 2
+            elif two == "${" and (k := brace_end(j)) > 0:
+                j = k + 1
+            elif stack[-1] == '"':
+                if two == "$(":
+                    stack.append("(")
+                    j += 2
+                elif PS_QUOTES.get(c, c) == '"':
+                    if PS_QUOTES.get(two[1:], two[1:]) == '"':
+                        j += 2  # "" is one quote
+                    else:
+                        stack.pop()
+                        j += 1
+                else:
+                    j += 1
+            elif PS_QUOTES.get(c, c) == "'":  # a single-quoted string: '' is one quote
+                j += 1
+                while True:
+                    if j >= len(cmd):
+                        return -1
+                    if PS_QUOTES.get(cmd[j], cmd[j]) == "'":
+                        if PS_QUOTES.get(cmd[j + 1:j + 2], cmd[j + 1:j + 2]) != "'":
+                            break
+                        j += 1  # '' is one quote
+                    j += 1
+                j += 1
+            elif PS_QUOTES.get(c, c) == '"':
+                stack.append('"')
+                j += 1
+            elif c == "#" and (j == start or cmd[j - 1] in " \t\r\n;(|{}"):
+                j = cmd.find("\n", j)  # a comment, to the end of the line
+                if j < 0:
+                    return -1
+            elif two == "<#" and (j == start or cmd[j - 1] in " \t\r\n;(|{}"):
+                j = cmd.find("#>", j + 2)
+                if j < 0:
+                    return -1
+                j += 2
+            elif c == "(":
+                stack.append("(")
+                j += 1
+            elif c == ")":
+                stack.pop()
+                if not stack:
+                    return j
+                j += 1
+            else:
+                j += 1
+        return -1
 
     unclosed = set()  # here-string quotes known to have no closing marker
     # The token continues the one that held a command substitution, $(pwd)/x: the list
@@ -748,6 +816,11 @@ def split(cmd, ps=False, tokenizer=False):
             elif tokenizer and quote == '"' and two == "$$":  # the variable $$: no ${ starts at its second $
                 cur += two
                 i += 1
+            elif tokenizer and quote == '"' and two == "$(":  # a subexpression: its quotes are its own
+                j = subexpression_end(i + 2)
+                j = len(cmd) - 1 if j < 0 else j  # unclosed: PowerShell does not parse it
+                cur += cmd[i:j + 1]
+                i = j
             elif tokenizer and quote == '"' and two == "${" and (j := brace_end(i)) > 0:
                 cur += cmd[i:j + 1]
                 i = j
@@ -755,7 +828,9 @@ def split(cmd, ps=False, tokenizer=False):
                 cur += c
         elif quoting.get(c, c) in ("'", '"'):
             quote, cur = quoting.get(c, c), cur or ""
-        elif tokenizer and two == "$$":  # the variable $$: no ${ starts at its second $
+        elif tokenizer and (two == "$$" or (two == "@$" and cur is None)):
+            # the variable $$, and the splatted variable @$ at the start of a word: no ${ starts
+            # at their $
             cur = (cur or "") + two
             i += 1
         elif tokenizer and two == "${" and (j := brace_end(i)) > 0:
