@@ -152,6 +152,16 @@ ASSIGN = re.compile(r"[A-Za-z_]\w*=")
 # terminator is not that word, and the guard does not take it for a here-document
 HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*\\?(['\"]?)(\w+)\2(?![^\s;&|<>)`])")
 HERESTRING = re.compile(r"@(['\"])[ \t\r]*\n")  # PowerShell @' or @" at the end of a line
+# PowerShell reads each of these as the quote it stands for: U+2018 to U+201B as ', and
+# U+201C to U+201E as " (measured with its own tokenizer, pwsh 7 and Windows PowerShell 5.1):
+# any quote of a kind closes a string another of that kind opened
+PS_QUOTES = {"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
+             "\u201c": '"', "\u201d": '"', "\u201e": '"'}
+PS_HERESTRING = re.compile("@(['\"\u2018-\u201e])[ \t\r]*\n")  # as HERESTRING, with those quotes
+PS_HERESTRING_END = {"'": re.compile("\n['\u2018-\u201b]@"), '"': re.compile('\n["\u201c-\u201e]@')}
+# PowerShell text that its tokenizer may bound otherwise than split does (see ps_tokenized)
+PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
+BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
 REDIRECTION = re.compile(r"[<>]+&?")
 PROCSUB = "/dev/fd/63"  # stands for a <(...) process substitution among the arguments
 MAX_COMMAND = 100_000  # longer commands are not analysed (rule 8 asks): the hook must stay fast
@@ -173,6 +183,11 @@ MAX_REREAD = 20_000
 # them the line of cmd, powershell or pwsh as Git Bash hands it over), which come last and
 # may find it spent.
 MAX_RESPLIT = 3 * MAX_COMMAND
+# characters of the scripts read again as PowerShell's tokenizer bounds them (see
+# ps_tokenized), in one call, the command itself not counted: past it a reading is not made
+# (rule 8 asks). Those readings come after every other one, so they never spend the budget
+# of another reading, and have a budget of their own.
+MAX_TOKENIZED = MAX_RESPLIT
 # distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
 # directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
 # 7.7.1 runs the script in the last one; the guard does not rely on which)
@@ -293,8 +308,10 @@ UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
-# so far ("reread"), the characters of scripts read so far ("resplit"), and the readings
-# made so far ("made", and "made_first" for those earlier versions made: see script_readings)
+# so far ("reread"), the characters of scripts read so far ("resplit"), the readings
+# made so far ("made", and "made_first" for those earlier versions made: see script_readings),
+# and the PowerShell text left to read as its tokenizer bounds it ("tokenized"), the texts
+# left so far ("tokenized_made") and the characters of those read ("tokenized_chars")
 CALL = {}
 
 
@@ -601,7 +618,7 @@ def drop_heredocs(cmd, ps=False):
     return "\n".join(out)
 
 
-def split(cmd, ps=False):
+def split(cmd, ps=False, tokenizer=False):
     """Split a command line into simple commands: [(separator, tokens, inputs, depth)].
     ps: PowerShell syntax (the escape character is the backtick and the backslash is an
     ordinary path character; <# ... #> is a comment).
@@ -611,8 +628,36 @@ def split(cmd, ps=False):
     "(" (it is a substitution inside the command listed just before it) or ";" (any
     other). depth counts the enclosing subshells. A command that contains a substitution
     keeps the tokens that follow the closing parenthesis.
+
+    tokenizer (with ps): the quotes and braced variables are bounded as PowerShell's tokenizer
+    bounds them. A typographic quote is the quote it stands for (PS_QUOTES), in a here-string
+    too, and stays in the text of the word it is part of. A braced variable ${...} is part of
+    the word, outside quotes and inside double quotes: it ends at the first } that a backtick
+    does not escape, and a quote inside it is literal. An unclosed one, which PowerShell does
+    not parse, is read as without braces (an empty one, which it does not parse either, gives
+    the same word read either way).
     """
+    quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    # every ${ from this index on is unclosed: no } that a backtick does not escape follows it
+    # (the scan from any later ${ meets the same pairs of escapes, as it starts after a "{")
+    no_brace = len(cmd) + 1
+
+    def brace_end(start):
+        """The index of the } that ends the braced variable at start, or -1."""
+        nonlocal no_brace
+        j = start + 2
+        if j >= no_brace:
+            return -1
+        while True:
+            m = BRACE_STOPS.search(cmd, j)
+            if not m:
+                no_brace = start + 2
+                return -1
+            if m.group() == "`":
+                j = m.start() + 2
+                continue
+            return m.start()
     unclosed = set()  # here-string quotes known to have no closing marker
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
@@ -672,19 +717,31 @@ def split(cmd, ps=False):
     while i < len(cmd):
         c, two = cmd[i], cmd[i:i + 2]
         if quote:
-            if c == quote:
+            if quoting.get(c, c) == quote:
                 quote = ""
             elif quote == '"' and len(two) == 2 and (c == "`" if ps else two in ('\\"', "\\\\")):
                 cur += two  # escaped character inside double quotes: it does not close them
                 i += 1
+            elif tokenizer and quote == '"' and two == "${" and (j := brace_end(i)) > 0:
+                cur += cmd[i:j + 1]
+                i = j
             else:
                 cur += c
-        elif c in "'\"":
-            quote, cur = c, cur or ""
-        elif c == "@" and (m := HERESTRING.match(cmd, i)) and m.group(1) not in unclosed:
-            close = cmd.find("\n" + m.group(1) + "@", m.end() - 1)
+        elif quoting.get(c, c) in ("'", '"'):
+            quote, cur = quoting.get(c, c), cur or ""
+        elif tokenizer and two == "${" and (j := brace_end(i)) > 0:
+            cur = (cur or "") + cmd[i:j + 1]
+            i = j
+        elif c == "@" and (m := (PS_HERESTRING if tokenizer else HERESTRING).match(cmd, i)) \
+                and quoting.get(m.group(1), m.group(1)) not in unclosed:
+            kind = quoting.get(m.group(1), m.group(1))
+            if tokenizer:
+                found = PS_HERESTRING_END[kind].search(cmd, m.end() - 1)
+                close = found.start() if found else -1
+            else:
+                close = cmd.find("\n" + kind + "@", m.end() - 1)
             if close < 0:
-                unclosed.add(m.group(1))
+                unclosed.add(kind)
                 cur = (cur or "") + c
             else:  # the body is one literal argument
                 cur = (cur or "") + cmd[m.end():close]
@@ -745,6 +802,19 @@ def split(cmd, ps=False):
         i += 1
     flush(";")
     return out
+
+
+def ps_tokenized(text):
+    """The commands of PowerShell text as PowerShell's tokenizer bounds its quotes and braced
+    variables, or None when it holds neither a typographic quote nor a ${, where split reads
+    it so already. Each typographic quote stands for the quote PowerShell reads it as, which
+    opens, closes, doubles and is escaped as that quote does, in a here-string too, and a
+    ${...} is one part of a word (see split): the text of the words is kept as written. It is a reading of its own, made after every other
+    (see run_later), for the text that split reads as before: on that one, cmd text and
+    the denials earlier versions found depend."""
+    if not PS_TOKENIZED.search(text):
+        return None
+    return split(text, True, tokenizer=True)
 
 
 def wrapper_named(token):
@@ -1511,6 +1581,12 @@ def script_readings(word, script, sub, base, level, first=False):
             candidates.append(("text", unescaped, unescaped))
     made, made_first = CALL.setdefault("made", {}), CALL.setdefault("made_first", {})
     out, read_here = [], []  # read_here: the commands of every reading split here
+    if sub and word != "cmd":  # PowerShell text: read again at the end, as its tokenizer bounds it
+        queued = CALL.setdefault("tokenized_made", {})
+        for _, _, text in candidates:
+            if queued.get((text, base), MAX_NESTING + 1) > level and PS_TOKENIZED.search(text):
+                queued[(text, base)] = level
+                CALL.setdefault("tokenized", []).append((text, base, level))
     for i, (kind, read, text) in enumerate(candidates):
         key, kept = (kind, read, base, sub), first and i == 0  # kept: the reading earlier versions made
         if (made_first if kept else made).get(key, MAX_NESTING + 1) <= level:
@@ -1710,9 +1786,22 @@ def run_later(cwd):
     reads it (cmd, powershell or pwsh: in PowerShell syntax), in the directory it was left with,
     one level deeper. A script read here may leave another: it is read too. Those of
     CALL["later"] are read first, then those of CALL["last"] (the line as Git Bash hands it
-    over), each taken only while CALL["later"] is empty."""
+    over), each taken only while CALL["later"] is empty, and last those of CALL["tokenized"]
+    (PowerShell text read as its tokenizer bounds it, see ps_tokenized), each taken only while
+    the other two are empty: every reading earlier versions made, and its budget, comes first."""
     later, last = CALL.setdefault("later", []), CALL.setdefault("last", [])
-    while later or last:
+    tokenized = CALL.setdefault("tokenized", [])
+    while later or last or tokenized:
+        if not (later or last):
+            text, base, level = tokenized.pop(0)
+            if CALL.get("tokenized_chars", 0) + len(text) > MAX_TOKENIZED:
+                CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                continue
+            CALL["tokenized_chars"] = CALL.get("tokenized_chars", 0) + len(text)
+            commands = ps_tokenized(text)
+            if commands != split(text, True):  # the same commands: read already
+                run(commands, cwd, base, level + 1, True)
+            continue
         word, script, base, level = (later or last).pop(0)
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
@@ -1737,8 +1826,15 @@ def main():
             return
         ps = "powershell" in str(data.get("tool_name")).lower()
         try:
-            run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps, first=True)
+            commands = split(drop_heredocs(command, ps), ps)
+            run(commands, cwd, cwd, 0, ps, first=True)
             run_later(cwd)
+            # the command again as PowerShell's tokenizer bounds it, after every other reading:
+            # it can only add a denial (see ps_tokenized). It is not counted: MAX_COMMAND bounds it.
+            again = ps_tokenized(command) if ps else None
+            if again is not None and again != commands:
+                run(again, cwd, cwd, 0, True)
+                run_later(cwd)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
 

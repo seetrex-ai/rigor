@@ -74,6 +74,12 @@ failures has not been verified by running them.
   long script took from 12 to 49 seconds, all of it spent before the limit above was
   reached. With both, the slowest command of 100 000 characters measured takes under a
   second, where without them one took over 30 seconds, past the timeout of the hook.
+- **More PowerShell script text read as its tokenizer bounds it than the guard reads in one
+  call** (`MAX_TOKENIZED`, 300 000 characters). A script handed to `powershell`, `pwsh` or
+  `Invoke-Expression` that holds a typographic quote or a `${` is read once more, at the
+  end of the call (see "PowerShell quotes and braced variables" below); those readings have
+  a budget of their own, so that they never take the budget of the readings above. Past
+  it they are not made. The command itself is always read so, and not counted.
 - **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
   `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
   `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
@@ -175,6 +181,17 @@ How the guard reads a command, for every rule:
   handed to a program that runs it: `bash -c "..."`, `sh -c` and the other shells, `eval`
   (also `builtin eval` and `eval --`), `trap` with the Bash tool, `cmd /c`, `/k` or `/r`,
   `powershell` and `pwsh` (see "Scripts read again"), and `Invoke-Expression` (`iex`).
+- **PowerShell quotes and braced variables.** PowerShell reads `‘`, `’`, `‚` and `‛` as
+  `'`, and `“`, `”` and `„` as `"`, and it reads `${...}` as one variable name up to the
+  first `}` a backtick does not escape, whatever quotes it holds. PowerShell text (the
+  command of the PowerShell tool and the script handed to `powershell`, `pwsh` or
+  `Invoke-Expression`) that holds one of them is read twice: as earlier versions read it,
+  and, after every other reading of the call, as PowerShell's tokenizer bounds it (measured
+  with `Parser::ParseInput` on pwsh 7.5 and Windows PowerShell 5.1.26100, which agree).
+  Text that PowerShell does not parse, such as an unclosed `${`, runs nothing, and is read
+  as before. cmd's script is not read so, since cmd reads neither. A quoted string as a
+  statement of its own (a line `'@'`) is read as a command named by its text, in both
+  readings; no rule looks at such a name.
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
   `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
@@ -505,6 +522,11 @@ Smaller ones, from the same caution:
   paths that contain `/AppData/Local/Temp/` are not affected.
 - The project by its absolute path, everything in it and a directory that holds it are
   denied under a temp directory too (`rm -rf /tmp/job` from a session in `/tmp/job/proj`).
+- PowerShell text in which typographic quotes or `${...}` hold a destructive command as
+  text is denied, since the reading of earlier versions, which is still made, sees the
+  command: `Write-Output ‘x; Remove-Item -Recurse -Force C:/’`, a here-string opened with
+  `@’` that holds such a line, and `Write-Output "${a"}; Remove-Item -Recurse -Force C:/; ${b"}"`
+  run nothing but `Write-Output`.
 - A `${PWD...}`, `${HOME...}` or `${USERPROFILE...}` expansion is read as the directory
   itself when it gives the variable unchanged (`${PWD}`, `${PWD:-x}`, `${PWD:=x}`,
   `${PWD:?}`, with or without the colon), so `rm -rf "${PWD:?}/build"` is allowed. Two
@@ -751,3 +773,20 @@ Differential runs recorded:
   `;` before the group (`@{a=1; c=2; b=$(cd ..)}`); and `Set-Location` with a parameter
   it does not know after the path (`Set-Location /tmp/y -Bogus`), which fails and does
   not move, read as a move.
+- **PowerShell text read as its tokenizer bounds it.** Differential run (in-process, on
+  Windows, against 85ca5c6): 9,118 commands (the corpus of the run above, every string of
+  the guard tests, and 2,394 commands of the PowerShell quote forms: braced variables
+  holding quotes, escaped and unclosed ones, every typographic quote as opener and closer
+  of every other of its kind, here-strings closed with another quote of their kind; each
+  before seven payloads, among them a legitimate deletion, and as given, in `pwsh -c`,
+  `powershell -c`, `cmd /c powershell -c`, `iex` and `cmd /c`), each with both tools and in
+  the modes `default`, `bypassPermissions` and none: no transition from a denial to a pass
+  or a question, nor from a question to a pass; no change at all with the Bash tool on a
+  command without `powershell`, `pwsh` or `iex`; `split` gave the same commands for every
+  one of them, under Bash and under PowerShell; in the mode `default` 443 passes became
+  denials or questions, every one a form above with a payload PowerShell runs, none of the
+  legitimate deletion and none of a script handed to cmd. No call took more than 0.004 s,
+  as before. The commands of the 399 forms given as they are, parsed by `Parser::ParseInput`
+  on pwsh 7.5 and on Windows PowerShell 5.1.26100: 385 parse, and for each of them the new
+  reading gives the commands PowerShell gives, but for a statement `'@'` read as a command
+  (see above).
