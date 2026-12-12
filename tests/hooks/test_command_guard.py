@@ -2479,6 +2479,10 @@ class PowerShellTokenizer(Guard):
         ("Write-Output \"$(1 # '\n)\"; Remove-Item x; Write-Output '${a}'", ["Write-Output", "Remove-Item", "Write-Output"]),
         ("Write-Output \"$(${a'})\"; Remove-Item x; Write-Output \"'\"", ["Write-Output", "Remove-Item", "Write-Output"]),
         ("Write-Output ${a} \"$(\"'\")\"; Remove-Item x; Write-Output \"'\"", ["Write-Output", "Remove-Item", "Write-Output"]),
+        # block comments, typographic quotes of either kind, an escaped quote and $$ in that code
+        *((f"Write-Output ${{a'}} \"$({code})\"; Remove-Item x; Write-Output ${{b'}}", ["Write-Output", "Remove-Item", "Write-Output"])
+          for code in ("<# ' #> 1", "1 <#'#>", "\u2018 #\u2019", "\u201c #\u201d", "Write-Output a`'", '"a\u201d', "'a\u2019",
+                       "1 | % $${'}'}")),
     )
 
     def test_intent_powershell_text_is_also_read_as_its_tokenizer_bounds_it(self):
@@ -2538,8 +2542,13 @@ class PowerShellTokenizer(Guard):
         rc, out = self.call_entry(scripts, tool="PowerShell")
         self.assertEqual(out, "")
         with mock.patch.object(command_guard, "MAX_TOKENIZED", 100):
-            rc, out = self.call_entry(scripts, tool="PowerShell")
+            with mock.patch.object(command_guard, "ps_tokenized", wraps=command_guard.ps_tokenized) as spy:
+                rc, out = self.call_entry(scripts, tool="PowerShell")
             self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)
+            # past the budget the scripts are not read so at all
+            read = [c.args[0] for c in spy.call_args_list if c.args[0] != scripts]
+            self.assertTrue(read)
+            self.assertLessEqual(sum(len(t) for t in read), 100)
             rc, out = self.call_entry(scripts + "; Write-Output ${a'}; Remove-Item -Recurse -Force C:/; ${b'}",
                                       tool="PowerShell")
             self.assertIn("rule 5", out)
