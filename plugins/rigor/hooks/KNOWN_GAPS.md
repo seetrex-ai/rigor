@@ -188,7 +188,14 @@ How the guard reads a command, for every rule:
   the here-string; `$$` is a variable of its own, so the `{` after it starts none, and so is
   `@$` at the start of a word, the splatted variable before a script block. The code of a
   `$( )` in a double-quoted string or a `@"` here-string has its own quotes, comments and
-  braced variables, which bound nothing outside it. PowerShell text (the
+  braced variables, which bound nothing outside it; the guard follows them, but not three
+  forms that code can hold: a double-quoted string in it whose doubled quote PowerShell
+  does not read as an escape (`"$(""")"`), a here-string in it (`"$(@'`, a line, `'@)"`),
+  and a `#` after a character a backtick escapes (`` "$(`}##>)" ``), read as a comment
+  that PowerShell does not see. With a `${` or a typographic quote in the text, such a
+  form can hide a command after the string (`Write-Output ${a'} "$(""")";
+  Remove-Item -Recurse -Force C:/; Write-Output "')"` is allowed), as before this
+  reading. PowerShell text (the
   command of the PowerShell tool and the script handed to `powershell`, `pwsh` or
   `Invoke-Expression`) that holds one of them is read twice: as earlier versions read it,
   and, after every other reading of the call, as PowerShell's tokenizer bounds it (measured
