@@ -736,3 +736,17 @@ Differential runs recorded:
   same queue as the readings of the line as given, spent the budget of a later command's
   5.1 reading (a denial became a question past about 42,000 characters); it is now read
   after all of them.
+- **Open after round 3 of the review of those four changes, accepted as they are.** Two
+  of them are regressions against 714076e. (1) Cost: the input of `powershell` and `pwsh`
+  under rule 6 is worked out again for every reading of the call, so a long `powershell`
+  line followed by a `<( )` that names a download, about 97,000 characters in all, took
+  18.2 s where 714076e took none; past the hook's timeout the command is not judged.
+  (2) Budget: a PowerShell group that changes the directory leaves it unsure, and the
+  readings made again for that spend the reading budget, so in a call of about 76,000
+  characters with long `pwsh -c` scripts a later `Remove-Item -Recurse -Force C:\` read
+  by `-SettingsFile` became a question instead of a denial. Three more were already
+  missed by 714076e: a change of directory glued to a brace, a keyword or an assignment
+  inside an argument group (`{cd ..}`, `try{cd ..}`, `$x=cd ..`); braces with two or more
+  `;` before the group (`@{a=1; c=2; b=$(cd ..)}`); and `Set-Location` with a parameter
+  it does not know after the path (`Set-Location /tmp/y -Bogus`), which fails and does
+  not move, read as a move.
