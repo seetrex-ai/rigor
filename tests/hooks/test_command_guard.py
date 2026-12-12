@@ -610,10 +610,6 @@ class Parsing(Guard):
                   "Push-Location C:\\Windows; Pop-Location -StackName x; Remove-Item -Recurse -Force System32",
                   "Push-Location C:\\Windows; Pop-Location \u2013StackName x; Remove-Item -Recurse -Force System32",
                   "Push-Location C:\\Windows; Pop-Location -StackName:x; Remove-Item -Recurse -Force System32",
-                  # a Set-Location that fails does not move (measured: an unknown parameter after
-                  # the path fails to bind)
-                  "Set-Location ..; Set-Location C:/tmp/y -Bogus; Remove-Item -Recurse -Force proj",
-                  "Set-Location ..; Set-Location C:/tmp/y x; Remove-Item -Recurse -Force proj",
                   tool="PowerShell")
         self.deny(5, "cd /c/Windows; pushd /c/work/proj; pushd +1; rm -rf System32",
                   "pushd /c/Windows; pushd /c/work/proj; pushd -1; rm -rf System32",
@@ -641,13 +637,6 @@ class Parsing(Guard):
             self.assertEqual(where(unsure, base), command_guard.UNSURE)
         self.assertIsNone(where([], base))
         self.assertIsNone(where(["-StackName", "x"], base))
-        # every word is read: the words after the directory too
-        self.assertEqual(where(["sub", "-PassThru"], base), command_guard.resolve(base, "sub"))
-        self.assertEqual(where(["sub", "-ea", "0"], base), command_guard.resolve(base, "sub"))
-        self.assertEqual(where(["sub", "--"], base), command_guard.resolve(base, "sub"))
-        for unsure in (["sub", "-Bogus"], ["sub", "x"], ["-Path", "sub", "x"], ["sub", "-LiteralPath", "x"],
-                       ["sub", "--", "x"], ["--", "sub", "x"]):  # Set-Location fails and does not move
-            self.assertEqual(where(unsure, base), command_guard.UNSURE, unsure)
 
     def test_intent_a_powershell_group_does_not_undo_a_change_of_directory(self):
         # AD3: in PowerShell and cmd syntax ( ), $( ) and @( ) are no subshell (measured: pwsh
@@ -681,24 +670,6 @@ class Parsing(Guard):
                   "Remove-Item -Recurse -Force proj -ea @{a='Stop'; b=$(cd ..)}.a",
                   "Remove-Item -Recurse -Force proj -ea @{a='Stop'\n b=$(cd ..)}.a",
                   "Remove-Item -Recurse -Force proj | Write-Output @{a=1; b=$(cd ..)}",
-                  # braces with more than one separator before the group
-                  "Remove-Item -Recurse -Force proj -ea @{a=1; c=2; b=$(Set-Location ..)}.a",
-                  "Remove-Item -Recurse -Force proj -ea @{a=1; c=2\n d=3; b=$(cd ..)}.a",
-                  # the word glued to a brace, a keyword or an assignment
-                  "Remove-Item -Recurse -Force proj -ea $({cd ..}; 'Stop')",
-                  "Remove-Item -Recurse -Force proj -ea $(try{cd ..}catch{}; 'Stop')",
-                  "Remove-Item -Recurse -Force proj -ea $($x=cd ..; 'Stop')",
-                  "Remove-Item -Recurse -Force proj -ea $(if(1){Set-Location ..}; 'Stop')",
-                  "Remove-Item -Recurse -Force proj -ea $(&{popd}; 'Stop')",
-                  # only the braces outside quotes count, and a } too many leaves none open
-                  "Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a",
-                  "Remove-Item -Recurse -Force proj -ea @{z=\"}\"; a='Stop'; b=$(cd ..)}.a",
-                  "Write-Output }; Remove-Item -Recurse -Force proj -ea @{a=1; c=2; b=$(cd ..)}.a",
-                  # braces after another group of the same command
-                  "Remove-Item -Recurse -Force proj -ov $(Write-Output a) -ea @{a='Stop'; b=$(cd ..)}.a",
-                  # in a script handed to PowerShell, read at once or at the end of the call
-                  "pwsh -c \"Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a\"",
-                  "powershell -SettingsFile \"x;Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a\"",
                   # read from inside, build would be in the project: still denied
                   "Set-Location ..; (Set-Location proj); Remove-Item -Recurse -Force build",
                   "(Set-Location C:/); powershell -SettingsFile 'x;Remove-Item -Recurse -Force Windows'", tool="PowerShell")
@@ -710,11 +681,7 @@ class Parsing(Guard):
                    "(Remove-Item -Recurse -Force build) | Write-Output $(Set-Location ..)",
                    "Remove-Item -Recurse -Force build; if ($x) { Write-Output $(sl ..) }",
                    "Remove-Item -Recurse -Force build | Where-Object { 1 }",
-                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1}.a",
-                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1; c=2}.a",
-                   "Remove-Item -Recurse -Force build -ea $($x=1; 'Stop')",
-                   "Write-Output '{'; Remove-Item -Recurse -Force build; Write-Output $(cd ..)",
-                   "Write-Output `{; Remove-Item -Recurse -Force build; Write-Output $(cd ..)", tool="PowerShell")
+                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1}.a", tool="PowerShell")
         self.allow("(cd ..); rm -rf proj", "(cd ../other && npm run build) && rm -rf dist", "rm -rf $(cd ..; echo proj)",
                    "rm -rf $(cd ..) build", "rm -rf build | echo $(cd ..)")
 
@@ -733,26 +700,11 @@ class Parsing(Guard):
         self.assertEqual(moves("Remove-Item x -ea ((cd ..))"), [True, False])
         self.assertEqual(moves("Remove-Item x | Where-Object { 1 } -ea $(cd ..)"), [True, True, True, False])
         self.assertEqual(moves("Remove-Item x -ea @{a=1; b=$(cd ..)}"), [True, True, False])
-        self.assertEqual(moves("Remove-Item x -ea @{a=1; c=2; d=3; b=$(cd ..)}"), [True, True, True, True, False])
-        self.assertEqual(moves("Remove-Item x -ea $({cd ..})"), [True, False])
-        self.assertEqual(moves("Remove-Item x -ea $($y=sl ..)"), [True, False])
-        # the braces of a group are its own: a later group at the same depth starts at none
-        self.assertEqual(moves("Get-Item $(Write-Output '{') $(Write-Output $(sl ..)); Write-Output x"),
-                         [True, False, False, True, False, False])
         self.assertEqual(moves("Remove-Item x; if ($y) { Write-Output $(cd ..) }"), [False, True, False, True, False])
         # what a later group leaves of the command after an open brace is not carried to an earlier one
         self.assertEqual(moves("Get-Item $(Write-Output '{'); Write-Output $(Write-Output x $(sl ..))"),
                          [False, False, False, True, True, False])
         self.assertEqual(moves("x"), [False])
-        # with the braces split() found outside quotes
-        def quoted(command):
-            braces = []
-            commands = command_guard.split(command, True, braces)
-            return braces, command_guard.arguments_move(commands, braces)
-        self.assertEqual(quoted("Write-Output '{'; Remove-Item x; Write-Output $(cd ..)"),
-                         ([0, 0, 0, 0, 0], [False, False, False, True, False]))
-        self.assertEqual(quoted("Remove-Item x -ea @{a='}'; b=$(cd ..)}.a"), ([1, -1, 0], [True, True, False]))
-        self.assertEqual(quoted("Write-Output ${x}"), ([0], [False]))
 
     def test_intent_cd_that_only_some_readings_have_leaves_the_directory_unsure(self):
         # Where the shell is after a command is known only when every reading of it agrees.
@@ -813,27 +765,6 @@ class Parsing(Guard):
             best = min(best, time.perf_counter() - started)
         self.assertIn("rule 5", out)
         self.assertLess(best, 2.0, best)
-
-    def test_a_reading_made_again_in_the_unsure_directory_is_fast(self):
-        # the tokens a reading made again in the unsure directory reads again have a budget of
-        # their own, as large as MAX_REREAD: without one this took about a minute
-        unit = "-u rm " * 8000
-        for tool, command in (
-                ("PowerShell", "pwsh -c 'sudo " + unit + "rm x'; (Set-Location ..); pwsh -c 'sudo " + unit
-                 + "rm x'; Remove-Item -Recurse -Force C:/"),
-                ("PowerShell", "pwsh -c 'sudo " + unit + "rm x'; Write-Output $({cd ..}); pwsh -c 'sudo " + unit
-                 + "rm x'; Remove-Item -Recurse -Force C:/"),
-                ("PowerShell", "powershell -c 'sudo " + "-u rm " * 4500 + "x'; Set-Location x -Bogus; powershell -c 'sudo "
-                 + "-u rm " * 4500 + "x'; Remove-Item -Recurse -Force C:/Users"),
-                ("Bash", "bash -c 'sudo " + unit + "rm x'; cd \"$X\"; bash -c 'sudo " + unit + "rm x'; rm -rf /")):
-            self.assertLess(len(command), command_guard.MAX_COMMAND)
-            best = 9.0
-            for _ in range(2):
-                started = time.perf_counter()
-                rc, out = self.call_entry(command, tool=tool)
-                best = min(best, time.perf_counter() - started)
-            self.assertIn("rule 5", out, command[:60])
-            self.assertLess(best, 2.0, (command[:60], best))
 
     def test_many_readings_are_fast(self):
         # the analysis itself on 99 000 characters that are nothing but options with a value
@@ -1174,32 +1105,6 @@ class Reparsing(Guard):
         self.deny(5, "powershell //nop -c '" + "x" * 74969 + ";'; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"",
                   "pwsh //wd a -c 'echo " + "p " * 11000 + "'; powershell -SettingsFile 'x;Remove-Item -Recurse -Force C:/; #"
                   + "q" * 20000 + "'")
-        # a group that leaves the directory unsure makes the same scripts be read again: that
-        # reading takes nothing from the budget of the others (here a 5.1 reading)
-        heavy = "pwsh -c " * 4 + "Write-Output " + "a" * 38000
-        self.deny(5, heavy + "; (Set-Location ..); " + heavy + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"",
-                  tool="PowerShell")
-        # and it is made past the budget: a reading earlier versions did not make again does not
-        # become a question (here the reading of cmd's script without its ^, read before the group)
-        heavy_b = "pwsh -c " * 4 + "Write-Output " + "b" * 38000
-        self.allow('cmd /c "echo a^b"; ' + heavy + "; " + heavy_b + '; (Set-Location ..); cmd /c "echo a^b"', tool="PowerShell")
-        # only in the unsure directory: read again in a directory the guard knows, it is counted
-        self.unanalysed(command_guard.TOO_MANY_SCRIPTS, heavy + "; Set-Location C:/x; " + heavy
-                        + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"", tool="PowerShell")
-        # nor does it take MAX_REREAD from the others: the readings of sudo's options read again
-        rereads = "pwsh -c 'sudo " + "-u rm " * 100 + "rm x'"
-        self.deny(5, rereads + "; Write-Output $({cd ..}); " + rereads + "; sudo -u rm -rf C:/",
-                  rereads + "; Set-Location C:/work/proj -Bogus; " + rereads + "; sudo -u rm -rf C:/",
-                  rereads + "; (Set-Location ..); " + rereads + "; sudo -u rm -rf C:/", tool="PowerShell")
-        # free only where the same text was read already at this level or above: here it was read
-        # only deeper (four pwsh -c before the group, three after), and is counted
-        text = "Write-Output " + "a" * 46000
-        self.unanalysed(command_guard.TOO_MANY_SCRIPTS, "pwsh -c " * 4 + text + "; (Set-Location ..); " + "pwsh -c " * 3
-                        + text + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"", tool="PowerShell")
-        # also among the readings made at the end of the call (here those of 5.1)
-        rereads = 'powershell -SettingsFile "x;sudo ' + '-u rm ' * 100 + 'rm x"'
-        self.deny(5, rereads + "; (Set-Location ..); " + rereads + '; powershell -SettingsFile "x;sudo -u rm -rf C:/"',
-                  tool="PowerShell")
         self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
                   "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 
