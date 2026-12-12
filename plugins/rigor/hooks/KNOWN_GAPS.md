@@ -539,13 +539,14 @@ Smaller ones, from the same caution:
   unsure too. `cd -`, a bare `cd`, `pushd -n` and a change of directory inside a script
   block (`& { Set-Location .. }`, `ForEach-Object { ... }`), which persists in PowerShell,
   are not followed. Nor, outside the arguments of a command, are a change of directory
-  behind a dot or an assignment (`. cd ..`, `$null = cd ..`); anywhere, in the arguments
-  of a command too, the functions `cd..` and `cd\` of PowerShell, which move to the parent and to the root, one given its path by the
+  behind a dot or an assignment (`. cd ..`, `$null = cd ..`), one given its path by the
   pipeline (`'..' | Set-Location`), a path with its provider prefix
   (`Set-Location FileSystem::C:\Windows`), and a `Push-Location` or `pushd` without a path
   after a change of directory (`Set-Location C:/Windows; Push-Location; Remove-Item
   -Recurse -Force System32`, where the directory stays `C:/Windows`): a relative deletion
-  after them is judged as if the directory had not changed, or as in an unknown one. A
+  after them is judged as if the directory had not changed, or as in an unknown one. The
+  functions `cd..` and `cd\` of PowerShell, which move to the parent and to the root, are
+  not followed anywhere, in the arguments of a command either. A
   group glued to the target of a deletion (`Remove-Item -Recurse -Force proj$(cd ..)`) is
   a target with a substitution, which the guard does not judge.
 - In PowerShell and cmd syntax a group, `( )`, `$( )` or `@( )`, is no subshell: a change of
@@ -761,7 +762,7 @@ Differential runs recorded:
   and does not move, read as a move: every word of the command is now read. Differential run of
   the fixed code against 714076e (in-process, on Windows; the corpus above, with those forms
   by six group contents, four brace lengths and seven words after the path, and every string
-  of the guard tests): 6,662 commands, and in that corpus no transition from a denial to a pass or a question,
+  of the guard tests): 6,672 commands, and in that corpus no transition from a denial to a pass or a question,
   nor from a question to a pass; no legitimate command changed; no string of the guard tests
   without `powershell`, `pwsh`, `//`, a change of directory or a parenthesis changed its
   decision or its reason; no call took more than 0.01 s.

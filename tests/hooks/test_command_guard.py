@@ -644,6 +644,7 @@ class Parsing(Guard):
         # every word is read: the words after the directory too
         self.assertEqual(where(["sub", "-PassThru"], base), command_guard.resolve(base, "sub"))
         self.assertEqual(where(["sub", "-ea", "0"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["sub", "--"], base), command_guard.resolve(base, "sub"))
         for unsure in (["sub", "-Bogus"], ["sub", "x"], ["-Path", "sub", "x"], ["sub", "-LiteralPath", "x"],
                        ["sub", "--", "x"], ["--", "sub", "x"]):  # Set-Location fails and does not move
             self.assertEqual(where(unsure, base), command_guard.UNSURE, unsure)
@@ -812,6 +813,27 @@ class Parsing(Guard):
             best = min(best, time.perf_counter() - started)
         self.assertIn("rule 5", out)
         self.assertLess(best, 2.0, best)
+
+    def test_a_reading_made_again_in_the_unsure_directory_is_fast(self):
+        # the tokens a reading made again in the unsure directory reads again have a budget of
+        # their own, as large as MAX_REREAD: without one this took about a minute
+        unit = "-u rm " * 8000
+        for tool, command in (
+                ("PowerShell", "pwsh -c 'sudo " + unit + "rm x'; (Set-Location ..); pwsh -c 'sudo " + unit
+                 + "rm x'; Remove-Item -Recurse -Force C:/"),
+                ("PowerShell", "pwsh -c 'sudo " + unit + "rm x'; Write-Output $({cd ..}); pwsh -c 'sudo " + unit
+                 + "rm x'; Remove-Item -Recurse -Force C:/"),
+                ("PowerShell", "powershell -c 'sudo " + "-u rm " * 4500 + "x'; Set-Location x -Bogus; powershell -c 'sudo "
+                 + "-u rm " * 4500 + "x'; Remove-Item -Recurse -Force C:/Users"),
+                ("Bash", "bash -c 'sudo " + unit + "rm x'; cd \"$X\"; bash -c 'sudo " + unit + "rm x'; rm -rf /")):
+            self.assertLess(len(command), command_guard.MAX_COMMAND)
+            best = 9.0
+            for _ in range(2):
+                started = time.perf_counter()
+                rc, out = self.call_entry(command, tool=tool)
+                best = min(best, time.perf_counter() - started)
+            self.assertIn("rule 5", out, command[:60])
+            self.assertLess(best, 2.0, (command[:60], best))
 
     def test_many_readings_are_fast(self):
         # the analysis itself on 99 000 characters that are nothing but options with a value
@@ -1169,6 +1191,11 @@ class Reparsing(Guard):
         self.deny(5, rereads + "; Write-Output $({cd ..}); " + rereads + "; sudo -u rm -rf C:/",
                   rereads + "; Set-Location C:/work/proj -Bogus; " + rereads + "; sudo -u rm -rf C:/",
                   rereads + "; (Set-Location ..); " + rereads + "; sudo -u rm -rf C:/", tool="PowerShell")
+        # free only where the same text was read already at this level or above: here it was read
+        # only deeper (four pwsh -c before the group, three after), and is counted
+        text = "Write-Output " + "a" * 46000
+        self.unanalysed(command_guard.TOO_MANY_SCRIPTS, "pwsh -c " * 4 + text + "; (Set-Location ..); " + "pwsh -c " * 3
+                        + text + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"", tool="PowerShell")
         # also among the readings made at the end of the call (here those of 5.1)
         rereads = 'powershell -SettingsFile "x;sudo ' + '-u rm ' * 100 + 'rm x"'
         self.deny(5, rereads + "; (Set-Location ..); " + rereads + '; powershell -SettingsFile "x;sudo -u rm -rf C:/"',

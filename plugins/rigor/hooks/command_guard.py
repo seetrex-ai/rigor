@@ -293,8 +293,10 @@ UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
-# so far ("reread"), the characters of scripts read so far ("resplit"), and the readings
-# made so far ("made", and "made_first" for those earlier versions made: see script_readings)
+# so far ("reread", and "reread_again" by the readings made again in the unsure directory: see
+# run), the characters of scripts read so far ("resplit"), and the readings made so far
+# ("made", "made_first" for those earlier versions made and "made_anywhere" in any directory:
+# see script_readings)
 CALL = {}
 
 
@@ -1621,8 +1623,10 @@ def run(commands, cwd, base, level, ps, first=False, braces=None, again=False):
     """Apply the rules to commands, run in directory base at nesting level, in PowerShell
     syntax when ps. first: these are commands earlier versions read (see script_readings).
     braces: their braces outside quotes, as split() gives them. again: they are a reading
-    script_readings makes again in the unsure directory: the tokens it reads again are not
-    counted in CALL["reread"] either, so that it takes none of MAX_REREAD from the others."""
+    script_readings makes again in the unsure directory: the tokens it reads again are counted
+    in CALL["reread_again"], a budget of their own as large as MAX_REREAD, and not in
+    CALL["reread"], so that it takes none of MAX_REREAD from the others and its cost stays
+    bounded."""
     # saved: base on entering each subshell; prev: the command before, under each reading;
     # lost: the directories pushd saved are no longer known (see UNSURE)
     pipes, saved, dirs, prev, lost = {}, [], [], [], False
@@ -1654,9 +1658,10 @@ def run(commands, cwd, base, level, ps, first=False, braces=None, again=False):
             if found and word not in RULED:
                 moves.add(("", base))
                 continue  # another reading, of a command no rule looks at
-            if found and not again:  # another reading: these tokens are read again
-                CALL["reread"] = CALL.get("reread", 0) + len(toks) - start
-                if CALL["reread"] > MAX_REREAD:
+            if found:  # another reading: these tokens are read again
+                spent = "reread_again" if again else "reread"
+                CALL[spent] = CALL.get(spent, 0) + len(toks) - start
+                if CALL[spent] > MAX_REREAD:
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
                     break
             args = toks[start + 1:]
