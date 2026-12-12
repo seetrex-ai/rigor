@@ -2324,6 +2324,37 @@ class PowerShellTokenizer(Guard):
         self.deny(5, f"Write-Output @'\na\n\u2019@\n{d}\n'@'", f'Write-Output @"\na\n\u201d@\n{d}\n"@"',
                   tool="PowerShell")
 
+    def test_the_variable_dollar_dollar_starts_no_braced_variable(self):
+        # PowerShell reads $$ as a variable, and the { after it as text
+        d = self.DELETE
+        script = f'Write-Output "$${{a\u201d; {d}; Write-Output "}}"'
+        self.deny(5, script, f"Write-Output \u201c$${{a'\u201d; {d}; Write-Output \u201c'}}\u201d",
+                  f"Write-Output \u201c$$$${{a'\u201d; {d}; Write-Output \u201c'}}\u201d",
+                  f"iex '{script}'", tool="PowerShell")
+        self.deny(5, "pwsh -c '" + script + "'", "powershell -c '" + script + "'")
+        # outside quotes: the { after $$ opens a script block, which ForEach-Object runs
+        self.deny(5, f"1 | ForEach-Object $${{'\u2019; {d} #'\n}}", tool="PowerShell")
+
+    def test_a_braced_variable_in_an_expandable_here_string(self):
+        # it runs past a line that would close the here-string: the here-string ends after it
+        d = self.DELETE
+        for opener, closer in (('"', '"'), ('"', "\u201d"), ("\u201c", '"')):
+            self.deny(5, f"Write-Output @{opener}\n${{a\n{closer}@\nWrite-Output '\n}}\n{closer}@\n{d}\n#'",
+                      tool="PowerShell")
+        # a here-string opened with a typographic quote
+        self.deny(5, f"Write-Output @\u2019\na\u2019b\n'@\n{d}\n#\u2019'", tool="PowerShell")
+
+    def test_the_tokenizer_reading_is_made_where_the_script_runs(self):
+        hidden = "Write-Output ${a\"}; Remove-Item -Recurse -Force Windows; Write-Output ${b\"}"
+        self.deny(5, f"pwsh -wd C:/ -c '{hidden}'", f"cd /c && pwsh -c '{hidden}'")
+        self.deny(5, f"Set-Location C:/; pwsh -c '{hidden}'", tool="PowerShell")
+
+    def test_the_scripts_the_command_hands_on_are_read_after_its_tokenizer_reading(self):
+        # only the reading of Windows PowerShell 5.1, made at the end of the call, reaches it
+        for quote in ("'", '"'):
+            self.deny(5, f"Write-Output ${{a'}}; powershell -SettingsFile {quote}x; {self.DELETE}{quote}; "
+                         "Write-Output ${b'}", tool="PowerShell")
+
     def test_the_scripts_handed_to_powershell_are_read_so_too(self):
         script = "Write-Output \u2019x'; " + self.DELETE
         for tool in ("Bash", "PowerShell"):
@@ -2366,13 +2397,14 @@ class PowerShellTokenizer(Guard):
         # PowerShell does not parse an empty or unclosed one: read as without braces
         for text in ("Write-Output ${}'; x", "Write-Output ${a'; x"):
             self.assertEqual(command_guard.ps_tokenized(text), command_guard.split(text, True))
-        # split itself reads as before, under PowerShell and under Bash
+        # split without tokenizer reads as before: under Bash a quote inside ${...} opens a string
         for text in ("Write-Output ${a'}; x; ${b'}", "echo ${a'}; x"):
             self.assertEqual(command_guard.split(text, True), command_guard.split(text, True, tokenizer=False))
             self.assertNotEqual(command_guard.split(text, True), command_guard.ps_tokenized(text))
+        self.assertEqual(command_guard.split("echo ${a'}; x; ${b'}"), [(";", ["echo", "${a}; x; ${b}"], [], 0)])
 
     # Each script with the names of the commands in it, as PowerShell's own parser gives them
-    # (Parser::ParseInput, CommandAst names; pwsh 7.5 and Windows PowerShell 5.1.26100, both
+    # (Parser::ParseInput, CommandAst names; pwsh 7.7.1 and Windows PowerShell 5.1.26100, both
     # alike, none with a parse error). Commands inside a double-quoted string are left out:
     # the guard does not read them (KNOWN_GAPS).
     TOKENIZER = (
@@ -2403,6 +2435,15 @@ class PowerShellTokenizer(Guard):
         ('Write-Output "${env:TEMP}/x"; Remove-Item x', ["Write-Output", "Remove-Item"]),
         ("Write-Output '${a'; Remove-Item x", ["Write-Output", "Remove-Item"]),
         ("Write-Output \u00b4a\u00b4; Remove-Item x", ["Write-Output", "Remove-Item"]),
+        ("Write-Output \u201c$${a'\u201d; Remove-Item x; Write-Output \u201c'}\u201d",
+         ["Write-Output", "Remove-Item", "Write-Output"]),
+        ('Write-Output "$$"; Remove-Item x', ["Write-Output", "Remove-Item"]),
+        ('Write-Output @"\n${a\n"@\nWrite-Output \'\n}\n"@\nRemove-Item x\n#\'', ["Write-Output", "Remove-Item"]),
+        ('Write-Output @"\n${a`}\n"@\nGet-Item y\n}\n"@\nRemove-Item x', ["Write-Output", "Remove-Item"]),
+        ('Write-Output @"\n`${a\n"@\nRemove-Item x\n#}', ["Write-Output", "Remove-Item"]),
+        ('Write-Output @"\n$${a\n"@\nRemove-Item x\n#}', ["Write-Output", "Remove-Item"]),
+        ("Write-Output @'\n${a\n'@\nRemove-Item x\n#}", ["Write-Output", "Remove-Item"]),
+        ("Write-Output @\u2019\na\u2019b\n'@\nRemove-Item x\n#\u2019'", ["Write-Output", "Remove-Item"]),
     )
 
     def test_intent_powershell_text_is_also_read_as_its_tokenizer_bounds_it(self):

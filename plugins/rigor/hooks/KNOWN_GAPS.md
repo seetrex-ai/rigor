@@ -183,14 +183,17 @@ How the guard reads a command, for every rule:
   `powershell` and `pwsh` (see "Scripts read again"), and `Invoke-Expression` (`iex`).
 - **PowerShell quotes and braced variables.** PowerShell reads `‘`, `’`, `‚` and `‛` as
   `'`, and `“`, `”` and `„` as `"`, and it reads `${...}` as one variable name up to the
-  first `}` a backtick does not escape, whatever quotes it holds. PowerShell text (the
+  first `}` a backtick does not escape, whatever quotes it holds, in a double-quoted string
+  and in the body of a `@"` here-string too, where it can run past a line that would close
+  the here-string; `$$` is a variable of its own, so the `{` after it starts none. PowerShell text (the
   command of the PowerShell tool and the script handed to `powershell`, `pwsh` or
   `Invoke-Expression`) that holds one of them is read twice: as earlier versions read it,
   and, after every other reading of the call, as PowerShell's tokenizer bounds it (measured
-  with `Parser::ParseInput` on pwsh 7.5 and Windows PowerShell 5.1.26100, which agree).
+  with `Parser::ParseInput` on pwsh 7.7.1 and Windows PowerShell 5.1.26100, which agree).
   Text that PowerShell does not parse, such as an unclosed `${`, runs nothing, and is read
   as before. cmd's script is not read so, since cmd reads neither. A quoted string as a
-  statement of its own (a line `'@'`) is read as a command named by its text, in both
+  statement of its own (a line `'@'`), an expression that starts a pipeline (`1 | ...`)
+  and the `}` that ends a script block are read as commands named by their text, in both
   readings; no rule looks at such a name.
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
@@ -774,19 +777,22 @@ Differential runs recorded:
   it does not know after the path (`Set-Location /tmp/y -Bogus`), which fails and does
   not move, read as a move.
 - **PowerShell text read as its tokenizer bounds it.** Differential run (in-process, on
-  Windows, against 85ca5c6): 9,118 commands (the corpus of the run above, every string of
-  the guard tests, and 2,394 commands of the PowerShell quote forms: braced variables
+  Windows, against 85ca5c6): 9,526 commands (the corpus of the run above, every string of
+  the guard tests, and 2,772 commands of the PowerShell quote forms: braced variables
   holding quotes, escaped and unclosed ones, every typographic quote as opener and closer
-  of every other of its kind, here-strings closed with another quote of their kind; each
+  of every other of its kind, here-strings opened or closed with another quote of their
+  kind, `$$` before a `{` in a string and before a script block, braced variables across
+  the closing line of a `@"` here-string; each
   before seven payloads, among them a legitimate deletion, and as given, in `pwsh -c`,
   `powershell -c`, `cmd /c powershell -c`, `iex` and `cmd /c`), each with both tools and in
   the modes `default`, `bypassPermissions` and none: no transition from a denial to a pass
   or a question, nor from a question to a pass; no change at all with the Bash tool on a
   command without `powershell`, `pwsh` or `iex`; `split` gave the same commands for every
-  one of them, under Bash and under PowerShell; in the mode `default` 443 passes became
-  denials or questions, every one a form above with a payload PowerShell runs, none of the
-  legitimate deletion and none of a script handed to cmd. No call took more than 0.004 s,
-  as before. The commands of the 399 forms given as they are, parsed by `Parser::ParseInput`
-  on pwsh 7.5 and on Windows PowerShell 5.1.26100: 385 parse, and for each of them the new
-  reading gives the commands PowerShell gives, but for a statement `'@'` read as a command
-  (see above).
+  one of them, under Bash and under PowerShell; in the mode `default` 623 passes became
+  denials or questions: 614 of the quote forms, each one whose form, parsed as given,
+  runs the payload, and 9 strings of the guard tests written for this change; none of
+  the legitimate deletion and none of a script handed to cmd. No call took more than
+  0.004 s, as before. The commands of the 462 forms given as they are, parsed by
+  `Parser::ParseInput` on pwsh 7.7.1 and on Windows PowerShell 5.1.26100: 448 parse, and
+  for each of them the new reading gives the commands PowerShell gives, but for the names
+  read as commands above.

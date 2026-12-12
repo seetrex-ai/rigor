@@ -159,6 +159,10 @@ PS_QUOTES = {"\u2018": "'", "\u2019": "'", "\u201a": "'", "\u201b": "'",
              "\u201c": '"', "\u201d": '"', "\u201e": '"'}
 PS_HERESTRING = re.compile("@(['\"\u2018-\u201e])[ \t\r]*\n")  # as HERESTRING, with those quotes
 PS_HERESTRING_END = {"'": re.compile("\n['\u2018-\u201b]@"), '"': re.compile('\n["\u201c-\u201e]@')}
+# in the body of an expandable here-string (@"): an escaped character, the variable $$, the
+# start of a braced variable (which may run past a line that would close the here-string)
+# and the end of the here-string
+PS_HERESTRING_STOPS = re.compile('`[\\s\\S]|\\$\\$|\\$\\{|\n["\u201c-\u201e]@')
 # PowerShell text that its tokenizer may bound otherwise than split does (see ps_tokenized)
 PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
 BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
@@ -631,9 +635,11 @@ def split(cmd, ps=False, tokenizer=False):
 
     tokenizer (with ps): the quotes and braced variables are bounded as PowerShell's tokenizer
     bounds them. A typographic quote is the quote it stands for (PS_QUOTES), in a here-string
-    too, and stays in the text of the word it is part of. A braced variable ${...} is part of
-    the word, outside quotes and inside double quotes: it ends at the first } that a backtick
-    does not escape, and a quote inside it is literal. An unclosed one, which PowerShell does
+    too; one that opens or closes nothing stays in the text of its word. A braced variable
+    ${...} is part of the word, outside quotes, inside double quotes and in the body of an
+    expandable here-string: it ends at the first } that a backtick does not escape, and a
+    quote inside it is literal. The variable $$ is one part of a word too, so no ${ starts
+    at its second $. An unclosed one, which PowerShell does
     not parse, is read as without braces (an empty one, which it does not parse either, gives
     the same word read either way).
     """
@@ -658,6 +664,23 @@ def split(cmd, ps=False, tokenizer=False):
                 j = m.start() + 2
                 continue
             return m.start()
+
+    def herestring_end(start, kind):
+        """The index of the newline before the line that closes the here-string of kind
+        whose body starts after start, as PowerShell's tokenizer reads it, or -1."""
+        if kind == "'":
+            found = PS_HERESTRING_END[kind].search(cmd, start)
+            return found.start() if found else -1
+        j = start
+        while True:
+            m = PS_HERESTRING_STOPS.search(cmd, j)
+            if not m:
+                return -1
+            if m.group().startswith("\n"):
+                return m.start()
+            k = brace_end(m.start()) if m.group() == "${" else -1
+            j = k + 1 if k > 0 else m.end()
+
     unclosed = set()  # here-string quotes known to have no closing marker
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
@@ -722,6 +745,9 @@ def split(cmd, ps=False, tokenizer=False):
             elif quote == '"' and len(two) == 2 and (c == "`" if ps else two in ('\\"', "\\\\")):
                 cur += two  # escaped character inside double quotes: it does not close them
                 i += 1
+            elif tokenizer and quote == '"' and two == "$$":  # the variable $$: no ${ starts at its second $
+                cur += two
+                i += 1
             elif tokenizer and quote == '"' and two == "${" and (j := brace_end(i)) > 0:
                 cur += cmd[i:j + 1]
                 i = j
@@ -729,6 +755,9 @@ def split(cmd, ps=False, tokenizer=False):
                 cur += c
         elif quoting.get(c, c) in ("'", '"'):
             quote, cur = quoting.get(c, c), cur or ""
+        elif tokenizer and two == "$$":  # the variable $$: no ${ starts at its second $
+            cur = (cur or "") + two
+            i += 1
         elif tokenizer and two == "${" and (j := brace_end(i)) > 0:
             cur = (cur or "") + cmd[i:j + 1]
             i = j
@@ -736,8 +765,7 @@ def split(cmd, ps=False, tokenizer=False):
                 and quoting.get(m.group(1), m.group(1)) not in unclosed:
             kind = quoting.get(m.group(1), m.group(1))
             if tokenizer:
-                found = PS_HERESTRING_END[kind].search(cmd, m.end() - 1)
-                close = found.start() if found else -1
+                close = herestring_end(m.end() - 1, kind)
             else:
                 close = cmd.find("\n" + kind + "@", m.end() - 1)
             if close < 0:
@@ -809,7 +837,8 @@ def ps_tokenized(text):
     variables, or None when it holds neither a typographic quote nor a ${, where split reads
     it so already. Each typographic quote stands for the quote PowerShell reads it as, which
     opens, closes, doubles and is escaped as that quote does, in a here-string too, and a
-    ${...} is one part of a word (see split): the text of the words is kept as written. It is a reading of its own, made after every other
+    ${...} is one part of a word (see split). No quote is replaced: a typographic quote that
+    opens or closes nothing stays in the text of its word. It is a reading of its own, made after every other
     (see run_later), for the text that split reads as before: on that one, cmd text and
     the denials earlier versions found depend."""
     if not PS_TOKENIZED.search(text):
