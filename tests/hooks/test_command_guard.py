@@ -688,6 +688,16 @@ class Parsing(Guard):
                   "Remove-Item -Recurse -Force proj -ea $(try{cd ..}catch{}; 'Stop')",
                   "Remove-Item -Recurse -Force proj -ea $($x=cd ..; 'Stop')",
                   "Remove-Item -Recurse -Force proj -ea $(if(1){Set-Location ..}; 'Stop')",
+                  "Remove-Item -Recurse -Force proj -ea $(&{popd}; 'Stop')",
+                  # only the braces outside quotes count, and a } too many leaves none open
+                  "Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a",
+                  "Remove-Item -Recurse -Force proj -ea @{z=\"}\"; a='Stop'; b=$(cd ..)}.a",
+                  "Write-Output }; Remove-Item -Recurse -Force proj -ea @{a=1; c=2; b=$(cd ..)}.a",
+                  # braces after another group of the same command
+                  "Remove-Item -Recurse -Force proj -ov $(Write-Output a) -ea @{a='Stop'; b=$(cd ..)}.a",
+                  # in a script handed to PowerShell, read at once or at the end of the call
+                  "pwsh -c \"Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a\"",
+                  "powershell -SettingsFile \"x;Remove-Item -Recurse -Force proj -ea @{a='Stop'; z='}'; b=$(cd ..)}.a\"",
                   # read from inside, build would be in the project: still denied
                   "Set-Location ..; (Set-Location proj); Remove-Item -Recurse -Force build",
                   "(Set-Location C:/); powershell -SettingsFile 'x;Remove-Item -Recurse -Force Windows'", tool="PowerShell")
@@ -701,7 +711,9 @@ class Parsing(Guard):
                    "Remove-Item -Recurse -Force build | Where-Object { 1 }",
                    "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1}.a",
                    "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1; c=2}.a",
-                   "Remove-Item -Recurse -Force build -ea $($x=1; 'Stop')", tool="PowerShell")
+                   "Remove-Item -Recurse -Force build -ea $($x=1; 'Stop')",
+                   "Write-Output '{'; Remove-Item -Recurse -Force build; Write-Output $(cd ..)",
+                   "Write-Output `{; Remove-Item -Recurse -Force build; Write-Output $(cd ..)", tool="PowerShell")
         self.allow("(cd ..); rm -rf proj", "(cd ../other && npm run build) && rm -rf dist", "rm -rf $(cd ..; echo proj)",
                    "rm -rf $(cd ..) build", "rm -rf build | echo $(cd ..)")
 
@@ -731,6 +743,15 @@ class Parsing(Guard):
         self.assertEqual(moves("Get-Item $(Write-Output '{'); Write-Output $(Write-Output x $(sl ..))"),
                          [False, False, False, True, True, False])
         self.assertEqual(moves("x"), [False])
+        # with the braces split() found outside quotes
+        def quoted(command):
+            braces = []
+            commands = command_guard.split(command, True, braces)
+            return braces, command_guard.arguments_move(commands, braces)
+        self.assertEqual(quoted("Write-Output '{'; Remove-Item x; Write-Output $(cd ..)"),
+                         ([0, 0, 0, 0, 0], [False, False, False, True, False]))
+        self.assertEqual(quoted("Remove-Item x -ea @{a='}'; b=$(cd ..)}.a"), ([1, -1, 0], [True, True, False]))
+        self.assertEqual(quoted("Write-Output ${x}"), ([0], [False]))
 
     def test_intent_cd_that_only_some_readings_have_leaves_the_directory_unsure(self):
         # Where the shell is after a command is known only when every reading of it agrees.
@@ -1140,6 +1161,18 @@ class Reparsing(Guard):
         # become a question (here the reading of cmd's script without its ^, read before the group)
         heavy_b = "pwsh -c " * 4 + "Write-Output " + "b" * 38000
         self.allow('cmd /c "echo a^b"; ' + heavy + "; " + heavy_b + '; (Set-Location ..); cmd /c "echo a^b"', tool="PowerShell")
+        # only in the unsure directory: read again in a directory the guard knows, it is counted
+        self.unanalysed(command_guard.TOO_MANY_SCRIPTS, heavy + "; Set-Location C:/x; " + heavy
+                        + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"", tool="PowerShell")
+        # nor does it take MAX_REREAD from the others: the readings of sudo's options read again
+        rereads = "pwsh -c 'sudo " + "-u rm " * 100 + "rm x'"
+        self.deny(5, rereads + "; Write-Output $({cd ..}); " + rereads + "; sudo -u rm -rf C:/",
+                  rereads + "; Set-Location C:/work/proj -Bogus; " + rereads + "; sudo -u rm -rf C:/",
+                  rereads + "; (Set-Location ..); " + rereads + "; sudo -u rm -rf C:/", tool="PowerShell")
+        # also among the readings made at the end of the call (here those of 5.1)
+        rereads = 'powershell -SettingsFile "x;sudo ' + '-u rm ' * 100 + 'rm x"'
+        self.deny(5, rereads + "; (Set-Location ..); " + rereads + '; powershell -SettingsFile "x;sudo -u rm -rf C:/"',
+                  tool="PowerShell")
         self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
                   "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 

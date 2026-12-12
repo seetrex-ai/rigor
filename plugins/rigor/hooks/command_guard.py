@@ -601,7 +601,7 @@ def drop_heredocs(cmd, ps=False):
     return "\n".join(out)
 
 
-def split(cmd, ps=False):
+def split(cmd, ps=False, braces=None):
     """Split a command line into simple commands: [(separator, tokens, inputs, depth)].
     ps: PowerShell syntax (the escape character is the backtick and the backslash is an
     ordinary path character; <# ... #> is a comment).
@@ -611,60 +611,77 @@ def split(cmd, ps=False):
     "(" (it is a substitution inside the command listed just before it) or ";" (any
     other). depth counts the enclosing subshells. A command that contains a substitution
     keeps the tokens that follow the closing parenthesis.
+    braces: a list given to be filled with, for each command, the braces outside quotes and
+    escapes in its words, as the number of { less the number of } (quotes are removed from
+    the words, so a quoted brace cannot be told from the words themselves).
     """
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    # held: the braces outside quotes in the token being read; at: the index in out of the
+    # command toks and ins belong to, or None before its first token; net: the braces of each
+    # command
+    held, at, net = 0, None, {}
     unclosed = set()  # here-string quotes known to have no closing marker
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
     # dropped), or None.
     glue = None
+    glue_at = None  # the command of the list glue names, or None when that list is dropped
 
     def end():
-        nonlocal cur, redir, glue, toks, ins, sep
+        nonlocal cur, redir, glue, glue_at, toks, ins, sep, held, at
         if cur is not None and glue is not None:
             if glue:
                 glue[-1] += cur
+                if glue_at is not None:
+                    net[glue_at] = net.get(glue_at, 0) + held
         elif cur is not None and redir != ">":
             if cur == "{" and toks and not redir:  # a block starts a new command: f() { ...; }
                 toks, ins, sep = [], [], ";"
             if not (toks or ins):
                 out.append((sep, toks, ins, len(stack)))
+                at = len(out) - 1
             (ins if redir else toks).append(cur)
+            net[at] = net.get(at, 0) + held
         if cur is not None:
-            cur, redir, glue = None, "", None
+            cur, redir, glue, glue_at = None, "", None, None
+        held = 0
 
     def flush(following):
-        nonlocal toks, ins, sep, redir
+        nonlocal toks, ins, sep, redir, at
         end()
         redir = ""
         if toks or ins:
-            toks, ins, sep = [], [], following
+            toks, ins, sep, at = [], [], following, None
         elif following == "|":
             sep = following
 
     def enter(kind, mark):
-        nonlocal toks, ins, sep
+        nonlocal toks, ins, sep, at
         target = None  # where the token that holds this substitution goes: see glue
         if kind == "$(":
             target = glue if glue is not None else [] if redir == ">" else ins if redir else toks
+        # the command of that list: the one of glue, none for a dropped redirection, or the
+        # command the token goes to (end() below gives it one)
+        via, target_at = ("glue", glue_at) if glue is not None else ("dropped", None) if redir == ">" else ("own", None)
         end()
+        target_at = at if via == "own" else target_at
         if toks or ins:  # substitution in the middle of a command, which resumes afterwards
-            stack.append((mark, sep, toks, ins, target, len(out)))
-            toks, ins, sep = [], [], kind
+            stack.append((mark, sep, toks, ins, target, len(out), at, target_at))
+            toks, ins, sep, at = [], [], kind, None
         else:
-            stack.append((mark, None, None, None, target, len(out)))
+            stack.append((mark, None, None, None, target, len(out), None, target_at))
 
     def leave():
-        nonlocal toks, ins, sep, cur, glue
+        nonlocal toks, ins, sep, cur, glue, glue_at, at
         flush(";")
         if stack:
-            _, outer_sep, outer_toks, outer_ins, target, first = stack.pop()
+            _, outer_sep, outer_toks, outer_ins, target, first, outer_at, target_at = stack.pop()
             if outer_toks is not None:
-                sep, toks, ins = outer_sep, outer_toks, outer_ins
+                sep, toks, ins, at = outer_sep, outer_toks, outer_ins, outer_at
             else:
                 sep = ";"
             if target is not None:
-                cur, glue = "", target
+                cur, glue, glue_at = "", target, target_at
                 if target and target[-1].endswith("$") and len(out) == first + 1 and not out[first][2] \
                         and [t.lower() for t in out[first][1]] in PWD_COMMANDS:
                     target[-1] += "PWD"  # $(pwd) and `pwd`: the working directory
@@ -742,8 +759,11 @@ def split(cmd, ps=False):
             continue
         else:
             cur = (cur or "") + c
+            held += 1 if c == "{" else -1 if c == "}" else 0
         i += 1
     flush(";")
+    if braces is not None:
+        braces[:] = [net.get(index, 0) for index in range(len(out))]
     return out
 
 
@@ -1534,19 +1554,20 @@ def script_readings(word, script, sub, base, level, first=False):
         if not kept and not again and CALL.get("resplit", 0) + len(text) > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
             continue
-        commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
+        braces = None if kind == "words" else []
+        commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub, braces)
         made[key] = min(level, made.get(key, level))
         anywhere[(kind, read, sub)] = min(level, anywhere.get((kind, read, sub), level))
         if kept:
             made_first[key] = level
         if kept or commands not in read_here:
             CALL["resplit"] = CALL.get("resplit", 0) + (0 if again else len(text))
-            out.append((commands, kept))
+            out.append((commands, kept, braces, again))
         read_here.append(commands)
     return out
 
 
-def arguments_move(commands):
+def arguments_move(commands, braces=None):
     """For each command of commands, read in PowerShell or cmd syntax, whether the directory
     may change before it runs: a group that follows it one level deeper or more, opened by
     ( or $( (Remove-Item -Recurse -Force proj -ea $(Set-Location ..; 'Stop')), holds at any
@@ -1561,17 +1582,22 @@ def arguments_move(commands):
     the one before. A pass from the start finds those; one pass from the end: changed[d] says
     whether the commands read since the last one above depth d hold such a word, piped[d]
     whether the later commands joined to the one at depth d (by its pipeline or its braces)
-    have such arguments."""
+    have such arguments. braces: the braces outside quotes of each command, as split() gives
+    them; without it every brace of the words counts."""
     joined, open_at = [], []  # open_at[d]: braces left open by the commands at depth d
-    for sep, toks, ins, depth in commands:
+    for index, (sep, toks, ins, depth) in enumerate(commands):
         del open_at[depth + 1:]
         while len(open_at) <= depth:
             open_at.append(0)
         if sep.endswith("("):  # a group starts: its braces are its own
             open_at[depth] = 0
         joined.append(toks[:1] == ["{"] or open_at[depth] > 0)
-        braces = [c for t in toks for c in t if c in "{}"]
-        open_at[depth] = max(0, open_at[depth] + len([c for c in braces if c == "{"]) - len([c for c in braces if c == "}"]))
+        if braces is None:
+            marks = [c for t in toks for c in t if c in "{}"]
+            given = len([c for c in marks if c == "{"]) - len([c for c in marks if c == "}"])
+        else:
+            given = braces[index]
+        open_at[depth] = max(0, open_at[depth] + given)
     out, changed, piped = [False for _ in commands], [], []
     for i in range(len(commands) - 1, -1, -1):
         sep, toks, ins, depth = commands[i]
@@ -1591,13 +1617,16 @@ def arguments_move(commands):
     return out
 
 
-def run(commands, cwd, base, level, ps, first=False):
+def run(commands, cwd, base, level, ps, first=False, braces=None, again=False):
     """Apply the rules to commands, run in directory base at nesting level, in PowerShell
-    syntax when ps. first: these are commands earlier versions read (see script_readings)."""
+    syntax when ps. first: these are commands earlier versions read (see script_readings).
+    braces: their braces outside quotes, as split() gives them. again: they are a reading
+    script_readings makes again in the unsure directory: the tokens it reads again are not
+    counted in CALL["reread"] either, so that it takes none of MAX_REREAD from the others."""
     # saved: base on entering each subshell; prev: the command before, under each reading;
     # lost: the directories pushd saved are no longer known (see UNSURE)
     pipes, saved, dirs, prev, lost = {}, [], [], [], False
-    moved = arguments_move(commands) if ps else []
+    moved = arguments_move(commands, braces) if ps else []
     for index, (sep, toks, ins, depth) in enumerate(commands):
         while len(saved) > depth:  # a subshell ended: its cd is undone
             # In PowerShell and cmd syntax a group, ( ), $( ) or @( ), is no subshell: a change
@@ -1625,7 +1654,7 @@ def run(commands, cwd, base, level, ps, first=False):
             if found and word not in RULED:
                 moves.add(("", base))
                 continue  # another reading, of a command no rule looks at
-            if found:  # another reading: these tokens are read again
+            if found and not again:  # another reading: these tokens are read again
                 CALL["reread"] = CALL.get("reread", 0) + len(toks) - start
                 if CALL["reread"] > MAX_REREAD:
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
@@ -1706,9 +1735,9 @@ def run(commands, cwd, base, level, ps, first=False):
                     # the guard cannot follow it)
                     here = base if where is None else resolve(base, where)
                     here = UNSURE if here is None else here
-                    for nested_commands, nested_first in script_readings(word, script, sub, here, level,
-                                                                         bool(earlier) and i == 0):
-                        run(nested_commands, cwd, here, level + 1, sub, nested_first)
+                    for nested_commands, nested_first, nested_braces, nested_again in script_readings(
+                            word, script, sub, here, level, bool(earlier) and i == 0):
+                        run(nested_commands, cwd, here, level + 1, sub, nested_first, nested_braces, nested_again)
             if word == "git":
                 check_git(args)
             if word in REMOVERS:
@@ -1741,8 +1770,8 @@ def run_later(cwd):
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             continue
-        for commands, _ in script_readings(word, script, True, base, level):
-            run(commands, cwd, base, level + 1, True)
+        for commands, _, braces, again in script_readings(word, script, True, base, level):
+            run(commands, cwd, base, level + 1, True, False, braces, again)
 
 
 def main():
@@ -1761,7 +1790,8 @@ def main():
             return
         ps = "powershell" in str(data.get("tool_name")).lower()
         try:
-            run(split(drop_heredocs(command, ps), ps), cwd, cwd, 0, ps, first=True)
+            braces = []
+            run(split(drop_heredocs(command, ps), ps, braces), cwd, cwd, 0, ps, first=True, braces=braces)
             run_later(cwd)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED

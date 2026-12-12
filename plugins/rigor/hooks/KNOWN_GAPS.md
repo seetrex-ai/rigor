@@ -539,8 +539,8 @@ Smaller ones, from the same caution:
   unsure too. `cd -`, a bare `cd`, `pushd -n` and a change of directory inside a script
   block (`& { Set-Location .. }`, `ForEach-Object { ... }`), which persists in PowerShell,
   are not followed. Nor, outside the arguments of a command, are a change of directory
-  behind a dot or an assignment (`. cd ..`, `$null = cd ..`), the functions `cd..` and `cd\`
-  of PowerShell, which move to the parent and to the root, one given its path by the
+  behind a dot or an assignment (`. cd ..`, `$null = cd ..`); anywhere, in the arguments
+  of a command too, the functions `cd..` and `cd\` of PowerShell, which move to the parent and to the root, one given its path by the
   pipeline (`'..' | Set-Location`), a path with its provider prefix
   (`Set-Location FileSystem::C:\Windows`), and a `Push-Location` or `pushd` without a path
   after a change of directory (`Set-Location C:/Windows; Push-Location; Remove-Item
@@ -565,11 +565,13 @@ Smaller ones, from the same caution:
   `(Set-Location sub); Remove-Item -Recurse -Force build`. A command followed by
   one group and then, at the same depth, by another that holds a change of directory
   (`Get-Item $(Write-Output a); (Set-Location ..)`) is read as if its arguments held it.
-  The guard counts the braces of the words as it has them, with their quotes removed: a
-  quoted brace counts too, so after `Write-Output '{'` the commands that follow at the same
-  depth are read as its arguments, and a relative deletion among them is denied when a later
-  one holds a change of directory (`Write-Output '{'; Remove-Item -Recurse -Force build;
-  Write-Output $(cd ..)`).
+  Only the braces outside quotes and escapes count (`@{a='}'; b=$(cd ..)}.a` stays open),
+  except in a script handed as separate words (`pwsh -c Write-Output ...`), whose quotes
+  are gone before the guard reads it: there every brace counts. Inside a block the
+  commands are read as arguments of the one before as well, though PowerShell runs them in
+  order, so a relative deletion there is denied when a later command of the block holds a
+  change of directory (`foreach ($x in $y) { Remove-Item -Recurse -Force build;
+  Write-Output $(cd ..) }`).
 - A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
 - A recursive forced deletion of a drive-relative path, a drive letter with no slash after
   it (`rm -rf C:build`, `C:..`, `C:.git`), is denied by rule 5 wherever it lands: Git Bash
@@ -759,7 +761,7 @@ Differential runs recorded:
   and does not move, read as a move: every word of the command is now read. Differential run of
   the fixed code against 714076e (in-process, on Windows; the corpus above, with those forms
   by six group contents, four brace lengths and seven words after the path, and every string
-  of the guard tests): 6,639 commands, no transition from a denial to a pass or a question,
+  of the guard tests): 6,662 commands, and in that corpus no transition from a denial to a pass or a question,
   nor from a question to a pass; no legitimate command changed; no string of the guard tests
   without `powershell`, `pwsh`, `//`, a change of directory or a parenthesis changed its
   decision or its reason; no call took more than 0.01 s.
