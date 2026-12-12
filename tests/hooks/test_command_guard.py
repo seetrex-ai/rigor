@@ -610,6 +610,10 @@ class Parsing(Guard):
                   "Push-Location C:\\Windows; Pop-Location -StackName x; Remove-Item -Recurse -Force System32",
                   "Push-Location C:\\Windows; Pop-Location \u2013StackName x; Remove-Item -Recurse -Force System32",
                   "Push-Location C:\\Windows; Pop-Location -StackName:x; Remove-Item -Recurse -Force System32",
+                  # a Set-Location that fails does not move (measured: an unknown parameter after
+                  # the path fails to bind)
+                  "Set-Location ..; Set-Location C:/tmp/y -Bogus; Remove-Item -Recurse -Force proj",
+                  "Set-Location ..; Set-Location C:/tmp/y x; Remove-Item -Recurse -Force proj",
                   tool="PowerShell")
         self.deny(5, "cd /c/Windows; pushd /c/work/proj; pushd +1; rm -rf System32",
                   "pushd /c/Windows; pushd /c/work/proj; pushd -1; rm -rf System32",
@@ -637,6 +641,12 @@ class Parsing(Guard):
             self.assertEqual(where(unsure, base), command_guard.UNSURE)
         self.assertIsNone(where([], base))
         self.assertIsNone(where(["-StackName", "x"], base))
+        # every word is read: the words after the directory too
+        self.assertEqual(where(["sub", "-PassThru"], base), command_guard.resolve(base, "sub"))
+        self.assertEqual(where(["sub", "-ea", "0"], base), command_guard.resolve(base, "sub"))
+        for unsure in (["sub", "-Bogus"], ["sub", "x"], ["-Path", "sub", "x"], ["sub", "-LiteralPath", "x"],
+                       ["sub", "--", "x"], ["--", "sub", "x"]):  # Set-Location fails and does not move
+            self.assertEqual(where(unsure, base), command_guard.UNSURE, unsure)
 
     def test_intent_a_powershell_group_does_not_undo_a_change_of_directory(self):
         # AD3: in PowerShell and cmd syntax ( ), $( ) and @( ) are no subshell (measured: pwsh
@@ -670,6 +680,14 @@ class Parsing(Guard):
                   "Remove-Item -Recurse -Force proj -ea @{a='Stop'; b=$(cd ..)}.a",
                   "Remove-Item -Recurse -Force proj -ea @{a='Stop'\n b=$(cd ..)}.a",
                   "Remove-Item -Recurse -Force proj | Write-Output @{a=1; b=$(cd ..)}",
+                  # braces with more than one separator before the group
+                  "Remove-Item -Recurse -Force proj -ea @{a=1; c=2; b=$(Set-Location ..)}.a",
+                  "Remove-Item -Recurse -Force proj -ea @{a=1; c=2\n d=3; b=$(cd ..)}.a",
+                  # the word glued to a brace, a keyword or an assignment
+                  "Remove-Item -Recurse -Force proj -ea $({cd ..}; 'Stop')",
+                  "Remove-Item -Recurse -Force proj -ea $(try{cd ..}catch{}; 'Stop')",
+                  "Remove-Item -Recurse -Force proj -ea $($x=cd ..; 'Stop')",
+                  "Remove-Item -Recurse -Force proj -ea $(if(1){Set-Location ..}; 'Stop')",
                   # read from inside, build would be in the project: still denied
                   "Set-Location ..; (Set-Location proj); Remove-Item -Recurse -Force build",
                   "(Set-Location C:/); powershell -SettingsFile 'x;Remove-Item -Recurse -Force Windows'", tool="PowerShell")
@@ -681,7 +699,9 @@ class Parsing(Guard):
                    "(Remove-Item -Recurse -Force build) | Write-Output $(Set-Location ..)",
                    "Remove-Item -Recurse -Force build; if ($x) { Write-Output $(sl ..) }",
                    "Remove-Item -Recurse -Force build | Where-Object { 1 }",
-                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1}.a", tool="PowerShell")
+                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1}.a",
+                   "Remove-Item -Recurse -Force build -ea @{a='Stop'; b=1; c=2}.a",
+                   "Remove-Item -Recurse -Force build -ea $($x=1; 'Stop')", tool="PowerShell")
         self.allow("(cd ..); rm -rf proj", "(cd ../other && npm run build) && rm -rf dist", "rm -rf $(cd ..; echo proj)",
                    "rm -rf $(cd ..) build", "rm -rf build | echo $(cd ..)")
 
@@ -700,6 +720,12 @@ class Parsing(Guard):
         self.assertEqual(moves("Remove-Item x -ea ((cd ..))"), [True, False])
         self.assertEqual(moves("Remove-Item x | Where-Object { 1 } -ea $(cd ..)"), [True, True, True, False])
         self.assertEqual(moves("Remove-Item x -ea @{a=1; b=$(cd ..)}"), [True, True, False])
+        self.assertEqual(moves("Remove-Item x -ea @{a=1; c=2; d=3; b=$(cd ..)}"), [True, True, True, True, False])
+        self.assertEqual(moves("Remove-Item x -ea $({cd ..})"), [True, False])
+        self.assertEqual(moves("Remove-Item x -ea $($y=sl ..)"), [True, False])
+        # the braces of a group are its own: a later group at the same depth starts at none
+        self.assertEqual(moves("Get-Item $(Write-Output '{') $(Write-Output $(sl ..)); Write-Output x"),
+                         [True, False, False, True, False, False])
         self.assertEqual(moves("Remove-Item x; if ($y) { Write-Output $(cd ..) }"), [False, True, False, True, False])
         # what a later group leaves of the command after an open brace is not carried to an earlier one
         self.assertEqual(moves("Get-Item $(Write-Output '{'); Write-Output $(Write-Output x $(sl ..))"),
@@ -752,6 +778,19 @@ class Parsing(Guard):
         # far below the limit: what an ordinary command, even a long one, needs
         self.allow("sudo " + "-u a " * 40 + "ls", "; ".join(["sudo -u www ls -la /srv/app"] * 500))
         self.deny(3, "sudo " + "-u a " * 40 + "--p git push -f")
+
+    def test_a_process_substitution_after_a_long_powershell_line_is_fast(self):
+        # what the command before a process substitution runs is worked out once for the
+        # command, not once for each reading of it (here 280 readings of the download)
+        command = "powershell" + " a" * 48000 + " <(sudo " + "-u curl " * 140 + "curl x) ; rm -rf C:/"
+        self.assertLess(len(command), command_guard.MAX_COMMAND)
+        best = 9.0
+        for _ in range(3):
+            started = time.perf_counter()
+            rc, out = self.call_entry(command)
+            best = min(best, time.perf_counter() - started)
+        self.assertIn("rule 5", out)
+        self.assertLess(best, 2.0, best)
 
     def test_many_readings_are_fast(self):
         # the analysis itself on 99 000 characters that are nothing but options with a value
@@ -1092,6 +1131,11 @@ class Reparsing(Guard):
         self.deny(5, "powershell //nop -c '" + "x" * 74969 + ";'; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"",
                   "pwsh //wd a -c 'echo " + "p " * 11000 + "'; powershell -SettingsFile 'x;Remove-Item -Recurse -Force C:/; #"
                   + "q" * 20000 + "'")
+        # a group that leaves the directory unsure makes the same scripts be read again: that
+        # reading takes nothing from the budget of the others (here a 5.1 reading)
+        heavy = "pwsh -c " * 4 + "Write-Output " + "a" * 38000
+        self.deny(5, heavy + "; (Set-Location ..); " + heavy + "; powershell -SettingsFile \"x;Remove-Item -Recurse -Force C:\\\"",
+                  tool="PowerShell")
         self.deny(3, "pwsh -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main",
                   "powershell -c xargs -S rm rm" + " 'a '" * 7000 + "; xargs -S git push --force origin main")
 

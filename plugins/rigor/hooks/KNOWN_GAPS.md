@@ -552,17 +552,24 @@ Smaller ones, from the same caution:
   directory inside it lasts. After a group that changed the directory, for a command whose
   arguments hold a group with a command that names a change of directory anywhere in its
   words (`Remove-Item -Recurse -Force proj -ea $(Set-Location ..; 'Stop')`, also behind
-  `if`, `$null =` or a dot, and even where the word is only data, as in
+  `if`, `$null =` or a dot, glued to a brace, a parenthesis, a `;` or a `=` (`{cd ..}`,
+  `try{cd ..}`, `$x=cd ..`), and even where the word is only data, as in
   `$(Write-Output cd)`), and for every command of a pipeline in which a later command has
   such arguments (PowerShell evaluates the arguments of the whole pipeline before its
   first command runs, unless that command is a group:
   `Remove-Item -Recurse -Force proj | Write-Output (Set-Location ..)`; arguments that go on
   past a block or inside braces, `Where-Object { 1 } -ea $(cd ..)` and
-  `-ea @{a=1; b=$(cd ..)}.a`, count as one command's), the guard is not
+  `-ea @{a=1; c=2; b=$(cd ..)}.a`, count as one command's while the braces are open), the
+  guard is not
   sure of the directory, so a relative deletion is denied even where it is harmless:
   `(Set-Location sub); Remove-Item -Recurse -Force build`. A command followed by
   one group and then, at the same depth, by another that holds a change of directory
   (`Get-Item $(Write-Output a); (Set-Location ..)`) is read as if its arguments held it.
+  The guard counts the braces of the words as it has them, with their quotes removed: a
+  quoted brace counts too, so after `Write-Output '{'` the commands that follow at the same
+  depth are read as its arguments, and a relative deletion among them is denied when a later
+  one holds a change of directory (`Write-Output '{'; Remove-Item -Recurse -Force build;
+  Write-Output $(cd ..)`).
 - A `$(curl ...)` that is the command word is denied by rule 6 whatever the download is.
 - A recursive forced deletion of a drive-relative path, a drive letter with no slash after
   it (`rm -rf C:build`, `C:..`, `C:.git`), is denied by rule 5 wherever it lands: Git Bash
@@ -736,17 +743,23 @@ Differential runs recorded:
   same queue as the readings of the line as given, spent the budget of a later command's
   5.1 reading (a denial became a question past about 42,000 characters); it is now read
   after all of them.
-- **Open after round 3 of the review of those four changes, accepted as they are.** Two
-  of them are regressions against 714076e. (1) Cost: the input of `powershell` and `pwsh`
-  under rule 6 is worked out again for every reading of the call, so a long `powershell`
-  line followed by a `<( )` that names a download, about 97,000 characters in all, took
-  18.2 s where 714076e took none; past the hook's timeout the command is not judged.
-  (2) Budget: a PowerShell group that changes the directory leaves it unsure, and the
-  readings made again for that spend the reading budget, so in a call of about 76,000
-  characters with long `pwsh -c` scripts a later `Remove-Item -Recurse -Force C:\` read
-  by `-SettingsFile` became a question instead of a denial. Three more were already
-  missed by 714076e: a change of directory glued to a brace, a keyword or an assignment
-  inside an argument group (`{cd ..}`, `try{cd ..}`, `$x=cd ..`); braces with two or more
-  `;` before the group (`@{a=1; c=2; b=$(cd ..)}`); and `Set-Location` with a parameter
-  it does not know after the path (`Set-Location /tmp/y -Bogus`), which fails and does
-  not move, read as a move.
+- **After round 3 of the review of those four changes.** Found in that round, and fixed
+  since: the input of `powershell` and `pwsh` under rule 6 was worked out again for every
+  reading of the call, so a long `powershell` line followed by a `<( )` that names a
+  download, about 97,000 characters in all, took 18.2 s where 714076e took none (past the
+  hook's timeout the command is not judged; now 0.3 s); a PowerShell group that changes the
+  directory left it unsure and the scripts read again there spent the reading budget, so in
+  a call of about 76,000 characters a later `Remove-Item -Recurse -Force C:\` read by
+  `-SettingsFile` became a question instead of a denial (a reading in the unsure directory
+  of a text read already elsewhere is now made and not counted). Missed by 714076e too, and
+  fixed: a change of directory glued to a brace, a keyword or an assignment inside an
+  argument group (`{cd ..}`, `try{cd ..}`, `$x=cd ..`); braces with two or more `;` before
+  the group (`@{a=1; c=2; b=$(cd ..)}`); and `Set-Location` with a parameter it does not
+  know, or a second directory, after the path (`Set-Location /tmp/y -Bogus`), which fails
+  and does not move, read as a move: every word of the command is now read. Differential run of
+  the fixed code against 714076e (in-process, on Windows; the corpus above, with those forms
+  by six group contents, four brace lengths and seven words after the path, and every string
+  of the guard tests): 6,639 commands, no transition from a denial to a pass or a question,
+  nor from a question to a pass; no legitimate command changed; no string of the guard tests
+  without `powershell`, `pwsh`, `//`, a change of directory or a parenthesis changed its
+  decision or its reason; no call took more than 0.01 s.
