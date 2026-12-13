@@ -1416,9 +1416,10 @@ class Reparsing(Guard):
     def test_reparsed_scripts_are_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter: the best of three runs. Rule 8
         # may answer here (nesting, the budget of MAX_RESPLIT), so these are not in Parsing.HOSTILE.
-        # The slowest unit takes 0.45 s on a Windows laptop and up to 1.2 s on CI runners; the
-        # hook's timeout is 10 s.
-        limit = 2.5
+        # The slowest unit (a deletion after five levels of pwsh x/c x/c --% -c) takes 0.76 s on a
+        # Windows laptop and 2.9 s on a Windows CI runner with Python 3.8; the hook's timeout is
+        # 10 s, and the bound keeps half of it.
+        limit = 5.0
         dangerous = {("rm -rf C:x ", "Bash"), ("rm -rf C:x ", "PowerShell"), ("Remove-Item @p ", "PowerShell")}
         units = [("", unit) for unit in ("eval 'a b' ", "cmd /c a^ ", "pwsh -c 'a b' ", "powershell powershell ",
                                          "trap 'x' EXIT ", "rm -rf C:x ", "Remove-Item @p ", "iex 'iex a' ", "eval '",
