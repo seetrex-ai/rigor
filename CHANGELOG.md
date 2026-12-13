@@ -6,7 +6,7 @@ What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how
 
 **License**
 
-- The repository is now under the Functional Source License, version 1.1, with the Apache License 2.0 as its future license (FSL-1.1-ALv2). `LICENSE` has the terms, and the README's "License and credits" sums them up. The supporting files of the skill `rigor:systematic-debugging` that came from another project are replaced by files written for rigor, and `NOTICE` lists no third-party material. The plugin's `plugin.json` names the new license, and the contribution terms in `CONTRIBUTING.md` and the pull request template follow it.
+- The repository is now under the Functional Source License, version 1.1, with the Apache License 2.0 as its future license (FSL-1.1-ALv2). `LICENSE` has the terms, and the README's "License and credits" sums them up. The supporting files of the skill `rigor:systematic-debugging` that came from another project are replaced by files written for rigor, and `NOTICE` lists no third-party material. The plugin's `plugin.json` names the new license. Contributions are now licensed by their authors under the Apache License 2.0 (`CONTRIBUTING.md`, "License of contributions", and the pull request template), so that the licensor can distribute them under the FSL-1.1-ALv2 and under other terms.
 
 **Plugin**
 
