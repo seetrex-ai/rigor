@@ -1,115 +1,94 @@
-# Condition-Based Waiting
+# Condition-based waiting
 
-## Overview
+Flaky tests often sleep for a fixed time and hope an asynchronous action has finished by then. That is a race: it passes on a fast machine and fails under load, in CI, or when tests run in parallel.
 
-Flaky tests often guess at timing with arbitrary delays. This creates race conditions where tests pass on fast machines but fail under load or in CI.
+**Principle:** wait for the condition you actually depend on, not for a guessed duration.
 
-**Core principle:** Wait for the actual condition you care about, not a guess about how long it takes.
+## When to use it
 
-## When to Use
+- A test contains a fixed sleep or timer (`setTimeout`, `sleep`, `time.sleep`, `Thread.sleep`, and similar).
+- A test passes sometimes and fails other times.
+- Tests time out when run in parallel.
+- Any test that waits for an asynchronous operation to complete.
 
-```dot
-digraph when_to_use {
-    "Test uses setTimeout/sleep?" [shape=diamond];
-    "Testing timing behavior?" [shape=diamond];
-    "Document WHY timeout needed" [shape=box];
-    "Use condition-based waiting" [shape=box];
+## When not to use it
 
-    "Test uses setTimeout/sleep?" -> "Testing timing behavior?" [label="yes"];
-    "Testing timing behavior?" -> "Document WHY timeout needed" [label="yes"];
-    "Testing timing behavior?" -> "Use condition-based waiting" [label="no"];
-}
+When the test is about timing itself (debounce, throttle, interval behaviour), a fixed delay may be legitimate. Write down why that number.
+
+Decision:
+
+1. Does the test sleep for a fixed time? If not, nothing to do.
+2. Is the test checking timing behaviour? If yes, keep the delay and document its reason. If no, replace it with a condition wait.
+
+## Before and after
+
+```ts
+// Before: guesses how long the job takes
+queue.submit(job);
+await new Promise((r) => setTimeout(r, 50));
+expect(queue.completed()).toContain(job.id);
+
+// After: waits until the job is actually done
+queue.submit(job);
+await waitFor(() => queue.completed().includes(job.id), `job ${job.id} completed`);
+expect(queue.completed()).toContain(job.id);
 ```
 
-**Use when:**
-- Tests have arbitrary delays (`setTimeout`, `sleep`, `time.sleep()`)
-- Tests are flaky (pass sometimes, fail under load)
-- Tests timeout when run in parallel
-- Waiting for async operations to complete
+## Typical conditions
 
-**Don't use when:**
-- Testing actual timing behavior (debounce, throttle intervals)
-- Always document WHY if using arbitrary timeout
+| Waiting for | Condition |
+|---|---|
+| An event of a kind | `() => bus.events().find((e) => e.type === "saved")` |
+| A state machine state | `() => machine.state === "idle"` |
+| At least N items | `() => inbox.messages().length >= 3` |
+| A file to exist | `() => fs.existsSync(outputPath)` |
+| A compound condition | `() => server.ready && server.connections() > 0` |
 
-## Core Pattern
+## Generic helper
 
-```typescript
-// ❌ BEFORE: Guessing at timing
-await new Promise(r => setTimeout(r, 50));
-const result = getResult();
-expect(result).toBeDefined();
-
-// ✅ AFTER: Waiting for condition
-await waitFor(() => getResult() !== undefined);
-const result = getResult();
-expect(result).toBeDefined();
-```
-
-## Quick Patterns
-
-| Scenario | Pattern |
-|----------|---------|
-| Wait for event | `waitFor(() => events.find(e => e.type === 'DONE'))` |
-| Wait for state | `waitFor(() => machine.state === 'ready')` |
-| Wait for count | `waitFor(() => items.length >= 5)` |
-| Wait for file | `waitFor(() => fs.existsSync(path))` |
-| Complex condition | `waitFor(() => obj.ready && obj.value > 10)` |
-
-## Implementation
-
-Generic polling function:
-```typescript
-async function waitFor<T>(
+```ts
+export async function waitFor<T>(
   condition: () => T | undefined | null | false,
   description: string,
-  timeoutMs = 5000
+  timeoutMs = 5000,
 ): Promise<T> {
-  const startTime = Date.now();
-
-  while (true) {
+  const start = Date.now();
+  for (;;) {
     const result = condition();
     if (result) return result;
-
-    if (Date.now() - startTime > timeoutMs) {
-      throw new Error(`Timeout waiting for ${description} after ${timeoutMs}ms`);
+    if (Date.now() - start > timeoutMs) {
+      throw new Error(`Timed out after ${timeoutMs} ms waiting for: ${description}`);
     }
-
-    await new Promise(r => setTimeout(r, 10)); // Poll every 10ms
+    await new Promise((r) => setTimeout(r, 10));
   }
 }
 ```
 
-See `condition-based-waiting-example.ts` in this directory for complete implementation with domain-specific helpers (`waitForEvent`, `waitForEventCount`, `waitForEventMatch`) from actual debugging session.
+The description is required: it is the only thing that makes a timeout message readable. The condition is evaluated immediately, then about every 10 ms, and its truthy value is returned so the test can use it.
 
-## Common Mistakes
+For a complete implementation with domain-specific helpers (wait for an event of a kind, for N events of a kind, for an event matching a predicate), see `condition-based-waiting-example.ts` in this folder.
 
-**❌ Polling too fast:** `setTimeout(check, 1)` - wastes CPU
-**✅ Fix:** Poll every 10ms
+## Common mistakes
 
-**❌ No timeout:** Loop forever if condition never met
-**✅ Fix:** Always include timeout with clear error
+| Mistake | Fix |
+|---|---|
+| Polling too often (every 1 ms) wastes CPU and slows the code under test | Poll about every 10 ms |
+| No timeout: the loop never ends if the condition never holds | Always time out, with a message naming what was awaited |
+| Stale data: state read once before the loop | Re-read fresh state inside the condition, on every iteration |
 
-**❌ Stale data:** Cache state before loop
-**✅ Fix:** Call getter inside loop for fresh data
+## When a fixed delay is correct
 
-## When Arbitrary Timeout IS Correct
+Example: a component emits a progress tick on a known fixed period, and the test must observe two ticks. Then:
 
-```typescript
-// Tool ticks every 100ms - need 2 ticks to verify partial output
-await waitForEvent(manager, 'TOOL_STARTED'); // First: wait for condition
-await new Promise(r => setTimeout(r, 200));   // Then: wait for timed behavior
-// 200ms = 2 ticks at 100ms intervals - documented and justified
+1. First wait for the triggering condition (the component has started), with a condition wait.
+2. Then wait a duration derived from the known period (for example two periods plus a margin), not a guess.
+3. Comment why that number.
+
+```ts
+await waitFor(() => reporter.started, "reporter started");
+// Two ticks of the 100 ms reporting period, plus margin for scheduling.
+await new Promise((r) => setTimeout(r, 2 * REPORT_PERIOD_MS + 20));
+expect(reporter.ticks()).toBeGreaterThanOrEqual(2);
 ```
 
-**Requirements:**
-1. First wait for triggering condition
-2. Based on known timing (not guessing)
-3. Comment explaining WHY
-
-## Real-World Impact
-
-From debugging session (2025-10-03):
-- Fixed 15 flaky tests across 3 files
-- Pass rate: 60% → 100%
-- Execution time: 40% faster
-- No more race conditions
+Waiting on conditions removes this class of flakiness, and usually makes suites faster too, because tests no longer over-sleep to be safe.

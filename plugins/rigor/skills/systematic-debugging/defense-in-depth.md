@@ -1,122 +1,105 @@
-# Defense-in-Depth Validation
+# Defense in depth
 
-## Overview
+Use this once the cause of a bug driven by invalid data has been found and fixed at its source (`root-cause-tracing.md`). The layers below come second: they are not a substitute for the root-cause fix, and a guard must never be used to hide a symptom whose cause is still unknown.
 
-When you fix a bug caused by invalid data, adding validation at one place feels sufficient. But that single check can be bypassed by different code paths, refactoring, or mocks.
+After a fix, one check feels like enough. It is not: another code path, a later refactor or a test mock can go around it.
 
-**Core principle:** Validate at EVERY layer data passes through. Make the bug structurally impossible.
+**Principle:** validate at every layer the data passes through. The aim is to move from "this instance is fixed" to "this class of bug can no longer happen".
 
-## Why Multiple Layers
+Different layers catch different things:
 
-Single validation: "We fixed the bug"
-Multiple layers: "We made the bug impossible"
+- entry checks catch most bad input;
+- business-logic checks catch the edge cases that reach the operation by another route;
+- environment guards stop what is dangerous only in a given context;
+- debug logging explains what happened when everything else was bypassed.
 
-Different layers catch different cases:
-- Entry validation catches most bugs
-- Business logic catches edge cases
-- Environment guards prevent context-specific dangers
-- Debug logging helps when other layers fail
+## The four layers
 
-## The Four Layers
+### Layer 1: entry-point validation
 
-### Layer 1: Entry Point Validation
-**Purpose:** Reject obviously invalid input at API boundary
+Reject clearly invalid input at the public boundary, with an error that names the bad value.
 
-```typescript
-function createProject(name: string, workingDirectory: string) {
-  if (!workingDirectory || workingDirectory.trim() === '') {
-    throw new Error('workingDirectory cannot be empty');
+```ts
+export function createWorkspace(root: string): Workspace {
+  if (root.trim() === "") {
+    throw new Error(`createWorkspace: root must not be empty (got ${JSON.stringify(root)})`);
   }
-  if (!existsSync(workingDirectory)) {
-    throw new Error(`workingDirectory does not exist: ${workingDirectory}`);
+  if (!fs.existsSync(root)) {
+    throw new Error(`createWorkspace: root does not exist: ${root}`);
   }
-  if (!statSync(workingDirectory).isDirectory()) {
-    throw new Error(`workingDirectory is not a directory: ${workingDirectory}`);
+  if (!fs.statSync(root).isDirectory()) {
+    throw new Error(`createWorkspace: root is not a directory: ${root}`);
   }
-  // ... proceed
+  // ...
 }
 ```
 
-### Layer 2: Business Logic Validation
-**Purpose:** Ensure data makes sense for this operation
+### Layer 2: business-logic validation
 
-```typescript
-function initializeWorkspace(projectDir: string, sessionId: string) {
-  if (!projectDir) {
-    throw new Error('projectDir required for workspace initialization');
+The function that performs the operation checks that the value makes sense for that operation, even though the entry point already checked.
+
+```ts
+function initRepository(dir: string): void {
+  if (!dir) {
+    throw new Error("initRepository: a target directory is required");
   }
-  // ... proceed
+  // ...
 }
 ```
 
-### Layer 3: Environment Guards
-**Purpose:** Prevent dangerous operations in specific contexts
+### Layer 3: environment guard
 
-```typescript
-async function gitInit(directory: string) {
-  // In tests, refuse git init outside temp directories
-  if (process.env.NODE_ENV === 'test') {
-    const normalized = normalize(resolve(directory));
-    const tmpDir = normalize(resolve(tmpdir()));
+Refuse a dangerous operation in a specific context. Compare normalised, resolved absolute paths, never raw strings.
 
-    if (!normalized.startsWith(tmpDir)) {
-      throw new Error(
-        `Refusing git init outside temp dir during tests: ${directory}`
-      );
-    }
+```ts
+function assertSafeUnderTest(dir: string): void {
+  if (process.env.NODE_ENV !== "test") return;
+  const target = fs.realpathSync(path.resolve(dir));
+  const tmp = fs.realpathSync(os.tmpdir());
+  const rel = path.relative(tmp, target);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    throw new Error(`refusing to write outside the temp directory during tests: ${target}`);
   }
-  // ... proceed
 }
 ```
 
-### Layer 4: Debug Instrumentation
-**Purpose:** Capture context for forensics
+### Layer 4: debug instrumentation
 
-```typescript
-async function gitInit(directory: string) {
-  const stack = new Error().stack;
-  logger.debug('About to git init', {
-    directory,
-    cwd: process.cwd(),
-    stack,
-  });
-  // ... proceed
-}
+Just before the operation, record what forensics will need: arguments, cwd, stack.
+
+```ts
+console.error("TRACE-INIT:", { dir, cwd: process.cwd(), stack: new Error().stack });
 ```
 
-## Applying the Pattern
+## How to apply it
 
-When you find a bug:
+1. **Trace the data flow:** where the bad value originates and where it is used.
+2. **List every checkpoint** the value passes between those two points.
+3. **Add a check at each layer:** entry, business logic, environment, debug.
+4. **Test each layer on its own.** Bypass layer 1 deliberately (call the inner function directly, or through a mock) and confirm that layer 2 still stops the value; do the same for the guard.
 
-1. **Trace the data flow** - Where does bad value originate? Where used?
-2. **Map all checkpoints** - List every point data passes through
-3. **Add validation at each layer** - Entry, business, environment, debug
-4. **Test each layer** - Try to bypass layer 1, verify layer 2 catches it
+## Worked example
 
-## Example from Session
+Scenario from `root-cause-tracing.md`: an empty directory string reaches a repository-initialisation call, which then runs in the source tree.
 
-Bug: Empty `projectDir` caused `git init` in source code
+Data flow:
 
-**Data flow:**
-1. Test setup → empty string
-2. `Project.create(name, '')`
-3. `WorkspaceManager.createWorkspace('')`
-4. `git init` runs in `process.cwd()`
+1. A test reads `fixtures.tempRoot` before setup, getting `""`.
+2. The test passes it to `createWorkspace(root)`.
+3. `createWorkspace` forwards it to `initRepository(dir)`.
+4. `initRepository` spawns `git init` with `cwd: ""`, which falls back to the process's current directory.
 
-**Four layers added:**
-- Layer 1: `Project.create()` validates not empty/exists/writable
-- Layer 2: `WorkspaceManager` validates projectDir not empty
-- Layer 3: `WorktreeManager` refuses git init outside tmpdir in tests
-- Layer 4: Stack trace logging before git init
+Fix at the source: the fixture accessor throws when read before setup. Then the layers:
 
-**Result:** All 1847 tests passed, bug impossible to reproduce
+- Layer 1 in `createWorkspace`: reject empty, missing or non-directory roots.
+- Layer 2 in `initRepository`: require a non-empty directory.
+- Layer 3 in `initRepository`: under tests, refuse any directory outside the system temp directory.
+- Layer 4 before `git init`: log directory, cwd and stack to standard error.
 
-## Key Insight
+## Why every layer
 
-All four layers were necessary. During testing, each layer caught bugs the others missed:
-- Different code paths bypassed entry validation
-- Mocks bypassed business logic checks
-- Edge cases on different platforms needed environment guards
-- Debug logging identified structural misuse
+In practice each layer earns its place, because each catches something the others miss: an alternative code path skips the entry check; a mock skips the business check; a platform-specific path edge case (symlinked temp folders, drive letters, case differences) is only caught by the environment guard; and the logging exposes structural misuse that no check was written for.
 
-**Don't stop at one validation point.** Add checks at every layer.
+## Rule
+
+Do not stop at one validation point. Fix at the source, then validate at every layer the data crosses.

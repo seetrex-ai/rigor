@@ -1,169 +1,77 @@
-# Root Cause Tracing
+# Root-cause tracing
 
-## Overview
+A failure often shows up deep inside execution, far from where the bad input entered: a version-control repository initialised in the wrong folder, a file written somewhere unexpected, a database opened at the wrong path. The reflex is to patch the line that fails. That treats the symptom; the bad value is still produced upstream and will hurt again elsewhere.
 
-Bugs often manifest deep in the call stack (git init in wrong directory, file created in wrong location, database opened with wrong path). Your instinct is to fix where the error appears, but that's treating a symptom.
+**Principle:** walk backwards through the callers until you reach the first place the bad value was introduced, and fix it there.
 
-**Core principle:** Trace backward through the call chain until you find the original trigger, then fix at the source.
+## When to use it
 
-## When to Use
+- The error occurs deep in the code, not at an entry point.
+- The stack trace is long.
+- It is not clear where the invalid value came from.
+- You need to know which test or which caller triggers the problem.
 
-```dot
-digraph when_to_use {
-    "Bug appears deep in stack?" [shape=diamond];
-    "Can trace backwards?" [shape=diamond];
-    "Fix at symptom point" [shape=box];
-    "Trace to original trigger" [shape=box];
-    "BETTER: Also add defense-in-depth" [shape=box];
+## Decision flow
 
-    "Bug appears deep in stack?" -> "Can trace backwards?" [label="yes"];
-    "Can trace backwards?" -> "Trace to original trigger" [label="yes"];
-    "Can trace backwards?" -> "Fix at symptom point" [label="no - dead end"];
-    "Trace to original trigger" -> "BETTER: Also add defense-in-depth";
-}
-```
+1. Can you go one level further up the call chain? Do it.
+2. At this level, ask: is this where the bad value originated? If not, go back to step 1.
+3. Found the origin: fix it there. Then consider checks at the intermediate layers (`defense-in-depth.md`).
+4. Only when the trail truly dead-ends (the value comes from outside anything you can see or change) is a fix at the symptom acceptable, and it is a fallback, not the goal. Say so when you report.
 
-**Use when:**
-- Error happens deep in execution (not at entry point)
-- Stack trace shows long call chain
-- Unclear where invalid data originated
-- Need to find which test/code triggers the problem
+## Process
 
-## The Tracing Process
+1. **Observe the symptom exactly.** The error text and where it shows: file, line, test name.
+2. **Find the immediate cause.** The line that directly produces the failure.
+3. **Ask who called it.** Write the call chain upward, one level per line.
+4. **Look at the actual values at each level**, not just the parameter names. Note how a degenerate value is interpreted downstream: an empty string passed as a working directory is often treated as "no directory given", and the operation silently runs in the process's current directory, which during tests is usually the source tree.
+5. **Keep going until the original trigger.** Typical finding: a test read a fixture value at module load time, before the per-test setup had filled it in, so it captured an empty default.
 
-### 1. Observe the Symptom
-```
-Error: git init failed in ~/project/packages/core
-```
+## When manual tracing stalls: instrument
 
-### 2. Find Immediate Cause
-**What code directly causes this?**
-```typescript
-await execFileAsync('git', ['init'], { cwd: projectDir });
-```
+Add a temporary debug line just before the suspicious operation that prints:
 
-### 3. Ask: What Called This?
-```typescript
-WorktreeManager.createSessionWorktree(projectDir, sessionId)
-  → called by Session.initializeWorkspace()
-  → called by Session.create()
-  → called by test at Project.create()
-```
+- the key arguments, with their real values (quote them so an empty string is visible);
+- the current working directory;
+- the relevant environment variables;
+- a stack trace captured without throwing. In JavaScript or TypeScript: `new Error().stack`. Other languages have an equivalent (Python `traceback.format_stack()`, for example).
 
-### 4. Keep Tracing Up
-**What value was passed?**
-- `projectDir = ''` (empty string!)
-- Empty string as `cwd` resolves to `process.cwd()`
-- That's the source code directory!
+Rules for the debug line:
 
-### 5. Find Original Trigger
-**Where did empty string come from?**
-```typescript
-const context = setupCoreTest(); // Returns { tempDir: '' }
-Project.create('name', context.tempDir); // Accessed before beforeEach!
-```
+- In tests, write straight to standard error (`console.error`, `sys.stderr`), not through the application's logger: the logger is often silenced during test runs.
+- Log **before** the risky operation, not after it fails; by then the context may be gone.
+- Start the line with a unique marker (for example `TRACE-WORKDIR:`) so you can run the suite capturing both output streams and filter for it (`... 2>&1 | grep TRACE-WORKDIR`).
+- Read the captured stacks for test file names and line numbers, and look for a pattern: always the same test, always the same argument value?
 
-## Adding Stack Traces
+Remove the debug line once the cause is fixed.
 
-When you can't trace manually, add instrumentation:
+## Unknown test creates an unwanted file
 
-```typescript
-// Before the problematic operation
-async function gitInit(directory: string) {
-  const stack = new Error().stack;
-  console.error('DEBUG git init:', {
-    directory,
-    cwd: process.cwd(),
-    nodeEnv: process.env.NODE_ENV,
-    stack,
-  });
-
-  await execFileAsync('git', ['init'], { cwd: directory });
-}
-```
-
-**Critical:** Use `console.error()` in tests (not logger - may not show)
-
-**Run and capture:**
-```bash
-npm test 2>&1 | grep 'DEBUG git init'
-```
-
-**Analyze stack traces:**
-- Look for test file names
-- Find the line number triggering the call
-- Identify the pattern (same test? same parameter?)
-
-## Finding Which Test Causes Pollution
-
-If something appears during tests but you don't know which test:
-
-Use the bisection script `find-polluter.sh` in this directory:
+If an artefact appears during a test run and you do not know which test creates it, use `find-polluter.sh` in this folder. It runs the test files one at a time, in sorted order, and stops at the first one after which the artefact exists. Delete the artefact first:
 
 ```bash
 bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
 ```
 
-Runs tests one-by-one, stops at first polluter. See script for usage.
+## Worked example
 
-## Real Example: Empty projectDir
+**Symptom:** after the test suite runs, a stray `.git` directory appears inside `packages/core/`, the source tree.
 
-**Symptom:** `.git` created in `packages/core/` (source code)
+**Trace:**
 
-**Trace chain:**
-1. `git init` runs in `process.cwd()` ← empty cwd parameter
-2. WorktreeManager called with empty projectDir
-3. Session.create() passed empty string
-4. Test accessed `context.tempDir` before beforeEach
-5. setupCoreTest() returns `{ tempDir: '' }` initially
+1. `initRepository(dir)` runs `git init` with `cwd: dir`. `dir` is `""`, so the child process inherits the current directory: `packages/core/`.
+2. `initRepository` is called by `Workspace.create(options)`, which passes `options.root` unchanged.
+3. `Workspace.create` is called by `createTestWorkspace(root)` in a test helper.
+4. `createTestWorkspace` is called from `sync.test.ts` with `fixtures.tempRoot`.
+5. `sync.test.ts` reads `fixtures.tempRoot` in a top-level `const`, at module load. The `beforeEach` that creates the temporary directory and sets `tempRoot` has not run yet, so the value is the initial `""`.
 
-**Root cause:** Top-level variable initialization accessing empty value
+**Root cause:** the test captured a fixture value before setup assigned it, and every layer below accepted the empty string.
 
-**Fix:** Made tempDir a getter that throws if accessed before beforeEach
+**Fix at the source:** move the read inside the test body, and make the fixture fail loudly if read too early: replace the plain field holding `""` with an accessor that throws `"tempRoot read before setup"` when the directory has not been created.
 
-**Also added defense-in-depth:**
-- Layer 1: Project.create() validates directory
-- Layer 2: WorkspaceManager validates not empty
-- Layer 3: NODE_ENV guard refuses git init outside tmpdir
-- Layer 4: Stack trace logging before git init
+**Layers added afterwards** (see `defense-in-depth.md`): an entry check in `Workspace.create` that rejects an empty or missing root; a check in `initRepository` that the directory exists; an environment guard that, under tests, refuses to initialise a repository outside the system temp directory; and a debug line before `git init` printing the directory, cwd and stack.
 
-## Key Principle
+Outcome: the trace led to the test file, the stray directory no longer appears, and the same mistake in another test now fails immediately with a clear message instead of writing into the source tree.
 
-```dot
-digraph principle {
-    "Found immediate cause" [shape=ellipse];
-    "Can trace one level up?" [shape=diamond];
-    "Trace backwards" [shape=box];
-    "Is this the source?" [shape=diamond];
-    "Fix at source" [shape=box];
-    "Add validation at each layer" [shape=box];
-    "Bug impossible" [shape=doublecircle];
-    "NEVER fix just the symptom" [shape=octagon, style=filled, fillcolor=red, fontcolor=white];
+## Rule
 
-    "Found immediate cause" -> "Can trace one level up?";
-    "Can trace one level up?" -> "Trace backwards" [label="yes"];
-    "Can trace one level up?" -> "NEVER fix just the symptom" [label="no"];
-    "Trace backwards" -> "Is this the source?";
-    "Is this the source?" -> "Trace backwards" [label="no - keeps going"];
-    "Is this the source?" -> "Fix at source" [label="yes"];
-    "Fix at source" -> "Add validation at each layer";
-    "Add validation at each layer" -> "Bug impossible";
-}
-```
-
-**NEVER fix just where the error appears.** Trace back to find the original trigger.
-
-## Stack Trace Tips
-
-**In tests:** Use `console.error()` not logger - logger may be suppressed
-**Before operation:** Log before the dangerous operation, not after it fails
-**Include context:** Directory, cwd, environment variables, timestamps
-**Capture stack:** `new Error().stack` shows complete call chain
-
-## Real-World Impact
-
-From debugging session (2025-10-03):
-- Found root cause through 5-level trace
-- Fixed at source (getter validation)
-- Added 4 layers of defense
-- 1847 tests passed, zero pollution
+Do not fix only where the error appears. Trace back to the trigger and fix it there.

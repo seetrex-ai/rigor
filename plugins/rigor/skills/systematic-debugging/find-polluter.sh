@@ -1,72 +1,94 @@
 #!/usr/bin/env bash
-# Bisection script to find which test creates unwanted files/state
-# Usage: ./find-polluter.sh <file_or_dir_to_check> <test_pattern>
-# Example: ./find-polluter.sh '.git' 'src/**/*.test.ts'
+# find-polluter.sh: find which test file creates an unwanted file or directory.
+#
+# Runs the matching test files one at a time, in sorted order (a linear scan,
+# not a bisection), and stops at the first file after which the artefact exists.
+#
+# Usage:   bash ./find-polluter.sh <artefact-path> '<test-glob>'
+# Example: bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
+#
+# <artefact-path> is relative to the current directory. Quote the glob so the
+# shell does not expand it. Run from the project root.
+#
+# Precondition: delete the artefact before running. If it already exists the
+# script stops without running any test (exit 2), because the scan could not
+# tell which file creates it.
+#
+# The test command defaults to `npm test`; override it with the environment
+# variable FIND_POLLUTER_TEST_CMD (split on spaces; the test file path is
+# appended as one argument), for example:
+#   FIND_POLLUTER_TEST_CMD='npx vitest run' bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
+#
+# Exit status:
+#   0  no polluter found
+#   1  polluter found, or wrong usage
+#   2  the artefact existed before the run, or no test file matched the glob
 
-set -e
+set -eu
 
-if [ $# -ne 2 ]; then
-  echo "Usage: $0 <file_to_check> <test_pattern>"
-  echo "Example: $0 '.git' 'src/**/*.test.ts'"
+if [ "$#" -ne 2 ]; then
+  echo "Usage:   $0 <artefact-path> '<test-glob>'" >&2
+  echo "Example: $0 '.git' 'src/**/*.test.ts'" >&2
   exit 1
 fi
 
-POLLUTION_CHECK="$1"
-TEST_PATTERN="$2"
+artefact=$1
+pattern=${2#./}
+# find -path cannot make '**/' match zero directories, so also try the pattern
+# with every '**/' removed: that finds files directly under the base folder.
+flat_pattern=${pattern//\*\*\//}
 
-echo "🔍 Searching for test that creates: $POLLUTION_CHECK"
-echo "Test pattern: $TEST_PATTERN"
-echo ""
-
-# Get list of test files (find . emits ./-prefixed paths, so accept the
-# pattern written with or without a leading ./)
-TEST_PATTERN="${TEST_PATTERN#./}"
-# find -path can't match '**/' against zero directory levels, so a pattern
-# like src/**/*.test.ts would skip src/top.test.ts; also try the pattern
-# with '**/' collapsed to cover files directly under the base directory.
-TEST_FILES=$(find . \( -path "./$TEST_PATTERN" -o -path "./${TEST_PATTERN//\*\*\//}" \) | sort -u)
-if [ -z "$TEST_FILES" ]; then
-  TOTAL=0
-else
-  TOTAL=$(printf '%s\n' "$TEST_FILES" | wc -l | tr -d ' ')
+read -r -a test_cmd <<< "${FIND_POLLUTER_TEST_CMD:-npm test}"
+if [ "${#test_cmd[@]}" -eq 0 ]; then
+  echo "Error: FIND_POLLUTER_TEST_CMD is set but empty." >&2
+  exit 1
 fi
 
-echo "Found $TOTAL test files"
-echo ""
+echo "Searching for the test that creates: $artefact"
+echo "Test pattern: $pattern"
+echo "Test command: ${test_cmd[*]} <file>"
+echo
 
-COUNT=0
-for TEST_FILE in $TEST_FILES; do
-  COUNT=$((COUNT + 1))
+if [ -e "$artefact" ] || [ -L "$artefact" ]; then
+  echo "Error: '$artefact' already exists before any test has run." >&2
+  echo "Delete it and run again; otherwise the polluter cannot be identified." >&2
+  exit 2
+fi
 
-  # Skip if pollution already exists
-  if [ -e "$POLLUTION_CHECK" ]; then
-    echo "⚠️  Pollution already exists before test $COUNT/$TOTAL"
-    echo "   Skipping: $TEST_FILE"
-    continue
-  fi
+files=()
+while IFS= read -r -d '' f; do
+  files+=("$f")
+done < <(find . -type f \( -path "./$pattern" -o -path "./$flat_pattern" \) -print0 | sort -z -u)
 
-  echo "[$COUNT/$TOTAL] Testing: $TEST_FILE"
+total=${#files[@]}
+echo "Found $total test file(s)."
+if [ "$total" -eq 0 ]; then
+  echo "Error: no test file matched './$pattern'. Check the glob and the current directory." >&2
+  exit 2
+fi
+echo
 
-  # Run the test
-  npm test "$TEST_FILE" > /dev/null 2>&1 || true
+i=0
+for file in "${files[@]}"; do
+  i=$((i + 1))
+  echo "[$i/$total] Running: $file"
+  "${test_cmd[@]}" "$file" < /dev/null > /dev/null 2>&1 || true
 
-  # Check if pollution appeared
-  if [ -e "$POLLUTION_CHECK" ]; then
-    echo ""
-    echo "🎯 FOUND POLLUTER!"
-    echo "   Test: $TEST_FILE"
-    echo "   Created: $POLLUTION_CHECK"
-    echo ""
-    echo "Pollution details:"
-    ls -la "$POLLUTION_CHECK"
-    echo ""
-    echo "To investigate:"
-    echo "  npm test $TEST_FILE    # Run just this test"
-    echo "  cat $TEST_FILE         # Review test code"
+  if [ -e "$artefact" ] || [ -L "$artefact" ]; then
+    echo
+    echo "POLLUTER FOUND"
+    echo "  Test file: $file"
+    echo "  Created:   $artefact"
+    echo
+    ls -la "$artefact"
+    echo
+    echo "Next steps:"
+    echo "  ${test_cmd[*]} '$file'    # run only this test"
+    echo "  cat '$file'               # read the test"
     exit 1
   fi
 done
 
-echo ""
-echo "✅ No polluter found - all tests clean!"
+echo
+echo "No polluter found: none of the $total test file(s) created '$artefact' when run alone."
 exit 0
