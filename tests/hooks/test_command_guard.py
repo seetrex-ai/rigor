@@ -2368,8 +2368,9 @@ class PowerShellTokenizer(Guard):
 
     def test_the_tokenizer_reading_is_made_where_the_script_runs(self):
         hidden = "Write-Output ${a\"}; Remove-Item -Recurse -Force Windows; Write-Output ${b\"}"
-        self.deny(5, f"pwsh -wd C:/ -c '{hidden}'", f"cd /c && pwsh -c '{hidden}'")
-        self.deny(5, f"Set-Location C:/; pwsh -c '{hidden}'", tool="PowerShell")
+        if os.name == "nt":  # C:/ and /c are the root only where paths are Windows paths
+            self.deny(5, f"pwsh -wd C:/ -c '{hidden}'", f"cd /c && pwsh -c '{hidden}'")
+            self.deny(5, f"Set-Location C:/; pwsh -c '{hidden}'", tool="PowerShell")
 
     def test_the_scripts_the_command_hands_on_are_read_after_its_tokenizer_reading(self):
         # only the reading of Windows PowerShell 5.1, made at the end of the call, reaches it
