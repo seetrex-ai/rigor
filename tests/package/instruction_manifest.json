@@ -24,9 +24,9 @@
   "plugins/rigor/skills/systematic-debugging/SKILL.md": "8955667e2bf166ef0d8acb5baa46cbcf0d3b3d0aeaf15534dc3d8e307b88ddb6",
   "plugins/rigor/skills/systematic-debugging/condition-based-waiting-example.ts": "93cb5c983d26c6f894461373e3b96feb332323ab3f905c8e3189b68f3abadcca",
   "plugins/rigor/skills/systematic-debugging/condition-based-waiting.md": "6373992e65a41f6fbd8c48bbedd2591f54b76bc03452bf43d01da9048a154d3b",
-  "plugins/rigor/skills/systematic-debugging/defense-in-depth.md": "46d3e3e852b45c3c1840ccd8531b721d8ad04a81af6fbea479f09a214ffefcc1",
-  "plugins/rigor/skills/systematic-debugging/find-polluter.sh": "c5fa8fc67051aeccf4622a8de4e9b920ea6961cac6c89ee7267355a66cb2e350",
-  "plugins/rigor/skills/systematic-debugging/root-cause-tracing.md": "29e56cdd46b4ed86e802fd089dc6436d91633a716c0cbc2379e9f0f9444cc5d3",
+  "plugins/rigor/skills/systematic-debugging/defense-in-depth.md": "faa2df27d12f306f7831356e1d01cfc997f8d93f95b2364e80d48d6a62d1e9c8",
+  "plugins/rigor/skills/systematic-debugging/find-polluter.sh": "55c88403e7e22122a393707e4cdab7867f888191dbb308fb63917572c2a87d40",
+  "plugins/rigor/skills/systematic-debugging/root-cause-tracing.md": "791a2f5b0f5bd2afc1839a86d7ede16bb6f91dc04b70b486b9780c22fd0c9bb7",
   "rules/optional/rigor-personal.example.md": "e2d5b8c64c27109fc233c4bcb91d26a791409828d4a3c665d9348517d434ce9c",
   "rules/rigor-agents.md": "e7a367fa695a1bb0729ec2ab9c05aac76fdcbcd3f4d7e8fb41970759b85e666c",
   "rules/rigor-core.md": "5017ff275690e82f33d708f6e08108e1f1d62aaa30e4ae02ffb6397efa2260e7"

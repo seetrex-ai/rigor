@@ -21,7 +21,7 @@ Reject clearly invalid input at the public boundary, with an error that names th
 
 ```ts
 export function createWorkspace(root: string): Workspace {
-  if (root.trim() === "") {
+  if (typeof root !== "string" || root.trim() === "") {
     throw new Error(`createWorkspace: root must not be empty (got ${JSON.stringify(root)})`);
   }
   if (!fs.existsSync(root)) {
@@ -54,7 +54,7 @@ function initRepository(dir: string): void {
 
 ### Layer 3: environment guard
 
-Refuse a dangerous operation in a specific context. Compare normalised, resolved absolute paths, never raw strings. The target may not exist yet (`git init` creates it), so resolve its nearest existing ancestor and append the rest.
+Refuse a dangerous operation in a specific context. Compare normalised, resolved absolute paths, never raw strings (`realpathSync.native` also expands Windows short names such as `RUNNER~1`). The target may not exist yet (`git init` creates it), so resolve its nearest existing ancestor and append the rest.
 
 ```ts
 function realTarget(dir: string): string {
@@ -64,15 +64,15 @@ function realTarget(dir: string): string {
     rest.unshift(path.basename(head));
     head = path.dirname(head);
   }
-  return path.join(fs.realpathSync(head), ...rest);
+  return path.join(fs.realpathSync.native(head), ...rest);
 }
 
 function assertSafeUnderTest(dir: string): void {
   if (process.env.NODE_ENV !== "test") return;
   const target = realTarget(dir);
-  const tmp = fs.realpathSync(os.tmpdir());
+  const tmp = fs.realpathSync.native(os.tmpdir());
   const rel = path.relative(tmp, target);
-  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+  if (rel === ".." || rel.startsWith(".." + path.sep) || path.isAbsolute(rel)) {
     throw new Error(`refusing to write outside the temp directory during tests: ${target}`);
   }
 }
@@ -102,7 +102,7 @@ Data flow:
 1. A test reads `fixtures.tempRoot` before setup, getting `""`.
 2. The test passes it to `createWorkspace(root)`.
 3. `createWorkspace` forwards it to `initRepository(dir)`.
-4. `initRepository` spawns `git init` with `cwd: ""`, which falls back to the process's current directory.
+4. `initRepository` runs `git -C "" init`, and git takes an empty `-C` as "stay in the current directory".
 
 Fix at the source: the fixture accessor throws when read before setup. Then the layers:
 

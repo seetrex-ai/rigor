@@ -23,7 +23,7 @@ A failure often shows up deep inside execution, far from where the bad input ent
 1. **Observe the symptom exactly.** The error text and where it shows: file, line, test name.
 2. **Find the immediate cause.** The line that directly produces the failure.
 3. **Ask who called it.** Write the call chain upward, one level per line.
-4. **Look at the actual values at each level**, not just the parameter names. Note how a degenerate value is interpreted downstream: an empty string passed as a working directory is often treated as "no directory given", and the operation silently runs in the process's current directory, which during tests is usually the source tree.
+4. **Look at the actual values at each level**, not just the parameter names. Note how a degenerate value is interpreted downstream: an empty string passed as a working directory is treated by some tools as "no directory given" (git's `-C ""`, for example), and the operation silently runs in the process's current directory, which during tests is usually the source tree. Other APIs reject it instead, so check what the one in the call chain does.
 5. **Keep going until the original trigger.** Typical finding: a test read a fixture value at module load time, before the per-test setup had filled it in, so it captured an empty default.
 
 ## When manual tracing stalls: instrument
@@ -59,7 +59,7 @@ bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
 
 **Trace:**
 
-1. `initRepository(dir)` runs `git init` with `cwd: dir`. `dir` is `""`, so the child process inherits the current directory: `packages/core/`.
+1. `initRepository(dir)` runs `git -C <dir> init`. `dir` is `""`, and git takes an empty `-C` as "stay in the current directory", so the repository is created in `packages/core/`.
 2. `initRepository` is called by `Workspace.create(options)`, which passes `options.root` unchanged.
 3. `Workspace.create` is called by `createTestWorkspace(root)` in a test helper.
 4. `createTestWorkspace` is called from `sync.test.ts` with `fixtures.tempRoot`.

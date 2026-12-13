@@ -15,7 +15,8 @@
 # tell which file creates it.
 #
 # The glob is matched with `find -path`, where `*` also crosses `/`:
-# 'src/*.test.ts' matches test files in subfolders of src too.
+# 'src/*.test.ts' matches test files in subfolders of src too. Only regular
+# files match.
 #
 # The test command defaults to `npm test`; override it with the environment
 # variable FIND_POLLUTER_TEST_CMD (split on spaces; the test file path is
@@ -23,11 +24,13 @@
 #   FIND_POLLUTER_TEST_CMD='npx vitest run' bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
 #
 # Exit status:
-#   0  every matching test file ran and none created the artefact
+#   0  no matching test file created the artefact, and at least one run of
+#      the test command succeeded (each run's exit status is printed)
 #   1  polluter found
 #   2  the scan could not run: wrong usage, an empty test command, the
 #      artefact existed before the run, no test file matched the glob, or the
-#      test command could not be started (exit status 126 or 127)
+#      test command could not be started (exit status 126 or 127), or every
+#      run failed, which usually means the command does not run one file
 
 set -eu
 
@@ -43,6 +46,7 @@ pattern=${2#./}
 # with every '**/' removed: that finds files directly under the base folder.
 flat_pattern=${pattern//\*\*\//}
 
+test_cmd=()
 read -r -a test_cmd <<< "${FIND_POLLUTER_TEST_CMD-npm test}"
 if [ "${#test_cmd[@]}" -eq 0 ]; then
   echo "Error: FIND_POLLUTER_TEST_CMD is set but empty." >&2
@@ -74,6 +78,7 @@ fi
 echo
 
 i=0
+passed=0
 for file in "${files[@]}"; do
   i=$((i + 1))
   echo "[$i/$total] Running: $file"
@@ -84,6 +89,8 @@ for file in "${files[@]}"; do
     echo "Error: the test command could not be started (exit status $status): ${test_cmd[*]}" >&2
     exit 2
   fi
+  echo "        exit status $status"
+  [ "$status" -eq 0 ] && passed=$((passed + 1))
 
   if [ -e "$artefact" ] || [ -L "$artefact" ]; then
     echo
@@ -99,6 +106,13 @@ for file in "${files[@]}"; do
     exit 1
   fi
 done
+
+if [ "$passed" -eq 0 ]; then
+  echo >&2
+  echo "Error: every one of the $total run(s) failed, so the scan proves nothing." >&2
+  echo "Check that '${test_cmd[*]} <file>' runs that single test file." >&2
+  exit 2
+fi
 
 echo
 echo "No polluter found: none of the $total test file(s) created '$artefact' when run alone."
