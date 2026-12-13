@@ -142,6 +142,6 @@ Maintainers keep an additional list of forbidden strings in a repository secret.
 
 ## License of contributions
 
-The repository is under the [MIT license](LICENSE). Contributions are accepted under that same license: what you submit is licensed to the project and to its users on the terms you received the project under (inbound = outbound). By opening a pull request you confirm that you wrote the contribution or otherwise have the right to submit it under that license.
+The repository is under the [Functional Source License, version 1.1, with the Apache License 2.0 as its future license](LICENSE) (FSL-1.1-ALv2). Contributions are accepted under that same license: what you submit is licensed to the project and to its users on the terms you received the project under (inbound = outbound). By opening a pull request you confirm that you wrote the contribution or otherwise have the right to submit it under that license.
 
-Material that comes from a third party (text, code, a skill adapted from another project) is accepted only if its license is compatible with MIT, and the pull request must record it in [`NOTICE`](NOTICE): which files, where they come from, and the license notice.
+Material that comes from a third party (text, code, a skill adapted from another project) is accepted only if its license allows redistributing it within a project under that license (a permissive license such as MIT, BSD or Apache 2.0 does, with its notice kept), and the pull request must record it in [`NOTICE`](NOTICE): which files, where they come from, and the license notice.

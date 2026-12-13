@@ -2,7 +2,7 @@
   <img src="docs/assets/banner.svg" width="100%" alt="rigor: a working method for Claude Code. Classify by risk, plan with an independent agent, build with tests, blind review with evidence, done when proven.">
 </h1>
 
-[![ci](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml?query=branch%3Amain) [![license: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE) [![version: 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)](rules/VERSION)
+[![ci](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/seetrex-ai/rigor/actions/workflows/ci.yml?query=branch%3Amain) [![license: FSL-1.1-ALv2](https://img.shields.io/badge/license-FSL--1.1--ALv2-blue)](LICENSE) [![version: 0.3.0](https://img.shields.io/badge/version-0.3.0-blue)](rules/VERSION)
 
 **rigor is a working method for Claude Code, packaged so that it installs in minutes.** It is for people who let a coding agent do real work and want that work planned, reviewed and proven in proportion to its risk, and not more.
 
@@ -444,4 +444,6 @@ Changes are proposed as pull requests from a fork, and a maintainer reviews each
 
 ## License and credits
 
-MIT; see [`LICENSE`](LICENSE). Some files of the skill `rigor:systematic-debugging` come from another open-source project under the MIT license; [`NOTICE`](NOTICE) says which ones and reproduces its notice.
+The Functional Source License, version 1.1, with the Apache License 2.0 as its future license (FSL-1.1-ALv2); see [`LICENSE`](LICENSE). You may use, copy, modify and redistribute rigor for any purpose except a competing use: making it available to others in a commercial product or service that substitutes for it or offers the same or substantially similar functionality. Internal use, non-commercial education and research, and professional services to someone who uses rigor under the license are expressly allowed. Two years after each version is made available, that version is also available under the Apache License 2.0. What was published before this change, the releases up to 0.3.x included, stays under the MIT license it was published under.
+
+Some files of the skill `rigor:systematic-debugging` come from another open-source project and stay under its MIT license; [`NOTICE`](NOTICE) says which ones and reproduces its notice.

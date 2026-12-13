@@ -27,4 +27,4 @@
 - [ ] Conventional commits in English; files are LF and UTF-8.
 - [ ] Documentation updated where what a user sees or types changes.
 - [ ] Third-party material, if any, is recorded in `NOTICE` with its license.
-- [ ] I have the right to submit this contribution, and I submit it under the MIT license of the repository.
+- [ ] I have the right to submit this contribution, and I submit it under the license of the repository (FSL-1.1-ALv2).

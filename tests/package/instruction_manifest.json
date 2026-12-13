@@ -4,7 +4,7 @@
   "CLAUDE.md": "b4a2f2257a6375d9c34029d922108d4ffbba8342bfbbd218984b8fc7a174c88f",
   "SECURITY.md": "4183f1fa55742ef49260dc8514bccf1970adf2383b53132cce7dcbb05ce7ff94",
   "docs/PROJECT_CLAUDE_TEMPLATE.md": "5432df7bd7cd3cb859d0723da4955ffc0e7284f98371514348e7377f7118b291",
-  "plugins/rigor/.claude-plugin/plugin.json": "31d8205c30dbfd5958111c0d78f649a785ee3c1e84bc8f4be0c01b9684b53dd9",
+  "plugins/rigor/.claude-plugin/plugin.json": "077914ef5dab24a3b8569f0911f7962675905207739b78e5a4bfe387b8c605b7",
   "plugins/rigor/agents/blind-reviewer.md": "ac2e6fbe03fcfd3c811555b2dc78954b4106b5ba94c4e9ca8f2b6328213fefc3",
   "plugins/rigor/agents/planner.md": "b57bd5601e06ae827c8b8d1db1d8b15dac837f612a670df292746cccef002400",
   "plugins/rigor/commands/close.md": "c5a648b09a7317aa85449cd79ae1c06e508d9372d238793b06b054e6289fe678",

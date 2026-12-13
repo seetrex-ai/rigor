@@ -4,6 +4,10 @@ What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how
 
 ## Unreleased
 
+**License**
+
+- The repository is now under the Functional Source License, version 1.1, with the Apache License 2.0 as its future license (FSL-1.1-ALv2), in place of the MIT license: any use is allowed except a competing commercial product or service, and each version also becomes available under the Apache License 2.0 two years after it is made available. What was published before this change, the releases up to 0.3.x included, stays under the MIT license. The files of the skill `rigor:systematic-debugging` that come from another project stay under its MIT license (`NOTICE`). The plugin's `plugin.json` names the new license, and the contribution terms in `CONTRIBUTING.md` and the pull request template follow it.
+
 **Plugin**
 
 - The command guard reads the script handed to a program that reads it again as it has its words, and as the text the program rebuilds from them, split again. These readings approximate each program's own parser; what they miss is listed in [`KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md). `eval` (also `builtin eval` and `eval --`), `cmd`, `powershell`, `pwsh` and `Invoke-Expression` join the words of their script with spaces, which can split a quoted word (`eval rm -rf "x /"` runs `rm -rf x /`); cmd also drops each `^`, a final one too (`.gi^t` and `.git^` are `.git`). Before, such a script was read only as the guard had its words, and `eval rm -rf "x /"` was allowed. An extra reading can only add a denial.
