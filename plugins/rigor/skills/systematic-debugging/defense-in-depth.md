@@ -30,6 +30,11 @@ export function createWorkspace(root: string): Workspace {
   if (!fs.statSync(root).isDirectory()) {
     throw new Error(`createWorkspace: root is not a directory: ${root}`);
   }
+  try {
+    fs.accessSync(root, fs.constants.W_OK);
+  } catch {
+    throw new Error(`createWorkspace: root is not writable: ${root}`);
+  }
   // ...
 }
 ```
@@ -49,12 +54,22 @@ function initRepository(dir: string): void {
 
 ### Layer 3: environment guard
 
-Refuse a dangerous operation in a specific context. Compare normalised, resolved absolute paths, never raw strings.
+Refuse a dangerous operation in a specific context. Compare normalised, resolved absolute paths, never raw strings. The target may not exist yet (`git init` creates it), so resolve its nearest existing ancestor and append the rest.
 
 ```ts
+function realTarget(dir: string): string {
+  let head = path.resolve(dir);
+  const rest: string[] = [];
+  while (!fs.existsSync(head) && path.dirname(head) !== head) {
+    rest.unshift(path.basename(head));
+    head = path.dirname(head);
+  }
+  return path.join(fs.realpathSync(head), ...rest);
+}
+
 function assertSafeUnderTest(dir: string): void {
   if (process.env.NODE_ENV !== "test") return;
-  const target = fs.realpathSync(path.resolve(dir));
+  const target = realTarget(dir);
   const tmp = fs.realpathSync(os.tmpdir());
   const rel = path.relative(tmp, target);
   if (rel.startsWith("..") || path.isAbsolute(rel)) {
@@ -91,8 +106,8 @@ Data flow:
 
 Fix at the source: the fixture accessor throws when read before setup. Then the layers:
 
-- Layer 1 in `createWorkspace`: reject empty, missing or non-directory roots.
-- Layer 2 in `initRepository`: require a non-empty directory.
+- Layer 1 in `createWorkspace`: reject empty, missing, non-directory or read-only roots.
+- Layer 2 in `initRepository`: reject an empty directory argument.
 - Layer 3 in `initRepository`: under tests, refuse any directory outside the system temp directory.
 - Layer 4 before `git init`: log directory, cwd and stack to standard error.
 

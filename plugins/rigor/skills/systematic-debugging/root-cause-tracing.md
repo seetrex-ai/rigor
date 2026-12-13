@@ -33,6 +33,7 @@ Add a temporary debug line just before the suspicious operation that prints:
 - the key arguments, with their real values (quote them so an empty string is visible);
 - the current working directory;
 - the relevant environment variables;
+- a timestamp, to order the events of several processes or runs;
 - a stack trace captured without throwing. In JavaScript or TypeScript: `new Error().stack`. Other languages have an equivalent (Python `traceback.format_stack()`, for example).
 
 Rules for the debug line:
@@ -68,7 +69,7 @@ bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
 
 **Fix at the source:** move the read inside the test body, and make the fixture fail loudly if read too early: replace the plain field holding `""` with an accessor that throws `"tempRoot read before setup"` when the directory has not been created.
 
-**Layers added afterwards** (see `defense-in-depth.md`): an entry check in `Workspace.create` that rejects an empty or missing root; a check in `initRepository` that the directory exists; an environment guard that, under tests, refuses to initialise a repository outside the system temp directory; and a debug line before `git init` printing the directory, cwd and stack.
+**Layers added afterwards** (see `defense-in-depth.md`): an entry check in `Workspace.create` that rejects an empty or missing root; a check in `initRepository` that rejects an empty directory argument; an environment guard that, under tests, refuses to initialise a repository outside the system temp directory; and a debug line before `git init` printing the directory, cwd and stack.
 
 Outcome: the trace led to the test file, the stray directory no longer appears, and the same mistake in another test now fails immediately with a clear message instead of writing into the source tree.
 

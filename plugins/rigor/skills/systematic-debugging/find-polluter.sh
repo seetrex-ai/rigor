@@ -14,22 +14,27 @@
 # script stops without running any test (exit 2), because the scan could not
 # tell which file creates it.
 #
+# The glob is matched with `find -path`, where `*` also crosses `/`:
+# 'src/*.test.ts' matches test files in subfolders of src too.
+#
 # The test command defaults to `npm test`; override it with the environment
 # variable FIND_POLLUTER_TEST_CMD (split on spaces; the test file path is
 # appended as one argument), for example:
 #   FIND_POLLUTER_TEST_CMD='npx vitest run' bash ./find-polluter.sh '.git' 'src/**/*.test.ts'
 #
 # Exit status:
-#   0  no polluter found
-#   1  polluter found, or wrong usage
-#   2  the artefact existed before the run, or no test file matched the glob
+#   0  every matching test file ran and none created the artefact
+#   1  polluter found
+#   2  the scan could not run: wrong usage, an empty test command, the
+#      artefact existed before the run, no test file matched the glob, or the
+#      test command could not be started (exit status 126 or 127)
 
 set -eu
 
 if [ "$#" -ne 2 ]; then
   echo "Usage:   $0 <artefact-path> '<test-glob>'" >&2
   echo "Example: $0 '.git' 'src/**/*.test.ts'" >&2
-  exit 1
+  exit 2
 fi
 
 artefact=$1
@@ -38,10 +43,10 @@ pattern=${2#./}
 # with every '**/' removed: that finds files directly under the base folder.
 flat_pattern=${pattern//\*\*\//}
 
-read -r -a test_cmd <<< "${FIND_POLLUTER_TEST_CMD:-npm test}"
+read -r -a test_cmd <<< "${FIND_POLLUTER_TEST_CMD-npm test}"
 if [ "${#test_cmd[@]}" -eq 0 ]; then
   echo "Error: FIND_POLLUTER_TEST_CMD is set but empty." >&2
-  exit 1
+  exit 2
 fi
 
 echo "Searching for the test that creates: $artefact"
@@ -72,7 +77,13 @@ i=0
 for file in "${files[@]}"; do
   i=$((i + 1))
   echo "[$i/$total] Running: $file"
-  "${test_cmd[@]}" "$file" < /dev/null > /dev/null 2>&1 || true
+  status=0
+  "${test_cmd[@]}" "$file" < /dev/null > /dev/null 2>&1 || status=$?
+  # A failing test is expected here; a command that cannot start is not.
+  if [ "$status" -eq 126 ] || [ "$status" -eq 127 ]; then
+    echo "Error: the test command could not be started (exit status $status): ${test_cmd[*]}" >&2
+    exit 2
+  fi
 
   if [ -e "$artefact" ] || [ -L "$artefact" ]; then
     echo
