@@ -510,6 +510,21 @@ class IntentTests(unittest.TestCase):
         for shown in re.findall(r"img\.shields\.io/badge/version-([^-)\s]+)-", readme):
             self.assertEqual(shown, versions["rules/VERSION"], "the version badge of README.md is stale")
 
+    def test_intent_license_declarations_agree(self):
+        # Decision: one license for the repository. LICENSE names it under
+        # "Abbreviation"; the plugin metadata and the README badge must name
+        # the same one, so that none of them is left behind by a change.
+        text = (ROOT / "LICENSE").read_text(encoding="utf-8")
+        found = re.search(r"^## Abbreviation\n\n(\S+)$", text, re.M)
+        self.assertIsNotNone(found, "LICENSE names no abbreviation")
+        license_id = found.group(1)
+        for name in PLUGIN_NAMES:
+            relative = "plugins/%s/.claude-plugin/plugin.json" % name
+            self.assertEqual(load_json(relative).get("license"), license_id, "%s names another license" % relative)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        badges = re.findall(r"img\.shields\.io/badge/license-(.+?)-blue", readme)
+        self.assertEqual([b.replace("--", "-") for b in badges], [license_id], "the license badge of README.md")
+
     def test_intent_catalog_pins_released_commit(self):
         # Decision: a released catalogue points every plugin at a git source
         # pinned to a tag (ref) and its commit (sha), so that changes merged
