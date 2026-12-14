@@ -197,7 +197,13 @@ as a switch and as one that takes the next word, and an empty word or `-` is pas
 `{branch}` or `:branch`, stand for any text, slashes included, and `{owner}`, `{repo}`,
 `:owner` and `:repo` for one segment: the word is asked when some text in their place makes
 it the path of an act, and at least one character of a word of that path is written as
-text. In a query given with `-F`, every placeholder `gh` fills makes the query unreadable.
+text. A `*` or a `?` is read as a pattern, its own text or any other, only where it is
+written without quotes and not escaped with a backslash: inside quotes it is the character
+itself, and a `?` there starts the query (`gh api "repos/$R/issues?labels=$L"` is allowed).
+A `[...]` is a pattern inside quotes too, as `curl` expands a range in a URL itself. The
+GitHub paths are read under `repos/OWNER/REPO/` and under `repositories/ID/`, the alias
+GitHub gives a repository by its number. In a query given with `-F`, every placeholder `gh`
+fills makes the query unreadable.
 The full list, with what stays allowed,
 is in [`docs/COMMAND_GUARD.md`](../../../docs/COMMAND_GUARD.md#pull-requests-merged-or-approved-are-asked).
 
@@ -252,6 +258,13 @@ What rule 9 asks in vain:
   an option, a query from a file among them, so the query is not read.
 - A word before the subcommand that holds an expansion: it is read both as a switch and as
   an option that takes the next word, so `gh $X pr merge 1` is asked whatever `$X` holds.
+- A `*`, a `?` or a `[...]` that the shell leaves as it is, read as a pattern, which may
+  stand for any text: one written without quotes with the PowerShell tool on Windows, where
+  PowerShell expands none for a program, or in the script of `cmd`, which expands none (`cmd
+  /c "gh api -X PUT repos/o/r/pulls/1/m?rge"`); one escaped with a backtick in PowerShell;
+  one inside quotes in a word that `cmd` or PowerShell is handed among several (`cmd /c gh
+  api -X PUT "repos/o/r/pulls/1/m?rge"`); and a `[...]` inside quotes, which only `curl`
+  expands (`gh api -X PUT "repos/o/r/pulls/1/m[e]rge"`).
 - `glab mr create --fill -- --auto-merge`, and any `--` right after an option written
   without `=`: the guard does not know which options of `glab mr create` take a value, so
   that `--` may be the value (`-t -- --auto-merge` has the title `--`) and does not end the
@@ -322,9 +335,11 @@ How the guard reads a command, for every rule:
 - **Brace expansion.** Bash expands `{a,b}` into several words before the command runs; the
   guard reads the word as written: `git reset {--hard,}`, `gh pr {merge,} 1`,
   `gh pr review 1 {--approve,}` pass. Only rule 9 reads a brace expansion: in an endpoint,
-  as a part that may be any text (`gh api -X PUT repos/o/r/pulls/1/{merge,}` is asked), and
-  in a word of `gh api` or `glab api` that is not the value of an option, as a sign that the
-  call may hold any option, which makes the query of a GraphQL call unreadable.
+  as a part that may be any text (`gh api -X PUT repos/o/r/pulls/1/{merge,}` is asked); in a
+  word of `gh` or `glab` before the subcommand, as a word that may be options, read both as
+  a switch and as an option that takes the next word (`gh {-R,o/r} pr merge 1` is asked);
+  and in a word of `gh api` or `glab api` that is not the value of an option, as a sign that
+  the call may hold any option, which makes the query of a GraphQL call unreadable.
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
   `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
@@ -647,8 +662,14 @@ Merges and approvals that rule 9 lets through:
   `repos/$X/issues` with `X='o/r/pulls/1/merge?'`, or `repos/o/r/issues/$X` with
   `X='../pulls/1/merge'` where the client or the server removes dot segments, pass.
 - A number of a pull request, a merge request or a review written as text with characters
-  other than digits and those of a `%` escape: such a number is not one, and
-  `repos/$R/pulls/branches/$X` is allowed.
+  other than digits and those of a `%` escape (`%` and the hex digits `a` to `f`), in an
+  endpoint that also holds an expansion or a placeholder: such a word is not read as a
+  number. GitHub reads a number by its leading digits (`pulls/1x` is pull request 1,
+  measured on api.github.com), so `gh api -X PUT "repos/$R/pulls/1x/merge"` passes. Reading
+  any segment as a number would ask for everyday reads such as
+  `gh api "repos/$R/pulls/comments/$ID"` (a review comment by its number), and
+  `repos/$R/pulls/branches/$X` is allowed. Written without an expansion
+  (`repos/o/r/pulls/1x/merge`), the path is read as it is, and any segment there is a number.
 - A URL or a query held in a file: `curl -K config`, `wget -i urls.txt`,
   `curl -d @q.json https://api.github.com/graphql`. The GraphQL endpoint is asked through
   a downloader only when the command itself names a mutation.
@@ -1061,3 +1082,15 @@ Differential runs recorded:
   placeholder makes the path of an act (how GitHub answers such a path was not measured). The 62 long hostile forms
   were all denied by rule 5 with the three versions; timed one at a time (best of three), the slowest took 0.31 s
   (0.18 s with 31a07de, 0.16 s before rule 9).
+  Measured again after the round-7 fixes (the `repositories/ID/` alias of GitHub, a `?` or a `*` inside quotes or
+  escaped with a backslash read as the character itself, braces read in linear time), against f0913e2 and against
+  b974028, with the hook imported and run in process: 7,384 distinct commands (every string of the test files of
+  f0913e2, of b974028 and of this version; 590 forms of the round-7 cases and of everyday reads with a query, each
+  bare and behind `sudo`, `bash -c`, `eval`, `cmd /c` and between two other commands; and every string that names
+  `gh`, `glab` or a downloader again behind `sudo`, `bash -c` and `eval`), with both tools, in the modes default and
+  bypassPermissions: 29,536 pairs. Against f0913e2: no decision became weaker. Against b974028: 1,592 pairs changed,
+  none at the same rank, each in both modes; counted once for each tool, 213 commands rose, each a `repositories/ID/`
+  path, and 583 fell, each a word whose `?` or `*` is inside quotes or escaped with a backslash, which the shell leaves as it is (the five everyday reads of the round
+  among them). 45 long hostile forms of nearly 99,000 characters (endpoints made of many expansions, placeholders,
+  patterns, quoted patterns and `repositories/$a/` parts, each before a deletion of a root) were all denied by rule 5;
+  in process, best of three, the slowest took 0.27 s (0.28 s with b974028).

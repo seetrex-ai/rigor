@@ -1566,7 +1566,10 @@ class Reparsing(Guard):
                                          ("gh api repos/o/", "{repo}"), ("curl ", "%x%"), ("curl x", "%x"),
                                          ("gh api repos/", "!x!/"), ("curl ", "repos/$a/"), ("curl ", "pulls/$N/"),
                                          ("gh api ", ":owner/"), ("curl ", "?"), ("curl ", "[a]"), ("gh api ", "{a,b}/"),
-                                         ("gh api repos/", "{"), ("curl ", "rep$x"))]
+                                         ("gh api repos/", "{"), ("curl ", "rep$x"), ("curl ", "{a"),
+                                         # quoted patterns, noted as the characters themselves
+                                         ("gh api repos/", '"?"'), ("curl ", "'*'/"), ("eval gh api ", '"m?" '),
+                                         ("gh api ", "repositories/$a/"))]
         for tool, prefix, unit, tail in hostile:
             command = prefix + unit * ((99000 - len(prefix) - len(tail)) // len(unit)) + tail
             best = 9.0
@@ -1846,7 +1849,9 @@ class PullRequests(Guard):
                        # --body takes the next word; FALSE in any case; -R takes the rest of its
                        # cluster as its value (-Ra is the repository "a")
                        "gh pr review 1 --body -a -c", "gh pr review 1 --approve=FALSE", "gh pr review -Ra 1",
-                       tool=tool)
+                       # -F takes the rest of its cluster as its value (-Fa is the file "a"), and
+                       # --body-file the next word
+                       "gh pr review 1 -Fa", "gh pr review 1 --body-file -a", tool=tool)
 
     def test_glab_merge_approve_and_auto_merge_are_asked(self):
         for tool in self.TOOLS:
@@ -1894,12 +1899,23 @@ class PullRequests(Guard):
                   "glab api projects/1/merge_requests/2/merge", "gh api --hostname h.example.com repos/o/r/pulls/1/merge",
                   "gh api 'repos/o/r/pulls/1/merge?x=a%2Fb%2Fc'", "gh api -- repos/o/r/pulls/1/merge",
                   # an option the guard does not know
-                  "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api -Z repos/o/r/pulls/1/merge")
+                  "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api -Z repos/o/r/pulls/1/merge",
+                  # a fragment after the path, with or without a trailing slash
+                  "gh api -X PUT 'repos/o/r/pulls/1/merge#x'", "gh api -X PUT 'repos/o/r/pulls/1/merge/#x'",
+                  "gh api 'repos/o/r/pulls/1/reviews#x'",
+                  # repositories/ID/, the alias GitHub gives a repository by its number
+                  "gh api -X PUT repositories/1296269/pulls/1/merge",
+                  "gh api repositories/1296269/pulls/1/reviews -f event=APPROVE",
+                  "gh api -X POST repositories/1296269/pulls/1/reviews/9/events -f event=APPROVE",
+                  "gh api repositories/1296269/merges -f base=main -f head=x",
+                  "gh api -X PUT /repositories/1296269/pulls/1/merge/?x=1")
     REST_ALLOWED = ("gh api repos/o/r/pulls/1", "gh api repos/o/r/pulls/1/files", "gh api repos/o/r/pulls",
                     "gh api repos/o/r/pulls/1/reviews/9/dismissals -X PUT -f message=x",
                     "gh api repos/o/r/pulls/1/reviews/9/comments", "gh api -X POST repos/o/r/issues/1/comments -f body=x",
                     "glab api projects/1/merge_requests/2/approvals", "glab api projects/1/merge_requests/2",
-                    "gh api repos/o/r/pulls/1/merged", "gh api repos/o/r/merges-x", "gh api repos/o/r/pulls/1/merge/x")
+                    "gh api repos/o/r/pulls/1/merged", "gh api repos/o/r/merges-x", "gh api repos/o/r/pulls/1/merge/x",
+                    "gh api repositories/1296269/pulls/1", "gh api repositories/1296269",
+                    "gh api repositories/1296269/pulls/1/files")
 
     def test_api_calls_to_the_merge_and_review_endpoints(self):
         for tool in self.TOOLS:
@@ -2004,7 +2020,16 @@ class PullRequests(Guard):
                       "glab api -X PUT 'projects/:id/merge_requests/1/:branch'",
                       # a final segment that is only an expansion may be merge (asked in vain when it is not)
                       "gh api -X PUT repos/o/r/pulls/1/$X", 'gh api "repos/$R/pulls/$N"', 'gh api "repos/$R"',
-                      'gh api "repos/$R/issues/$N"', 'curl "https://api.github.com/repos/$R"')
+                      'gh api "repos/$R/issues/$N"', 'curl "https://api.github.com/repos/$R"',
+                      # a trailing "/", and a query after it
+                      'gh api -X PUT "repos/$R/pulls/$N/merge/?x=1"', 'curl -X PUT "$PR_URL/merge/?x=1"',
+                      'gh api -X PUT "repos/$R/pulls/$N/merge/"', 'curl -X PUT "$PR_URL/merge/"',
+                      # a number written with the hex digits of a %-escape (a-f) is read as one
+                      'gh api -X PUT "repos/$R/pulls/1a/merge"',
+                      # repositories/ID/ in place of repos/OWNER/REPO/
+                      'gh api -X PUT "repositories/$ID/pulls/$N/merge"', 'gh api "repositories/$ID/pulls/$N/reviews"',
+                      'gh api -X POST "repositories/$ID/merges"',
+                      'curl -X PUT "https://api.github.com/repositories/$ID/pulls/$N/merge"')
     WILDCARD_ASKED_POWERSHELL = (
         'Invoke-RestMethod -Method Put "https://api.github.com/repos/$env:GITHUB_REPOSITORY/pulls/1/merge"',
         'irm "https://api.github.com/repos/$repo/pulls/$pr/merge" -Method Put',
@@ -2029,7 +2054,10 @@ class PullRequests(Guard):
                         # a placeholder ends before a character that is not a letter, a digit or "_"
                         "gh api -X PUT 'repos/o/:branch1/merge'",
                         # one path does not run on into the next
-                        'gh api "$X/repos/o/r/pulls/1/mergerepos/o/r/pulls/1/reviews"')
+                        'gh api "$X/repos/o/r/pulls/1/mergerepos/o/r/pulls/1/reviews"',
+                        # a word with letters other than a-f is not a number: reading any segment as
+                        # one would ask for a review comment read by its number
+                        'gh api "repos/$R/pulls/comments/$ID"')
 
     def test_an_endpoint_with_expansions_or_placeholders(self):
         for tool in self.TOOLS:
@@ -2044,6 +2072,43 @@ class PullRequests(Guard):
         # gh fills {repo} with the name of the repository, which may be "repo"
         self.ask_forge(API_ACT, "gh api -X POST '{repo}s/o/r/merges'")
 
+    # a "?" or a "*" is a pattern only where the shell expands it: written without quotes and
+    # not escaped. Bash leaves one inside quotes as it is, and so does PowerShell (which
+    # expands one written without quotes for a program on Linux and macOS). There a "?"
+    # starts the query of the URL. A [...] stays a pattern inside quotes: curl expands a
+    # range in a URL itself
+    QUOTED_ALLOWED = ('curl -s "https://api.github.com/repos/$R/commits?sha=$B"', 'gh api "repos/$R/issues?labels=$L"',
+                      "gh api \"repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH\" --jq '.[0].number'",
+                      'gh api -X PUT "repos/o/r/pulls/1/m?rge"', "gh api -X PUT 'repos/o/r/pulls/1/m*'",
+                      "gh api graphql -f query='query{viewer{login}}' '?Fquery=@q.graphql'")
+    QUOTED_ALLOWED_POWERSHELL = ('irm "https://api.github.com/repos/$repo/issues?labels=$label"',
+                                 'gh api "repos/$repo/pulls?head=${owner}:$branch"',
+                                 "gh api -X PUT 'repos/o/r/pulls/1/m?rge'")
+    PATTERN_ASKED = ("gh api -X PUT repos/o/r/pulls/1/m?rge", "gh api -X PUT repos/o/r/pulls/1/m*",
+                     "gh api -X PUT repos/o/r/pulls/1/m[e]rge", "gh api -X PUT 'repos/o/r/pulls/1/m[e]rge'",
+                     "curl -X PUT 'https://api.github.com/repos/o/r/pulls/1/merg[e-e]'",
+                     'gh api -X PUT "repos/$R/pulls/$N/merge?x=1"', "gh api 'repos/o/r/pulls/1/merge?x=a'",
+                     # eval reads its words again, without the quotes the shell removed
+                     'eval gh api -X PUT "repos/o/r/pulls/1/m?rge"', "bash -c 'gh api -X PUT repos/o/r/pulls/1/m?rge'",
+                     # the same text written once without quotes
+                     'gh api "repos/o/r/pulls/1/m?rge"; gh api repos/o/r/pulls/1/m?rge',
+                     'gh api repos/o/r/pulls/1/m?rge; gh api "repos/o/r/pulls/1/m?rge"',
+                     # found by the review rounds 4 and 5: still asked
+                     'X=-XPUT cmd //c "gh api repos/o/r/pulls/1/merge %X:~0%"')
+
+    def test_a_pattern_inside_quotes_is_the_character_itself(self):
+        self.allow(*self.QUOTED_ALLOWED)
+        self.allow(*self.QUOTED_ALLOWED_POWERSHELL, tool="PowerShell")
+        self.allow("gh api -X PUT repos/o/r/pulls/1/m\\?rge")
+        self.ask_forge(API_ACT, *self.PATTERN_ASKED)
+        # a backtick escape is not noted: the guard keeps one inside double quotes, where
+        # PowerShell drops it, and a script read again would hold it
+        self.ask_forge(API_ACT, "gh api -X PUT repos/o/r/pulls/1/m?rge", "gh api -X PUT 'repos/o/r/pulls/1/m[e]rge'",
+                       "gh api -X PUT repos/o/r/pulls/1/m`?rge", 'pwsh -c "gh api -X PUT repos/o/r/pulls/1/m`?rge"',
+                       tool="PowerShell")
+        # a pattern written without quotes may still be an option
+        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' ?Fquery=@q.graphql")
+
     def test_intent_no_call_to_an_act_endpoint_is_exempt(self):
         """INTENT: a call to a REST endpoint that merges or approves is asked whatever its
         method, its fields, its event and its options: the guard does not try to prove that
@@ -2054,7 +2119,8 @@ class PullRequests(Guard):
         b, 2026-12-13): reading a review or the merge state with gh api is asked in vain.
         EXPIRES IF: the guard reads a command as the shell that runs it does, expansions included."""
         endpoints = ("repos/o/r/pulls/1/merge", "repos/o/r/pulls/1/reviews", "repos/o/r/pulls/1/reviews/2/events",
-                     "repos/o/r/merges", "projects/1/merge_requests/2/merge", "projects/1/merge_requests/2/approve")
+                     "repos/o/r/merges", "projects/1/merge_requests/2/merge", "projects/1/merge_requests/2/approve",
+                     "repositories/1/pulls/1/merge")
         for endpoint in endpoints:
             for options in ("", "-X GET ", "--method=get ", "-X HEAD ", "-f event=COMMENT ", "-F event=REQUEST_CHANGES ",
                             "--paginate ", "--jq . ", "-i ", "-- "):
@@ -2073,6 +2139,15 @@ class PullRequests(Guard):
         # the word after an option before the subcommand is read both as its value and as the
         # subcommand: a branch named merge after a switch is asked in vain (documented)
         self.ask_forge(GH_MERGE, "gh pr --label merge list", "gh --help pr merge")
+        # a word before the subcommand that may be options: a brace expansion, a cmd variable,
+        # PowerShell's splatting
+        self.ask_forge(GH_MERGE, "gh {-R,o/r} pr merge 1")
+        self.ask_forge(GH_MERGE, "gh @a pr merge 1", tool="PowerShell")
+        self.ask_forge(GH_APPROVE, "gh @splat pr review 1 --approve", tool="PowerShell")
+        for tool in self.TOOLS:
+            self.ask_forge(GH_MERGE, "cmd /c gh %F% pr merge 1", tool=tool)
+            # -R takes the next word as its value, also when that word is merge
+            self.allow("gh pr -R merge view 1", tool=tool)
         for tool in self.TOOLS:
             self.allow("gh pr view merge", "gh -R o/r pr view merge", "gh pr --approve=false review 1",
                        "gh -X GET api repos/o/r/pulls/1/files", "gh -R o/r api repos/o/r/pulls", tool=tool)
@@ -2095,6 +2170,10 @@ class PullRequests(Guard):
                        "gh api graphql --input q.json", "gh api graphql -f query=$(cat q.graphql)", "gh api graphql",
                        # a field read from a file, and code run inside the query text
                        "gh api graphql -f query='query($b:String!){viewer{login}}' -F b=@body.txt",
+                       # a body from --input next to a query, and a field that begins with @ also with -f
+                       "gh api graphql -f query='{viewer{login}}' --input q.json",
+                       "glab api graphql -f query='{currentUser{username}}' --input m.json",
+                       "gh api graphql -f query='query{viewer{login}}' -f body=@file",
                        'gh api graphql -f query="mutation{$(cat m.txt)}"', 'gh api graphql -f query="query{`cat q`}"',
                        'gh api graphql -f query="query{${Q}}"', 'gh api graphql -f query="mutation{${M}}"',
                        # a special parameter of the shell, which gh never sees as written
@@ -2142,7 +2221,8 @@ class PullRequests(Guard):
     def test_downloaders_on_the_merge_and_review_endpoints_are_asked(self):
         self.ask_forge(API_ACT, "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
                        "curl -d '{\"event\":\"APPROVE\"}' https://ghe.example.com/api/v3/repos/o/r/pulls/1/reviews",
-                       "wget --method=PUT https://gitlab.example.com/api/v4/projects/1/merge_requests/2/merge")
+                       "wget --method=PUT https://gitlab.example.com/api/v4/projects/1/merge_requests/2/merge",
+                       "curl -X PUT https://api.github.com/repositories/1/pulls/1/merge")
         self.ask_forge(API_ACT, "irm -Method Put -Uri:https://gitlab.example.com/api/v4/projects/1/merge_requests/2/approve",
                        "Invoke-RestMethod https://api.github.com/repos/o/r/merges -Method Post", tool="PowerShell")
         self.ask_forge(GQL_ACT, "curl -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' "
@@ -2334,8 +2414,11 @@ class PullRequests(Guard):
         self.ask("gh pr list; git clean -fd", "glab mr view 1 && git stash drop")
 
     def test_intent_read_only_forge_commands_stay_allowed(self):
-        """INTENT: what only reads a pull request, or opens one, is never asked or denied, in
-        any permission mode and with either tool.
+        """INTENT: listing, viewing and checking pull requests, opening one, and reading them
+        through gh api on an endpoint that neither merges nor approves, are never asked or
+        denied, in any permission mode and with either tool. (A call to an endpoint of an act
+        that only reads it, such as the reviews of a pull request, is asked in vain: see
+        test_intent_no_call_to_an_act_endpoint_is_exempt.)
         CONTEXT: an agent lists, views and checks pull requests many times a session; a question
         there would teach the person to confirm without reading.
         EXPIRES IF: never, while rule 9 exists."""

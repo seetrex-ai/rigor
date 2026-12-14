@@ -333,22 +333,26 @@ GRAPHQL_ACT = "a GraphQL call may merge or approve a pull request or merge reque
 FALSE_VALUES = ("false", "0", "f")  # what a boolean option of gh and glab reads as false, in lower case
 # The API endpoints of an act ("act"), searched for in each word as it is written: one path
 # segment each ([^/\s?#]+), so that the cost of a search stays linear in the word. GitHub:
-# merge a pull request, submit a review (or the events of a pending one), merge a branch;
-# GitLab: merge or approve a merge request. And the GraphQL endpoint of either ("graphql").
+# merge a pull request, submit a review (or the events of a pending one), merge a branch,
+# each under repos/OWNER/REPO/ or under repositories/ID/, the alias GitHub gives a
+# repository by its number; GitLab: merge or approve a merge request. And the GraphQL
+# endpoint of either ("graphql").
+GITHUB_PREFIX = r"(?:^|/)(?:repos/[^/\s?#]+|repositories)/[^/\s?#]+/"
 ENDPOINTS = (
-    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/merge/?(?:[?#]|$)", re.I)),
-    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/reviews(?:/[^/\s?#]+/events)?/?"
-                       r"(?:[?#]|$)", re.I)),
-    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/merges/?(?:[?#]|$)", re.I)),
+    ("act", re.compile(GITHUB_PREFIX + r"pulls/[^/\s?#]+/merge/?(?:[?#]|$)", re.I)),
+    ("act", re.compile(GITHUB_PREFIX + r"pulls/[^/\s?#]+/reviews(?:/[^/\s?#]+/events)?/?(?:[?#]|$)", re.I)),
+    ("act", re.compile(GITHUB_PREFIX + r"merges/?(?:[?#]|$)", re.I)),
     ("act", re.compile(r"(?:^|/)projects/[^/\s?#]+/merge_requests/[^/\s?#]+/(?:merge|approve)/?(?:[?#]|$)",
                        re.I)),
     ("graphql", re.compile(r"(?:^|/)graphql/?(?:[?#]|$)", re.I)),
 )
 # The same endpoints of an act, segment by segment, for a word that holds an expansion (see
-# act_path): "seg" is any segment (an owner, a repository, a project), "num" a number (of a
-# pull request, a merge request or a review), any other part is a word of the path
-ACT_PATHS = (("repos", "seg", "seg", "pulls", "num", "merge"), ("repos", "seg", "seg", "pulls", "num", "reviews"),
-             ("repos", "seg", "seg", "pulls", "num", "reviews", "num", "events"), ("repos", "seg", "seg", "merges"),
+# act_path): "seg" is any segment (an owner, a repository, the number of a repository, a
+# project), "num" a number (of a pull request, a merge request or a review), any other part
+# is a word of the path
+ACT_PATHS = tuple(start + rest for start in (("repos", "seg", "seg"), ("repositories", "seg"))
+                  for rest in (("pulls", "num", "merge"), ("pulls", "num", "reviews"),
+                               ("pulls", "num", "reviews", "num", "events"), ("merges",))) + (
              ("projects", "seg", "merge_requests", "num", "merge"),
              ("projects", "seg", "merge_requests", "num", "approve"))
 NUMBER_CHARS = "0123456789%abcdef"  # what a number written as text may hold, in lower case (%31 is 1)
@@ -768,9 +772,13 @@ def split(cmd, ps=False, tokenizer=False):
     or a @" here-string is part of the word, with the quotes of its own code. An unclosed one, which PowerShell does
     not parse, is read as without braces (an empty one, which it does not parse either, gives
     the same word read either way).
+
+    Each "?" and "*" that a quote or an escape kept from the shell's patterns is noted for
+    rule 9 (see note_literal): the word holds that character itself.
     """
     quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    literal = []  # the positions in cur of a "?" or a "*" inside quotes or escaped
     # every ${ from this index on is unclosed: no } that a backtick does not escape follows it
     # (the scan from any later ${ meets the same pairs of escapes, as it starts after a "{")
     no_brace = len(cmd) + 1
@@ -885,14 +893,17 @@ def split(cmd, ps=False, tokenizer=False):
         if cur is not None and glue is not None:
             if glue:
                 glue[-1] += cur
+                note_literal(glue[-1], ())  # what the word held before is not known here
         elif cur is not None and redir != ">":
             if cur == "{" and toks and not redir:  # a block starts a new command: f() { ...; }
                 toks, ins, sep = [], [], ";"
             if not (toks or ins):
                 out.append((sep, toks, ins, len(stack)))
             (ins if redir else toks).append(cur)
+            note_literal(cur, literal)
         if cur is not None:
             cur, redir, glue = None, "", None
+        del literal[:]
 
     def flush(following):
         nonlocal toks, ins, sep, redir
@@ -926,9 +937,11 @@ def split(cmd, ps=False, tokenizer=False):
                 sep = ";"
             if target is not None:
                 cur, glue = "", target
+                del literal[:]
                 if target and target[-1].endswith("$") and len(out) == first + 1 and not out[first][2] \
                         and [t.lower() for t in out[first][1]] in PWD_COMMANDS:
                     target[-1] += "PWD"  # $(pwd) and `pwd`: the working directory
+                    note_literal(target[-1], ())
 
     while i < len(cmd):
         c, two = cmd[i], cmd[i:i + 2]
@@ -951,6 +964,8 @@ def split(cmd, ps=False, tokenizer=False):
                 i = j
             else:
                 cur += c
+                if c in "?*":
+                    literal.append(len(cur) - 1)
         elif quoting.get(c, c) in ("'", '"'):
             quote, cur = quoting.get(c, c), cur or ""
         elif tokenizer and (two == "$$" or (two == "@$" and cur is None)):
@@ -983,6 +998,11 @@ def split(cmd, ps=False, tokenizer=False):
             i = cmd.index("\n", i)
         elif c == ("`" if ps else "\\") and i + 1 < len(cmd):  # escaped character: literal
             cur = (cur or "") + cmd[i + 1]
+            # a backslash of the shell: a backtick of PowerShell is not noted, as the guard
+            # keeps one inside double quotes (see the escapes above) where PowerShell drops it,
+            # so that a script read again may hold an escape that PowerShell no longer gives
+            if cmd[i + 1] in "?*" and not ps:
+                literal.append(len(cur) - 1)
             i += 1
         elif ps and two == "<#":  # block comment
             i = cmd.find("#>", i + 2) + 2
@@ -1013,6 +1033,7 @@ def split(cmd, ps=False, tokenizer=False):
             kind = "$(" if cur and cur.endswith("$") else "<(" if redir == "<" and cur is None else "("
             if kind == "<(":
                 cur, redir = PROCSUB, ""
+                del literal[:]
             enter(kind, "(")
         elif c == ")":
             leave()
@@ -1023,6 +1044,7 @@ def split(cmd, ps=False, tokenizer=False):
                 end()
             m = REDIRECTION.match(cmd, i)
             cur, redir = None, "<" if m.group() == "<" else ">"  # the next token is the target
+            del literal[:]
             i = m.end()
             continue
         else:
@@ -1463,15 +1485,39 @@ def check_api(word, rest, held=False):
 def endpoint_kind(token):
     """What the word names: "act" for an endpoint of an act, as written (ENDPOINTS) or once
     its expansions are replaced (act_path); "graphql" for the GraphQL endpoint; "" for none.
-    Worked out once for each word in a call."""
+    Worked out once for each word in a call, and again when what is known of its "?" and
+    "*" changes (see note_literal)."""
     memo = CALL.setdefault("endpoints", {})
-    kind = memo.get(token)
+    key = (token, literal_marks(token))
+    kind = memo.get(key)
     if kind is None:
         kind = next((k for k, pattern in ENDPOINTS if pattern.search(token)), "")
         if kind != "act" and WILD_CHARS.search(token) and act_path(token):
             kind = "act"
-        memo[token] = kind
+        memo[key] = kind
     return kind
+
+
+def note_literal(word, marks):
+    """Note which "?" and "*" of a word the shell, cmd or PowerShell leaves as they are:
+    marks, the positions of those written inside quotes or escaped (split notes every word it
+    gives), or none for a word whose quotes are not known (a word handed on among several to
+    eval, cmd or PowerShell, which read it again; a word joined to a substitution). Bash
+    replaces a pattern written without quotes by the names of the files it matches, and
+    PowerShell does so for a program on Linux and macOS; a quoted or escaped one is the
+    character itself. The same text may be several words of one call: a position counts as
+    the character itself only when it does so in every word of that text noted so far, so
+    that a word written once in quotes and once without is read as a pattern."""
+    if "?" in word or "*" in word:
+        known, kept = CALL.setdefault("literal", {}), frozenset(marks)
+        before = known.get(word)
+        known[word] = kept if before is None else before & kept
+
+
+def literal_marks(word):
+    """The positions of the "?" and "*" of a word that stay as they are (see note_literal):
+    none for a word no reading noted."""
+    return CALL.get("literal", {}).get(word, frozenset())
 
 
 def word_parts(word):
@@ -1484,9 +1530,12 @@ def word_parts(word):
     ${...}, $(...), a special parameter ($@, $1...), a bare $ (what a substitution leaves in
     the word, see split), `...`, a cmd variable %...% or !...!, {branch} and :branch, a brace
     expansion ({a,b}, {1..3}), a tilde at the start of the word (~, ~-, ~user) and @name at the start
-    (PowerShell's splatting). A pattern: *, ?, [...]. Linear in the word: each search for the
-    next character of a kind starts where the last one of that kind ended."""
-    i, n, ahead = 0, len(word), {}
+    (PowerShell's splatting). A pattern: *, ?, [...], except a "*" or a "?" that a quote or an
+    escape kept as it is (see note_literal): that one stays as it is. A [...] is a pattern
+    even inside quotes, as the URL globbing of curl reads a range in it. Linear in the word:
+    each search for the next character of a kind starts where the last one of that kind
+    ended."""
+    i, n, ahead, kept = 0, len(word), {}, literal_marks(word)
 
     def following(text, at):
         k = ahead.get(text, -2)
@@ -1527,9 +1576,12 @@ def word_parts(word):
                 kind = "c"
         elif c == "{":
             k = following("}", i + 1)
-            if k > 0 and (word[i + 1:k] in PLACEHOLDER_NAMES or 0 <= following(",", i + 1) < k
+            # the text inside, when it is short enough to be a placeholder: a longer one is
+            # not copied, so that many { before one } stay linear
+            inside = word[i + 1:k] if 0 < k <= i + 7 else ""
+            if k > 0 and (inside in PLACEHOLDER_NAMES or 0 <= following(",", i + 1) < k
                           or 0 <= following("..", i + 1) < k):
-                j, kind = k + 1, "s" if word[i + 1:k] in ("owner", "repo") else "w"
+                j, kind = k + 1, "s" if inside in ("owner", "repo") else "w"
             else:
                 kind = "c"
         elif c == ":" and any(word.startswith(p, i + 1) and placeholder_ends(word, i + 1 + len(p))
@@ -1537,7 +1589,7 @@ def word_parts(word):
             j = i + 1 + next(len(p) for p in PLACEHOLDER_NAMES if word.startswith(p, i + 1))
             kind = "w" if word.startswith("branch", i + 1) else "s"
         elif c in "*?":
-            kind = "g"
+            kind = "c" if i in kept else "g"
         elif c == "[":
             k = following("]", i + 1)
             if k > 0:
@@ -2273,6 +2325,9 @@ def script_readings(word, script, sub, base, level, first=False):
         if not kept and CALL.get("resplit", 0) + len(text) > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
             continue
+        if kind == "words":
+            for w in script:  # the program reads them again: their quotes are not known (see note_literal)
+                note_literal(w, ())
         commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
         made[key] = min(level, made.get(key, level))
         if kept:
