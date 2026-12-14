@@ -2,7 +2,7 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
-## Unreleased
+## 0.4.0
 
 **License**
 
