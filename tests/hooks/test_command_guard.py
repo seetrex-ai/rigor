@@ -2093,7 +2093,10 @@ class PullRequests(Guard):
                      'eval gh api -X PUT "repos/o/r/pulls/1/m?rge"', "bash -c 'gh api -X PUT repos/o/r/pulls/1/m?rge'",
                      'gh api "repos/o/r/pulls/1/m?rge"; gh api repos/o/r/pulls/1/m?rge',
                      # found by the review rounds 4 and 5: still asked
-                     'X=-XPUT cmd //c "gh api repos/o/r/pulls/1/merge %X:~0%"')
+                     'X=-XPUT cmd //c "gh api repos/o/r/pulls/1/merge %X:~0%"',
+                     # the repositories alias of merges and of review events, through act_path
+                     "gh api -X POST repositories/1/merge?",
+                     "gh api -X POST repositories/1/pulls/1/reviews/2/event? -f event=APPROVE")
     # found by the review round 7: Windows PowerShell 5.1, pwsh handing the script to cmd, and
     # $PSNativeCommandArgumentPassing='Legacy' drop the inner double quotes of a script they
     # hand to bash, which then globs the "?" into a real endpoint

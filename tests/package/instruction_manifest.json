@@ -9,7 +9,7 @@
   "plugins/rigor/agents/planner.md": "b57bd5601e06ae827c8b8d1db1d8b15dac837f612a670df292746cccef002400",
   "plugins/rigor/commands/close.md": "c5a648b09a7317aa85449cd79ae1c06e508d9372d238793b06b054e6289fe678",
   "plugins/rigor/commands/resume.md": "3e7daa53ecd8b6849bad4fba639b726a49fc1405ae5f92180a9065d4091aebed",
-  "plugins/rigor/hooks/KNOWN_GAPS.md": "d96692397415b1c31f4fe4ad6c97276c4eb41bc0f399bc84c270de93c07117b2",
+  "plugins/rigor/hooks/KNOWN_GAPS.md": "f7b2737c14c2deddee6dc3837a676a749ca1d7ef3fde69228e1d77cf66ad1f17",
   "plugins/rigor/hooks/agent_caps.py": "3ba2acecc87689b227d2ee82cc0178cfd3bbc699e6781aa97d5264265dba6983",
   "plugins/rigor/hooks/command_guard.py": "ea0b7092750686ed76d132e103bdc14185b584844adf09104e378d2a89199d33",
   "plugins/rigor/hooks/continuity_reinject.py": "2f6dd50b7fe8c901c12f8de189ac14497d3b6274e1652d38cd3a685d7d43d993",

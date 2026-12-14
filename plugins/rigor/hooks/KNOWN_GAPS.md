@@ -261,8 +261,9 @@ What rule 9 asks in vain:
   expansion is asked: `curl -s "https://api.github.com/repos/$R/commits?sha=$B"`, `gh api
   "repos/$R/issues?labels=$L"`, `gh api
   "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH"`, and with
-  PowerShell `irm "https://api.github.com/repos/$repo/issues?labels=$label"`. A quoted `?`
-  can still reach a shell that globs it: Windows PowerShell 5.1, and `cmd`, drop the inner
+  PowerShell `irm "https://api.github.com/repos/$repo/issues?labels=$label"`. A query whose
+  value ends in a word of an act path is asked too, with no expansion at all: `gh api
+  'repos/o/r/commits?path=src/merges'`. A quoted `?` can still reach a shell that globs it: Windows PowerShell 5.1, and `cmd`, drop the inner
   double quotes of a script they hand to bash, so `bash -c 'gh api -X PUT
   "repos/o/r/pulls/1/m?rge"'` with the PowerShell tool runs a merge when a file
   `repos/o/r/pulls/1/merge` exists under the working directory. The same reading asks
