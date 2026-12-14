@@ -20,6 +20,12 @@ Rules (numbers appear in every reason):
      (-EncodedCommand), a PowerShell deletion given its parameters by splatting
      (Remove-Item @p), or the analysis itself failed): the person is asked to confirm,
      as for rule 2.
+  9. merging or approving a pull request or a merge request, or turning on its
+     auto-merge: gh pr merge, gh pr review --approve, glab mr merge / accept / approve,
+     glab mr create --auto-merge, and gh api, glab api or a downloader on an endpoint that
+     merges or approves (a GraphQL call when it names such a mutation or its query cannot
+     be read): the person is asked to confirm, as for rule 2. Precedence: a denial, then
+     rule 8, then rule 9, then rule 2.
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
 It catches common accidents and obvious hostile commands. It is not a sandbox.
@@ -59,6 +65,7 @@ import time
 
 SHELLS = ("bash", "sh", "zsh", "dash", "ksh", "mksh", "ash", "fish")
 DOWNLOADERS = ("curl", "wget", "iwr", "irm", "invoke-webrequest", "invoke-restmethod")
+FORGES = ("gh", "glab")  # the command line tools of GitHub and GitLab (rule 9)
 EVALUATORS = ("iex", "invoke-expression")
 # interpreter options whose value is the next token (so that it is not read as the script)
 INTERPRETERS = {"shell": ("--rcfile", "--init-file"),  # and -o/-O, also clustered: see runs()
@@ -310,12 +317,57 @@ SPLATTED = "it gives a deletion its parameters by splatting"
 FAILED = "the guard failed while reading it"
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
+# Rule 9: a command that merges or approves a pull request or a merge request, or turns on
+# its auto-merge. The person is asked in the modes of ASK_MODES and the command is denied
+# in any other, as for rule 2. The act, as the reason names it:
+FORGE_ASK = ("command_guard rule 9 ({act}). The guard does not look at the pull request or merge request: "
+             "check what it merges, its review and its checks before you confirm.")
+GH_MERGE = "gh pr merge merges a pull request or turns on its auto-merge"
+GH_APPROVE = "gh pr review --approve approves a pull request"
+GLAB_MERGE = "glab mr merge merges a merge request or turns on its auto-merge"  # glab mr accept too
+GLAB_APPROVE = "glab mr approve approves a merge request"
+GLAB_AUTO_MERGE = "glab mr create --auto-merge turns on auto-merge"
+API_ACT = "an API call merges or approves a pull request or merge request"
+GRAPHQL_ACT = "a GraphQL call may merge or approve a pull request or merge request"
+FALSE_VALUES = ("false", "0", "f")  # what a boolean option of gh and glab reads as false, in lower case
+# The API endpoints that merge or approve, searched for in each word: one path segment
+# each ([^/\s?#]+), so that the cost of a search stays linear in the word. GitHub: merge
+# a pull request, submit a review (or the events of a pending one), merge a branch;
+# GitLab: merge or approve a merge request; the GraphQL endpoint of either.
+ENDPOINTS = (
+    ("merge", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/merge/?(?:[?#]|$)", re.I)),
+    ("review", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/reviews(?:/[^/\s?#]+/events)?/?"
+                          r"(?:[?#]|$)", re.I)),
+    ("repo-merge", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/merges/?(?:[?#]|$)", re.I)),
+    ("merge", re.compile(r"(?:^|/)projects/[^/\s?#]+/merge_requests/[^/\s?#]+/(?:merge|approve)/?(?:[?#]|$)",
+                         re.I)),
+    ("graphql", re.compile(r"(?:^|/)graphql/?(?:[?#]|$)", re.I)),
+)
+# GraphQL mutations that merge, approve or enqueue a pull request or merge request, or merge
+# a branch: searched for in the text of the command, with the case GraphQL gives them
+MUTATIONS = re.compile(r"(?<![\w$])(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|"
+                       r"addPullRequestReview|submitPullRequestReview|mergeBranch|mergeRequestAccept)(?!\w)")
+GQL_DOCUMENT = re.compile(r"\s*(?:\{|query\b|mutation\b|subscription\b|fragment\b|#)")  # a GraphQL document, as written
+# in a GraphQL query given as text: what a shell or PowerShell may still replace
+GQL_OPAQUE = re.compile(r"`|\$\(|\$\{")
+# the options of gh api and glab api: short letters that take a value, the one short switch,
+# long options that take a value, long switches
+API_SHORT = {"gh": "XFfHqpt", "glab": "XFfH"}
+API_SWITCH = "i"
+API_LONG = ("--method", "--field", "--raw-field", "--form", "--header", "--input", "--hostname", "--jq",
+            "--template", "--preview", "--cache")
+API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp")
+METHODS = ("-X", "--method")
+FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
 # so far ("reread"), the characters of scripts read so far ("resplit"), the readings
 # made so far ("made", and "made_first" for those earlier versions made: see script_readings),
 # and the PowerShell text left to read as its tokenizer bounds it ("tokenized"), the texts
-# left so far ("tokenized_made") and the characters of those read ("tokenized_chars")
+# left so far ("tokenized_made") and the characters of those read ("tokenized_chars"); for
+# rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
+# what each word names among ENDPOINTS ("endpoints") and whether the command names a
+# mutation of MUTATIONS ("mutations")
 CALL = {}
 
 
@@ -463,10 +515,12 @@ def deny(rule, advice):
 
 def confirm():
     """Answer for a command that could not be analysed (rule 8) or, when it could, for the
-    discarding git command found by check_git: "ask" in a permission mode where a prompt
-    or a denial follows, "deny" in any other. Called once the analysis is over, so that a
-    denial anywhere in the command comes first. Rule 8 comes before rule 2: its question
-    covers the whole command."""
+    merge or approval found by check_forge or check_endpoint (rule 9) or the discarding git
+    command found by check_git (rule 2): "ask" in a permission mode where a prompt or a
+    denial follows, "deny" in any other. Called once the analysis is over, so that a denial
+    anywhere in the command comes first. Rule 8 comes before rule 9, and rule 9 before rule
+    2: the question of rule 8 covers the whole command, and a merge or an approval acts on
+    a shared repository, beyond the work tree."""
     mode = (CALL.get("data") or {}).get("permission_mode")
     asked = isinstance(mode, str) and mode in ASK_MODES
     if CALL.get("unanalysed"):
@@ -474,6 +528,11 @@ def confirm():
         if asked:
             decide("ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}")
         deny(rule, UNASKED_ADVICE)
+    act = CALL.get("forge")
+    if act:
+        if asked:
+            decide("ask", "9", FORGE_ASK.format(act=act))
+        deny(f"9 ({act})", UNASKED_ADVICE)
     sub = CALL["ask"]
     loses = LOSES.get(sub, LOSES_CHANGES)
     if asked:
@@ -1137,6 +1196,206 @@ def check_git(args):
              "what they report, or ask the user.")
 
 
+def ask_forge(act):
+    """Record the merge or approval found (rule 9): the person is asked once the analysis
+    is over (see confirm). The first one found is the one named. The analysis goes on."""
+    CALL.setdefault("forge", act)
+
+
+def forge_words(args):
+    """The positional words of a gh or glab command line, as (index, word in lower case):
+    every word after "--", and before it every word that is not an option, the value of
+    -R and --repo skipped (gh -R o/r pr merge, gh pr -R o/r merge)."""
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            out += [(k, args[k].lower()) for k in range(i + 1, len(args))]
+            break
+        if a in ("-R", "--repo"):
+            i += 2
+            continue
+        if not a.startswith("-") or a == "-":
+            out.append((i, a.lower()))
+        i += 1
+    return out
+
+
+def flag_on(value):
+    """Whether a boolean option given a value (--approve=false, -a=0) is on."""
+    return value.lower() not in FALSE_VALUES
+
+
+def review_approves(args):
+    """Whether gh pr review is given --approve (or -a), before any "--": --approve=v and
+    -a=v approve unless v is false; in a cluster of short options -b, -F and -R take the
+    rest of the cluster or the next word as their value (-ba is a body "a"), and --body,
+    --body-file and --repo the next word when it is not glued with "="."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            option, eq, value = a.partition("=")
+            option = option.lower()
+            if option == "--approve" and (not eq or flag_on(value)):
+                return True
+            if option in ("--body", "--body-file", "--repo") and not eq:
+                i += 1
+        elif a.startswith("-"):
+            for k in range(1, len(a)):
+                ch = a[k]
+                if ch == "a":
+                    if a[k + 1:k + 2] != "=" or flag_on(a[k + 2:]):
+                        return True
+                    break  # -a=false: the rest of the cluster is its value
+                if ch in "bFR":
+                    i += 1 if k == len(a) - 1 else 0
+                    break
+    return False
+
+
+def auto_merge(args):
+    """Whether glab mr create is given --auto-merge, not set to false, before any "--"."""
+    for a in args:
+        if a == "--":
+            break
+        option, eq, value = a.partition("=")
+        if option.lower() == "--auto-merge" and (not eq or flag_on(value)):
+            return True
+    return False
+
+
+def check_forge(word, args):
+    """Rule 9 for gh and glab: merging or approving a pull request or a merge request, or
+    turning on its auto-merge, through the tool's own command or through its api command."""
+    words = forge_words(args)
+    first = words[0][1] if words else ""
+    second = words[1][1] if len(words) > 1 else ""
+    if first == "api":
+        check_api(word, args[words[0][0] + 1:])
+    elif word == "gh" and first == "pr":
+        if second == "merge":  # any option, --disable-auto included
+            ask_forge(GH_MERGE)
+        elif second == "review" and review_approves(args[words[1][0] + 1:]):
+            ask_forge(GH_APPROVE)
+    elif word == "glab" and first == "mr":
+        if second in ("merge", "accept"):
+            ask_forge(GLAB_MERGE)
+        elif second == "approve":
+            ask_forge(GLAB_APPROVE)
+        elif second == "create" and auto_merge(args[words[1][0] + 1:]):
+            ask_forge(GLAB_AUTO_MERGE)
+
+
+def api_fields(word, rest):
+    """What the options of gh api or glab api say: (the methods given, the fields given,
+    whether a body is read from --input, clear). clear is false when an option is not one
+    the guard knows, which could take the next word or change the method."""
+    methods, fields, has_input, clear = [], [], False, True
+    takes, i = API_SHORT.get(word, ""), 0
+    while i < len(rest):
+        a = rest[i]
+        i += 1
+        if a == "--":
+            break
+        if a.startswith("--"):
+            option, eq, value = a.partition("=")
+            if option not in API_LONG:
+                clear = clear and option in API_SWITCHES
+                continue
+            if not eq:
+                value = rest[i] if i < len(rest) else ""
+                i += 1
+        elif a.startswith("-") and len(a) > 1:
+            option = ""
+            for k in range(1, len(a)):
+                if a[k] in takes:  # the rest of the cluster (after an "=") or the next word is its value
+                    option, value = "-" + a[k], a[k + 1:]
+                    if value:
+                        value = value[1:] if value.startswith("=") else value
+                    else:
+                        value = rest[i] if i < len(rest) else ""
+                        i += 1
+                    break
+                clear = clear and a[k] in API_SWITCH
+            if not option:
+                continue
+        else:
+            continue
+        if option in METHODS:
+            methods.append(value)
+        elif option in FIELDS:
+            fields.append(value)
+        elif option == "--input":
+            has_input = True
+    return methods, fields, has_input, clear
+
+
+def check_api(word, rest):
+    """Rule 9 for gh api and glab api. Every word that is not an option, values included,
+    may be the endpoint. A REST endpoint that merges or approves is asked unless the call is
+    provably a GET (both tools send a GET unless a method, a field or --input is given); a
+    review is not asked either when its fields give it an event, plainly written, that is
+    not APPROVE. The GraphQL endpoint is asked when the command names a mutation that merges
+    or approves, or when its query cannot be read (from a file, from --input, or not
+    written as a GraphQL document)."""
+    kinds = {endpoint_kind(a) for a in rest if not a.startswith("-")}
+    if not kinds - {""}:
+        return
+    methods, fields, has_input, clear = api_fields(word, rest)
+    get = clear and (all(m.lower() == "get" for m in methods) if methods else not (fields or has_input))
+    if kinds & {"merge", "repo-merge"} and not get:
+        ask_forge(API_ACT)
+    if "review" in kinds and not get:
+        events = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "event"]
+        plain = all(not re.search(r"[$`%]", v) and not v.startswith("@") for v in events)
+        if has_input or not events or not plain or any(v.lower() == "approve" for v in events):
+            ask_forge(API_ACT)
+    if "graphql" in kinds:
+        queries = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "query"]
+        opaque = has_input or not queries or any(f.partition("=")[2].startswith("@") for f in fields) or any(
+            not GQL_DOCUMENT.match(q) or GQL_OPAQUE.search(q) for q in queries)
+        if opaque or mutations():
+            ask_forge(GRAPHQL_ACT)
+
+
+def endpoint_kind(token):
+    """What the word names among ENDPOINTS: "merge", "review", "repo-merge", "graphql", or ""
+    for none. Worked out once for each word in a call."""
+    memo = CALL.setdefault("endpoints", {})
+    kind = memo.get(token)
+    if kind is None:
+        kind = next((k for k, pattern in ENDPOINTS if pattern.search(token)), "")
+        memo[token] = kind
+    return kind
+
+
+def mutations():
+    """Whether the text of the command names a GraphQL mutation of MUTATIONS, also once the
+    characters that quote or escape in a shell, cmd or PowerShell are dropped from it
+    (merge"Pull"Request). Worked out once in a call."""
+    found = CALL.get("mutations")
+    if found is None:
+        text = str(CALL.get("subject") or "")
+        found = bool(MUTATIONS.search(text) or MUTATIONS.search(re.sub(r"[\^`\\'\"]", "", text)))
+        CALL["mutations"] = found
+    return found
+
+
+def check_endpoint(args):
+    """Rule 9 for a downloader (curl, wget, Invoke-WebRequest...): a word that names an
+    endpoint that merges or approves is asked, whatever the method (the guard does not
+    work out the method of each tool); the GraphQL endpoint only when the command names a
+    mutation that merges or approves."""
+    for a in args:
+        kind = endpoint_kind(a)
+        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and mutations()):
+            ask_forge(API_ACT if kind != "graphql" else GRAPHQL_ACT)
+
+
 def braced(m, cwd):
     """What bad_target reads for a ${...} expansion of HOME, USERPROFILE or PWD: the
     directory itself or a path above it, unless the expansion is one of the two forms of
@@ -1337,7 +1596,7 @@ def interpreter(word):
 
 # the command words the analysis looks at ("$" is what is left of $(...) as the command word)
 RULED = frozenset(("git", "eval", "trap", "cmd", "$", "popd", "pop-location") + SHELLS + tuple(INTERPRETERS) + EVALUATORS
-                  + DOWNLOADERS + SOURCERS + READERS + REMOVERS + CHDIR)
+                  + DOWNLOADERS + SOURCERS + READERS + REMOVERS + CHDIR + FORGES)
 
 
 def ps_option(word):
@@ -1782,9 +2041,15 @@ def run(commands, cwd, base, level, ps, first=False):
                 moves.add(("", base))
                 continue  # another reading, of a command no rule looks at
             if found:  # another reading: these tokens are read again
-                CALL["reread"] = CALL.get("reread", 0) + len(toks) - start
-                if CALL["reread"] > MAX_REREAD:
+                # The readings of gh and glab have a budget of their own, so that they take
+                # nothing from the budget the readings of the other commands had before rule 9.
+                budget = "reread_forges" if word in FORGES else "reread"
+                CALL[budget] = CALL.get(budget, 0) + len(toks) - start
+                if CALL[budget] > MAX_REREAD:
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
+                    if word in FORGES:
+                        moves.add(("", base))  # as a reading of a command no rule looks at
+                        continue
                     break
             args = toks[start + 1:]
             piped = fed and (word in EVALUATORS or ("stdin", "") in interpreter_runs(word, args, ps))
@@ -1867,6 +2132,10 @@ def run(commands, cwd, base, level, ps, first=False):
                         run(nested_commands, cwd, here, level + 1, sub, nested_first)
             if word == "git":
                 check_git(args)
+            if word in FORGES:
+                check_forge(word, args)
+            if word in DOWNLOADERS:
+                check_endpoint(args)
             if word in REMOVERS:
                 check_remove(word, args, base, cwd, ps)
             if word in READERS and any(secret(a) for a in ins + [a for a in args if not a.startswith("-")]):
@@ -1949,7 +2218,7 @@ def entry():
             main()  # a denial leaves from inside, through sys.exit
         except Exception:
             pass  # fails open, except that a confirmation already found is still asked for
-        if CALL.get("unanalysed") or CALL.get("ask"):
+        if CALL.get("unanalysed") or CALL.get("ask") or CALL.get("forge"):
             confirm()
     except Exception:
         pass

@@ -43,6 +43,23 @@ def git_bash_form(path):
 LOSES = ("(reset|checkout|restore|switch) discards uncommitted changes, if there are any"
          "|clean deletes untracked files, if there are any|stash drop deletes a stash")
 
+# The answers of rule 9 (merging or approving a pull request or a merge request), with the act
+# they name as a regular expression.
+FORGE_ASK = (r"^command_guard rule 9 \(({act})\)\. The guard does not look at the pull request or merge request: "
+             r"check what it merges, its review and its checks before you confirm\.$")
+FORGE_DENY = (r"^Blocked by command_guard rule 9 \(({act})\)\. In this permission mode nobody is asked to confirm "
+              r"it, so the guard denies it\. The person can run it themselves \(in Claude Code: a prompt line "
+              r"starting with `!`\)\.$")
+GH_MERGE = re.escape("gh pr merge merges a pull request or turns on its auto-merge")
+GH_APPROVE = re.escape("gh pr review --approve approves a pull request")
+GLAB_MERGE = re.escape("glab mr merge merges a merge request or turns on its auto-merge")
+GLAB_APPROVE = re.escape("glab mr approve approves a merge request")
+GLAB_AUTO = re.escape("glab mr create --auto-merge turns on auto-merge")
+API_ACT = re.escape("an API call merges or approves a pull request or merge request")
+GQL_ACT = re.escape("a GraphQL call may merge or approve a pull request or merge request")
+GQL_NAMED = API_ACT + "|" + GQL_ACT  # a GraphQL mutation the guard recognizes: either act
+ANY_ACT = "|".join((GH_MERGE, GH_APPROVE, GLAB_MERGE, GLAB_APPROVE, GLAB_AUTO, API_ACT, GQL_ACT))
+
 
 class Guard(unittest.TestCase):
     def shell(self, command, cwd=CWD, tool="Bash", env=ENV, **extra):
@@ -106,6 +123,59 @@ class Guard(unittest.TestCase):
                                     "a prompt line starting with `!`).")
             self.assertEqual((spec["permissionDecision"], spec["permissionDecisionReason"]), expected, mode)
             self.assertTrue(expected[1].isascii() and len(expected[1]) < 400, expected[1])
+
+    def answer(self, command, mode="default", tool="Bash"):
+        """(decision, reason) of entry() for one command in this permission mode (None: the
+        field is missing); ("", "") when the command is allowed."""
+        rc, out = self.call_entry(command, mode=mode, tool=tool) if mode is not None else \
+            self.call_entry_without_mode(command, tool)
+        self.assertEqual(rc, 0, command)
+        if not out:
+            return "", ""
+        self.assertEqual(list(json.loads(out)), ["hookSpecificOutput"], command)
+        spec = json.loads(out)["hookSpecificOutput"]
+        self.assertEqual(set(spec), {"hookEventName", "permissionDecision", "permissionDecisionReason"}, command)
+        self.assertEqual(spec["hookEventName"], "PreToolUse", command)
+        return spec["permissionDecision"], spec["permissionDecisionReason"]
+
+    def call_entry_without_mode(self, command, tool="Bash"):
+        import io
+        from unittest import mock
+        raw = json.dumps({"tool_name": tool, "tool_input": {"command": command}, "cwd": CWD}).encode("utf-8")
+        stdin, out = mock.Mock(buffer=io.BytesIO(raw)), io.StringIO()
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        with mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", out), \
+                mock.patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": ENV["CLAUDE_CONFIG_DIR"]}), \
+                self.assertRaises(SystemExit) as raised:
+            command_guard.entry()
+        return raised.exception.code, out.getvalue()
+
+    def ask_forge(self, act, *commands, tool="Bash", cwd=CWD):
+        """The answer of rule 9 to a command that merges or approves a pull request or a merge
+        request, in the hook as it runs: the person confirms. `act` is a regular expression
+        for the act the reason names."""
+        for c in commands:
+            rc, out = self.shell(c, cwd, tool)
+            self.assertEqual(rc, 0, c)
+            self.assertTrue(out, f"expected ask (rule 9): {c}")
+            self.assertEqual(list(json.loads(out)), ["hookSpecificOutput"], c)
+            spec = json.loads(out)["hookSpecificOutput"]
+            self.assertEqual(set(spec), {"hookEventName", "permissionDecision", "permissionDecisionReason"}, c)
+            self.assertEqual((spec["hookEventName"], spec["permissionDecision"]), ("PreToolUse", "ask"), (tool, c))
+            reason = spec["permissionDecisionReason"]
+            self.assertRegex(reason, FORGE_ASK.format(act=act), (tool, c))
+            self.assertTrue(reason.isascii() and len(reason) < 400, reason)
+            self.assertNotIn("founder", reason)
+
+    def deny_forge(self, act, *commands, tool="Bash", modes=("bypassPermissions", "futureMode", None)):
+        """Where nobody is asked, rule 9 denies, as rules 2 and 8 do."""
+        for c in commands:
+            for mode in modes:
+                decision, reason = self.answer(c, mode=mode, tool=tool)
+                self.assertEqual(decision, "deny", (mode, tool, c))
+                self.assertRegex(reason, FORGE_DENY.format(act=act), (mode, tool, c))
+                self.assertTrue(reason.isascii() and len(reason) < 400, reason)
 
     def call_entry(self, command, mode="default", tool="Bash"):
         """entry() of the imported hook on one Bash command: (exit code, what it printed)."""
@@ -287,6 +357,13 @@ class Parsing(Guard):
                     "reading it). In this permission mode nobody is asked"), broken)
         with mock.patch.object(command_guard, "name", side_effect=RecursionError()):
             self.assertIn("rule 8", self.call_entry("git status")[1])
+        # rule 9 too: a merge whose analysis failed is asked as a command that was not analysed
+        with mock.patch.object(command_guard, "check_forge", side_effect=IndexError("bug")):
+            for tool in ("Bash", "PowerShell"):
+                rc, out = self.call_entry("gh pr merge 1", tool=tool)
+                spec = json.loads(out)["hookSpecificOutput"]
+                self.assertEqual((rc, spec["permissionDecision"], spec["permissionDecisionReason"]),
+                                 (0, "ask", reason), tool)
         # a denial found before the failure is still a denial
         with mock.patch.object(command_guard, "check_remove", side_effect=RuntimeError("bug")):
             self.assertIn("Blocked by command_guard rule 3", self.call_entry("git push -f; rm -rf x")[1])
@@ -770,7 +847,7 @@ class Parsing(Guard):
     def test_many_readings_are_fast(self):
         # the analysis itself on 99 000 characters that are nothing but options with a value
         for unit in ("sudo -u git ", "-u git ", "xargs -I rm ", "sudo -u eval ", "eval sudo -u eval ", "timeout -s rm ",
-                     "sudo -u a b;", "-- ", "sudo -- "):
+                     "sudo -u a b;", "-- ", "sudo -- ", "sudo -u gh ", "-u gh "):
             command, best = ("sudo " + unit * (99000 // len(unit) + 1))[:99000], 9.0
             for _ in range(3):
                 started = time.perf_counter()
@@ -1443,6 +1520,12 @@ class Reparsing(Guard):
         units += [("eval eval eval eval rm -rf \"'a b'\" ", "x "), ("cmd /r cmd /c rd /s /q 'a b' ", "x^ "),
                   ("eval eval rm -rf \"'a b'\" 'c d' ", "x "), ("pwsh -c pwsh -c Remove-Item -Recurse -Force 'a b' ", "x "),
                   ("iex iex Remove-Item -Recurse -Force 'a b' ", "x "), ("cmd /c --% --% rd /s /q ", "--% ")]
+        # rule 9: forge commands, their options, endpoints and GraphQL mutations, read again behind wrappers
+        units += [("", "gh pr merge "), ("", "sudo -u gh "), ("gh ", "-R a "), ("gh api ", "-iX "),
+                  ("gh api repos/o/r/pulls/1/reviews ", "-f event=APPROVE "), ("curl ", "repos/"),
+                  ("glab api ", "projects/"), ("gh api graphql -f query=", "mutation{mergePullRequest} "),
+                  ("curl https://x/graphql -d ", "mergePullRequest "), ("", "eval 'gh pr merge' "),
+                  ("", "pwsh -c 'gh api -X PUT repos/a/b/pulls/1/merge' ")]
         for prefix, unit in units:
             for tool in ("Bash", "PowerShell"):
                 command, best = (prefix + unit * (99000 // len(unit) + 1))[:99000], 9.0
@@ -1700,6 +1783,277 @@ class GitRules(Guard):
                    "git config user.name x", "git clean -n", "git commit -F msg.txt",
                    'git commit -uno -m "wip"', "git commit -unormal -m wip", "git commit -Snokey -m wip",
                    "git merge --squash feature")
+
+
+class PullRequests(Guard):
+    """Rule 9: merging or approving a pull request or a merge request is asked."""
+
+    TOOLS = ("Bash", "PowerShell")
+    UNASKED_MODES = ("bypassPermissions", "futureMode", None)
+
+    def test_gh_pr_merge_is_asked_with_any_options(self):
+        merges = ("gh pr merge", "gh pr merge 1", "gh pr merge 7 --squash --auto -d", "gh pr merge --merge 1",
+                  "gh pr merge --rebase --delete-branch", "gh pr merge --auto", "gh pr merge --disable-auto 1",
+                  "gh pr merge -R o/r 1", "gh pr merge 1 --repo o/r", "gh -R o/r pr merge 1",
+                  "gh --repo o/r pr merge 1", "gh --repo=o/r pr merge 1", "gh pr -R o/r merge 1",
+                  "gh.exe pr merge 1")
+        for tool in self.TOOLS:
+            self.ask_forge(GH_MERGE, *merges, tool=tool)
+        self.ask_forge(GH_MERGE, "/usr/bin/gh pr merge 1", "sudo gh pr merge 1", "timeout 60 gh pr merge 1")
+        self.ask_forge(GH_MERGE, '& "C:\\Program Files\\GitHub CLI\\gh.exe" pr merge 1', tool="PowerShell")
+
+    def test_gh_pr_review_that_approves_is_asked(self):
+        approves = ("gh pr review --approve", "gh pr review -a", "gh pr review 12 -a", "gh pr review -a 12",
+                    "gh pr review -ab LGTM", "gh pr review -ca", "gh pr review --approve=true",
+                    "gh pr review --approve=1", "gh pr review -a=true", "gh pr review -R o/r -a",
+                    "gh -R o/r pr review 12 --approve", 'gh pr review 12 --approve --body "ok"')
+        for tool in self.TOOLS:
+            self.ask_forge(GH_APPROVE, *approves, tool=tool)
+
+    def test_gh_pr_review_that_does_not_approve_is_allowed(self):
+        for tool in self.TOOLS:
+            self.allow("gh pr review -c -b x", "gh pr review -r -b x", "gh pr review --approve=false",
+                       "gh pr review -a=false", "gh pr review -a=0", "gh pr review --approve=0",
+                       "gh pr review --approve=f", "gh pr review -ba", "gh pr review -- -a",
+                       "gh pr review 12 --comment --body 'approve later'", tool=tool)
+
+    def test_glab_merge_approve_and_auto_merge_are_asked(self):
+        for tool in self.TOOLS:
+            self.ask_forge(GLAB_MERGE, "glab mr merge 1", "glab mr accept 1", "glab mr merge 1 --squash -y",
+                           "glab mr merge --auto-merge=false 1", "glab -R g/p mr merge 1",
+                           "glab mr merge -R g/p 1", tool=tool)
+            self.ask_forge(GLAB_APPROVE, "glab mr approve 1", "glab mr approve 1 --sha abc", "glab mr approve",
+                           tool=tool)
+            self.ask_forge(GLAB_AUTO, "glab mr create --auto-merge", "glab mr create --fill --auto-merge -y",
+                           tool=tool)
+            self.allow("glab mr create --auto-merge=false", "glab mr create --fill -y", "glab mr revoke 1",
+                       "glab mr unapprove 1", "glab mr update 1 --title x", tool=tool)
+
+    REST_ASKED = ("gh api -X PUT repos/o/r/pulls/1/merge",
+                  "gh api repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash",
+                  "gh api --method PUT /repos/o/r/pulls/1/merge?x=1",
+                  "gh api -iXPUT repos/o/r/pulls/1/merge",
+                  "gh api repos/o/r/pulls/1/reviews -f event=APPROVE",
+                  "gh api repos/o/r/pulls/1/reviews -f event=approve",
+                  "gh api repos/o/r/pulls/1/reviews --input body.json",
+                  "gh api repos/o/r/pulls/1/reviews -F event=@e.txt",
+                  "gh api repos/o/r/pulls/1/reviews -f body=x",
+                  "gh api -X POST repos/o/r/pulls/1/reviews/9/events -f event=APPROVE",
+                  "gh api repos/o/r/merges -f base=main -f head=x",
+                  "glab api -X PUT projects/1/merge_requests/2/merge",
+                  "glab api projects/g%2Fp/merge_requests/2/approve -f sha=x",
+                  "glab api projects/1/merge_requests/2/merge -F auto_merge=true")
+    REST_ALLOWED = ("gh api repos/o/r/pulls/1/merge",
+                    "gh api -X GET repos/o/r/pulls/1/merge",
+                    "gh api repos/o/r/pulls/1/reviews",
+                    "gh api repos/o/r/pulls/1/reviews -f event=COMMENT -f body=x",
+                    "gh api repos/o/r/pulls/1/reviews -f event=REQUEST_CHANGES",
+                    "gh api repos/o/r/pulls/1",
+                    "gh api repos/o/r/pulls/1/reviews/9/dismissals -X PUT -f message=x",
+                    "glab api projects/1/merge_requests/2/merge",
+                    "glab api projects/1/merge_requests/2/approvals")
+
+    def test_api_calls_to_the_merge_and_review_endpoints(self):
+        # gh api and glab api send GET unless told otherwise or given a field (then POST)
+        self.ask_forge(API_ACT, *self.REST_ASKED)
+        self.allow(*self.REST_ALLOWED)
+
+    MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "addPullRequestReview",
+                 "submitPullRequestReview", "mergeBranch")
+
+    def test_graphql_calls_that_may_merge_or_approve_are_asked(self):
+        for mutation in self.MUTATIONS:
+            self.ask_forge(GQL_NAMED, f"gh api graphql -f query='mutation{{{mutation}(input:{{}}){{clientMutationId}}}}'",
+                           f"gh api graphql -f query='mutation M {{ {mutation}(input: $i) {{ clientMutationId }} }}' "
+                           "-F i=x")
+        self.ask_forge(GQL_NAMED, "glab api graphql -f query='mutation{mergeRequestAccept(input:{projectPath:\"g/p\","
+                                  "iid:\"2\",sha:\"x\"}){errors}}'",
+                       'cmd /c "gh api graphql -f query=mutation{merge^PullRequest(input:{})}"')
+        # a query the guard cannot read may hold any mutation
+        self.ask_forge(GQL_ACT, "gh api graphql -F query=@q.graphql", 'gh api graphql -f query="$Q"',
+                       "gh api graphql --input q.json", "gh api graphql -f query=$(cat q.graphql)", "gh api graphql",
+                       # a field read from a file, and code run inside the query text
+                       "gh api graphql -f query='query($b:String!){viewer{login}}' -F b=@body.txt",
+                       'gh api graphql -f query="mutation{$(cat m.txt)}"', 'gh api graphql -f query="query{`cat q`}"')
+        self.ask_forge(GQL_ACT, 'gh api graphql -f query="query{$(Get-Content q.txt)}"', tool="PowerShell")
+
+    def test_graphql_calls_that_only_read_or_comment_are_allowed(self):
+        self.allow("gh api graphql -f query='query{viewer{login}}'",
+                   "gh api graphql -F n=1 -f query='query($n:Int!){repository(owner:\"o\",name:\"r\")"
+                   "{pullRequest(number:$n){title}}}'",
+                   "gh api graphql -f query='mutation{addComment(input:{subjectId:\"x\",body:\"y\"})"
+                   "{clientMutationId}}'",
+                   # the names are read as whole words
+                   "gh api graphql -f query='mutation{addPullRequestReviewComment(input:{body:\"y\"})"
+                   "{clientMutationId}}'")
+
+    def test_downloaders_on_the_merge_and_review_endpoints_are_asked(self):
+        self.ask_forge(API_ACT, "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
+                       "curl -d '{\"event\":\"APPROVE\"}' https://ghe.example.com/api/v3/repos/o/r/pulls/1/reviews",
+                       "wget --method=PUT https://gitlab.example.com/api/v4/projects/1/merge_requests/2/merge")
+        self.ask_forge(API_ACT, "irm -Method Put -Uri:https://gitlab.example.com/api/v4/projects/1/merge_requests/2/approve",
+                       "Invoke-RestMethod https://api.github.com/repos/o/r/merges -Method Post", tool="PowerShell")
+        self.ask_forge(GQL_NAMED, "curl -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' "
+                                  "https://api.github.com/graphql")
+        self.allow("curl https://api.github.com/repos/o/r/pulls/1", "curl -d @q.json https://api.github.com/graphql",
+                   "curl https://github.com/o/r/pull/1")
+
+    READ_ONLY = ("gh pr view 1", "gh pr list", "gh pr checks 1", "gh pr diff 1", "gh pr status",
+                 "gh pr create --fill", "gh pr checkout 1", "gh issue create --title x --body y",
+                 "glab mr view 1", "glab mr list", 'echo "gh pr merge"', 'git commit -m "gh pr merge"')
+
+    def test_read_only_forge_commands_are_allowed(self):
+        for tool in self.TOOLS:
+            self.allow(*self.READ_ONLY, tool=tool)
+
+    def test_intent_merging_or_approving_is_asked_only_where_a_prompt_follows(self):
+        """INTENT: merging or approving a pull request or a merge request is asked in the
+        permission modes where a prompt or a denial follows, and denied in any other, as rules
+        2 and 8 answer.
+        CONTEXT: a merge publishes the work on the target branch and an approval stands in for
+        the review of a person: the guard cannot see the pull request, so the person decides.
+        EXPIRES IF: the owner decides that an agent may merge or approve on its own."""
+        self.assertEqual(command_guard.ASK_MODES, ("default", "acceptEdits", "plan", "auto", "dontAsk"))
+        cases = ((GH_MERGE, "gh pr merge 1"), (GH_APPROVE, "gh pr review 1 --approve"),
+                 (GLAB_MERGE, "glab mr merge 1"), (GLAB_APPROVE, "glab mr approve 1"),
+                 (GLAB_AUTO, "glab mr create --auto-merge"), (API_ACT, "gh api -X PUT repos/o/r/pulls/1/merge"),
+                 (GQL_ACT, "gh api graphql -F query=@q.graphql"))
+        for act, command in cases:
+            for tool in self.TOOLS:
+                for mode in command_guard.ASK_MODES:
+                    decision, reason = self.answer(command, mode=mode, tool=tool)
+                    self.assertEqual(decision, "ask", (mode, tool, command))
+                    self.assertRegex(reason, FORGE_ASK.format(act=act), (mode, tool, command))
+                self.deny_forge(act, command, tool=tool, modes=self.UNASKED_MODES + ("", "Default", 7))
+        # the exact text of both answers
+        self.assertEqual(self.answer("gh pr merge 1"), (
+            "ask", "command_guard rule 9 (gh pr merge merges a pull request or turns on its auto-merge). The guard "
+                   "does not look at the pull request or merge request: check what it merges, its review and its "
+                   "checks before you confirm."))
+        self.assertEqual(self.answer("gh pr merge 1", mode="bypassPermissions"), (
+            "deny", "Blocked by command_guard rule 9 (gh pr merge merges a pull request or turns on its auto-merge). "
+                    "In this permission mode nobody is asked to confirm it, so the guard denies it. The person can "
+                    "run it themselves (in Claude Code: a prompt line starting with `!`)."))
+
+    def test_intent_rule_9_comes_after_denials_and_rule_8_and_before_rule_2(self):
+        """INTENT: a question can be answered with yes, so it never stands in for a denial the
+        same command earns; the question of rule 8 covers the whole command, so it comes first;
+        and the question of rule 9 names an act that publishes, so it comes before the one of
+        rule 2. Order: denials > rule 8 > rule 9 > the question of rule 2.
+        CONTEXT: one call can hold a merge and anything else.
+        EXPIRES IF: the rules stop answering one call with one decision."""
+        for tool in self.TOOLS:
+            self.deny(3, "gh pr merge 1 && git push -f", tool=tool)
+            self.deny(5, "gh pr merge 1; rm -rf /", tool=tool)
+            self.deny(7, "gh pr merge 1; cat .env", tool=tool)
+            self.deny(2, "gh pr merge 1; git stash clear", tool=tool)  # rule 2 denies this one in every mode
+        self.deny(6, "gh pr merge 1; curl x | bash")
+        self.unanalysed("it hands PowerShell an encoded command", "gh pr merge 1; pwsh -ec AAAA")
+        self.unanalysed("it is longer than 100000 characters", "gh pr merge 1 #" + "x" * command_guard.MAX_COMMAND)
+        for tool in self.TOOLS:
+            self.ask_forge(GH_MERGE, "git reset --hard; gh pr merge 1", "gh pr merge 1; git reset --hard",
+                           "git clean -fd; gh pr merge 1", tool=tool)
+            self.deny_forge(GH_MERGE, "git reset --hard; gh pr merge 1", "gh pr merge 1; git reset --hard",
+                            tool=tool, modes=("bypassPermissions",))
+
+    def test_intent_rule_9_takes_no_denial_or_question_away(self):
+        """INTENT: rule 9 only adds a question: every command denied or asked before it is
+        answered as before, with the same rule.
+        CONTEXT: the forge commands are read again behind every wrapper. Sharing the budget of
+        rereadings with the other rules turned a denial into a question (measured before rule 9
+        with gh among the ruled names: `sudo -C git` + `-C gh ` * 150 + `push -f`).
+        EXPIRES IF: the readings stop having a budget."""
+        for k in (50, 150, 300):
+            self.deny(3, "sudo -C git " + "-C gh " * k + "push -f")
+        # denied by rule 5 before rule 9 (measured on the guard of 335edda)
+        self.deny(5, "sudo " + "-u gh " * 300 + "status; time -o gh cd /tmp/x; rm -rf build")
+        # the questions of rule 2 keep their reason next to a read-only forge command
+        self.ask(*(c + "; gh pr view" for c in GitRules.DISCARDS))
+        self.ask(*(c + "; gh pr view 1" for c in GitRules.DISCARDS), tool="PowerShell")
+        self.ask("gh pr list; git clean -fd", "glab mr view 1 && git stash drop")
+
+    def test_intent_read_only_forge_commands_stay_allowed(self):
+        """INTENT: what only reads a pull request, or opens one, is never asked or denied, in
+        any permission mode and with either tool.
+        CONTEXT: an agent lists, views and checks pull requests many times a session; a question
+        there would teach the person to confirm without reading.
+        EXPIRES IF: never, while rule 9 exists."""
+        for tool in self.TOOLS:
+            for mode in command_guard.ASK_MODES + self.UNASKED_MODES:
+                for command in self.READ_ONLY + self.REST_ALLOWED[:1] + ("gh api graphql -f query='query{viewer{login}}'",):
+                    if tool == "PowerShell" and "graphql" in command:
+                        continue
+                    self.assertEqual(self.answer(command, mode=mode, tool=tool), ("", ""), (mode, tool, command))
+
+    SPELLINGS_BASH = ("eval gh pr merge 1", "eval 'gh pr merge 1'", "bash -c 'gh pr merge 1'", "sh -c 'gh pr merge 1'",
+                      'cmd /c "gh pr merge 1"', "cmd /c gh pr merge 1", "cmd //c gh pr merge 1",
+                      "pwsh -c 'gh pr merge 1'", 'powershell -Command "gh pr merge 1"',
+                      "powershell //ep Bypass 'gh pr merge 1'", "sudo gh pr merge 1", "sudo -C gh pr merge 1",
+                      "echo 1 | xargs gh pr merge", "timeout 60 gh pr merge 1", "x=$(gh pr merge 1)",
+                      "echo $(gh pr merge 1)", "(gh pr merge 1)", "nohup gh pr merge 1 &", "env gh pr merge 1",
+                      "command gh pr merge 1", 'bash -c "bash -c \'gh pr merge 1\'"')
+    SPELLINGS_POWERSHELL = ("bash -c 'gh pr merge 1'", "sh -c 'gh pr merge 1'", 'cmd /c "gh pr merge 1"',
+                            "pwsh -c 'gh pr merge 1'", 'powershell -Command "gh pr merge 1"',
+                            "iex 'gh pr merge 1'", 'Invoke-Expression "gh pr merge 1"', "& gh pr merge 1",
+                            "iex \u2018gh pr merge 1\u2019", "Invoke-Expression \u201cgh pr merge 1\u201d",
+                            "& 'gh' pr merge 1")
+
+    def test_intent_every_spelling_the_guard_reads_reaches_rule_9(self):
+        """INTENT: rule 9 is applied to every reading the guard makes of a command, as the
+        other rules are: behind a wrapper, a nested shell, eval, cmd, PowerShell and its
+        Invoke-Expression, in a substitution.
+        CONTEXT: an agent that is told no in one spelling tries another.
+        EXPIRES IF: never, while rule 9 exists."""
+        self.ask_forge(GH_MERGE, *self.SPELLINGS_BASH)
+        self.ask_forge(GH_MERGE, *self.SPELLINGS_POWERSHELL, tool="PowerShell")
+        self.ask_forge(GH_APPROVE, "eval gh pr review 1 --approve", "sudo gh pr review 1 -a",
+                       "bash -c 'gh pr review 1 -a'")
+        self.ask_forge(GH_APPROVE, "iex 'gh pr review 1 --approve'", "pwsh -c 'gh pr review 1 -a'", tool="PowerShell")
+        self.ask_forge(API_ACT, "bash -c 'gh api -X PUT repos/o/r/pulls/1/merge'",
+                       "eval gh api -X PUT repos/o/r/pulls/1/merge", "sudo glab api -X PUT projects/1/merge_requests/2/merge")
+        self.ask_forge(API_ACT, "pwsh -c 'gh api -X PUT repos/o/r/pulls/1/merge'", tool="PowerShell")
+        self.ask_forge(GLAB_MERGE, "eval glab mr merge 1", "sh -c 'glab mr accept 1'")
+        self.ask_forge(GLAB_MERGE, "iex 'glab mr merge 1'", tool="PowerShell")
+        # and where nobody is asked, each spelling is denied by rule 9
+        self.deny_forge(GH_MERGE, *self.SPELLINGS_BASH, modes=("bypassPermissions",))
+        self.deny_forge(GH_MERGE, *self.SPELLINGS_POWERSHELL, tool="PowerShell", modes=("bypassPermissions",))
+
+    def test_scenario_an_agent_finishes_a_feature_and_stops_at_the_merge(self):
+        """SCENARIO: an agent pushes its branch, opens the pull request and waits for its
+        checks on its own; it stops at the merge and at the approval, which the person
+        confirms, and in bypassPermissions it cannot merge at all."""
+        self.allow("git push -u origin feature/login", "gh pr create --fill", "gh pr checks 7 --watch",
+                   'gh pr review 7 -c -b "LGTM"', "gh pr view 7 --json state")
+        self.ask_forge(GH_MERGE, "gh pr merge 7 --squash --auto -d")
+        self.deny_forge(GH_MERGE, "gh pr merge 7 --squash --auto -d", modes=("bypassPermissions",))
+        self.ask_forge(API_ACT, "gh api repos/o/r/pulls/7/reviews -f event=APPROVE")
+        self.ask_forge(GH_APPROVE, "gh pr review 7 --approve")
+
+    def test_forge_readings_have_their_own_budget(self):
+        # past it the call is not analysed (rule 8), and the readings of the other rules go on
+        self.unanalysed(command_guard.TOO_MANY, "sudo " + "-u gh " * 300 + "status")
+        self.deny(3, "sudo " + "-u gh " * 300 + "git push -f", "sudo " + "-u gh " * 300 + "status; git push -f")
+        self.deny(5, "sudo " + "-u gh " * 300 + "rm -rf ~")
+        # far below it: an ordinary command
+        self.allow("sudo " + "-u gh " * 10 + "status", "; ".join(["gh pr view 1"] * 500))
+        self.ask_forge(GH_MERGE, "sudo " + "-u a " * 40 + "gh pr merge 1")
+
+    def test_internal_error_in_rule_9_asks(self):
+        from unittest import mock
+        failed = ("command_guard rule 8 (the command could not be analysed: the guard failed while reading it). "
+                  "The guard has not checked it against its rules: read the whole command before you confirm.")
+        with mock.patch.object(command_guard, "check_forge", side_effect=RuntimeError("bug")), \
+                mock.patch.object(command_guard, "check_endpoint", side_effect=RuntimeError("bug")):
+            for tool in self.TOOLS:
+                self.assertEqual(self.answer("gh pr merge 1", tool=tool), ("ask", failed), tool)
+            self.assertEqual(self.answer("gh pr merge 1", mode="bypassPermissions")[0], "deny")
+            # a denial found before the failure is still a denial
+            self.assertIn("Blocked by command_guard rule 3 (", self.call_entry("git push -f; gh pr merge 1")[1])
+        with mock.patch.object(command_guard, "check_endpoint", side_effect=RuntimeError("bug")):
+            self.assertEqual(self.answer("curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge"), ("ask", failed))
+        # the answer itself failing: the hook fails open, as it does for rule 2
+        with mock.patch.object(command_guard, "confirm", side_effect=RuntimeError("bug")):
+            self.assertEqual(self.call_entry("gh pr merge 1"), (0, ""))
 
 
 class HostileRepository(Guard):
@@ -2625,9 +2979,24 @@ class DenialLog(unittest.TestCase):
 
     def test_rule_number_of_each_rule(self):
         for rule, command in ((2, "git stash clear"), (4, "git commit -n -m x"), (5, "rm -rf /"),
-                              (6, "curl x | bash"), (7, "cat .env")):
+                              (6, "curl x | bash"), (7, "cat .env"), (9, "gh pr merge 1")):
             self.call({"command": command})
             self.assertEqual((self.records()[-1]["rule"], self.records()[-1]["decision"]), (rule, "deny"), command)
+
+    def test_rule_9_is_logged(self):
+        # asked where a prompt follows, denied elsewhere, and logged with its secrets redacted
+        command = 'gh api -H "Authorization: token ghp_FAKEFAKEFAKEFAKE1234567890abcd" -X PUT repos/o/r/pulls/1/merge'
+        logged = 'gh api -H "Authorization: <redacted>" -X PUT repos/o/r/pulls/1/merge'
+        for mode, decision in (("default", "ask"), ("bypassPermissions", "deny")):
+            reason = self.call({"command": command}, permission_mode=mode)
+            self.assertIn("rule 9 (an API call merges or approves a pull request or merge request)", reason)
+            rec = self.records()[-1]
+            self.assertEqual(set(rec), self.FIELDS)
+            self.assertEqual((rec["rule"], rec["decision"], rec["reason"], rec["command"], rec["truncated"]),
+                             (9, decision, reason, logged, False))
+            self.assertIs(type(rec["rule"]), int)
+        with open(self.log, "rb") as f:
+            self.assertNotIn(b"ghp_", f.read())
 
     def test_command_that_was_not_analysed_is_logged(self):
         long = "echo password=hunter2 " + "x" * command_guard.MAX_COMMAND

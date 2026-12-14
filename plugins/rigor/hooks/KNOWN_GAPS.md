@@ -12,8 +12,9 @@ It is a PreToolUse hook that denies a small set of destructive commands (droppin
 stash, deleting ignored files, force pushes, skipping checks, recursive forced deletion of
 the home, a root, the project, `.git`, an outside path or a drive-relative path, downloaded
 code piped into an interpreter, reading secret files) and asks the person to confirm the git commands that
-discard uncommitted changes, delete untracked files or drop a stash, and any command it
-could not analyse.
+discard uncommitted changes, delete untracked files or drop a stash, any command it could
+not analyse (rule 8), and merging or approving a pull request or a merge request, or
+turning on its auto-merge (rule 9).
 
 Rule 5 **allows** recursive forced deletion under a temp directory: below `/tmp`, below the
 folder that `TEMP`, `TMP` or `TMPDIR` names in the guard's environment, and any path that
@@ -51,7 +52,13 @@ failures has not been verified by running them.
   call the remaining readings are not read; the first reading of every command always is.
   An ordinary command line reads nothing again (in `sudo -u www ls` the other reading
   starts at `www`, which no rule looks at); it takes a command built for it, such as
-  `sudo -u git -u git ...` three hundred times.
+  `sudo -u git -u git ...` three hundred times. The readings whose command word is `gh` or
+  `glab` (rule 9) have a budget of their own, of the same 20 000 words, so that they take
+  nothing from the budget of the readings above: with `gh` counted in the same budget,
+  `sudo -C git` followed by `-C gh` a hundred and fifty times and `push -f`, denied by
+  rule 3 before rule 9, became a question of rule 8. Past their budget the remaining
+  readings of `gh` and `glab` are not made, rule 8 asks, and the readings of the other
+  commands go on, so a denial they give still wins.
 - **More script text than the guard reads in one call** (`MAX_RESPLIT`, three times
   `MAX_COMMAND`: 300 000 characters). Every reading of every script handed to a shell,
   `eval`, `trap`, `cmd` or PowerShell, at any depth, is counted, the first reading of each
@@ -95,7 +102,7 @@ In the seven cases the guard answers with rule 8 and the same convention as the 
 rule 2 (below): `ask` in the modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`,
 `deny` in `bypassPermissions`, with a missing mode or with one the guard does not know. A
 denial found before the analysis stopped still wins, and the question of rule 8 comes
-before the one of rule 2. The gaps listed for that question (an allow rule in the settings,
+before the ones of rules 9 and 2. The gaps listed for that question (an allow rule in the settings,
 background subagents) apply to this one too.
 
 ## Design principle
@@ -170,6 +177,48 @@ with `!`). What follows from that:
   guard sees only the `permission_mode` it is given and answers `ask` in the modes above.
 - **Another hook can still deny.** The same reference: "When multiple PreToolUse hooks
   return different decisions, precedence is `deny` > `defer` > `ask` > `allow`."
+
+## Merging or approving a pull request is asked, not denied
+
+Rule 9 asks before `gh pr merge` (with any options), `gh pr review` when it approves,
+`glab mr merge`, `glab mr accept` and `glab mr approve` (with any options),
+`glab mr create --auto-merge`, and `gh api`, `glab api` or a downloader (`curl`, `wget`,
+`iwr`, `irm`, `Invoke-WebRequest`, `Invoke-RestMethod`) on an API endpoint that merges or
+approves: the REST endpoints of GitHub and GitLab that merge a pull request or a merge
+request, approve one, submit a review or merge a branch, and the GraphQL endpoint when
+the command names a mutation that merges, approves or enqueues, or, through `gh api` and
+`glab api`, when the guard cannot read the query. The full list, with what stays allowed,
+is in [`docs/COMMAND_GUARD.md`](../../../docs/COMMAND_GUARD.md#pull-requests-merged-or-approved-are-asked).
+
+A merge publishes the work on a shared branch, and an approval stands in for the review
+of a person. Whether either is right depends on the pull request, its review, its checks
+and the branch it targets, and the guard reads the text of the command and nothing else:
+it does not ask the forge, as it does not ask git (see "Design principle"). Merging is
+also ordinary work that the person often wants done, so a denial would forbid it where a
+question lets the person decide. The question is asked for every such command, whatever
+the state of the pull request.
+
+The answer follows the convention of rules 2 and 8 (above): `ask` in the modes
+`default`, `acceptEdits`, `plan`, `auto` and `dontAsk`; `deny` in `bypassPermissions`,
+with a missing mode or with one the guard does not know, where nobody may be there to
+answer. A denial anywhere in the same command wins, the question of rule 8 comes before
+it, and it comes before the question of rule 2. The gaps listed for the question of rule 2
+(an allow rule in the settings, background subagents) apply to this one too.
+
+What rule 9 asks in vain:
+
+- `gh pr merge --disable-auto`, which only turns auto-merge off: every `gh pr merge` is
+  asked.
+- A GET through a downloader to one of the REST endpoints
+  (`curl https://api.github.com/repos/o/r/pulls/1/merge`, which only checks whether the
+  pull request was merged): the guard does not work out the method of each downloader.
+- A GraphQL query that only reads, kept in a file or read from the standard input
+  (`gh api graphql -F query=@q.graphql`), or a `gh api` or `glab api` call on a REST
+  endpoint with an option the guard does not know: neither is provably harmless.
+- A long option of `glab mr create` given `--auto-merge` as its value
+  (`glab mr create --title --auto-merge`): `--auto-merge` is looked for in every word.
+- A subcommand or an option written in capitals (`gh PR MERGE 1`,
+  `gh pr review --APPROVE`): the guard compares them in lower case.
 
 ## Spellings the guard does not catch
 
@@ -492,6 +541,34 @@ Git commands that discard work and are allowed today, without a question:
 - An alias (`git co -f`) or `git -c alias.x=...`: the guard reads the name of the subcommand
   as it is written.
 
+Merges and approvals that rule 9 lets through:
+
+- A plain `git push` to `main` or `master`, not forced (a forced one is denied by rule 3).
+  It publishes on the target branch as a merge does; the owner decided to leave it
+  allowed, and branch protection on the forge is the barrier.
+- GitLab push options that merge or turn on auto-merge
+  (`git push -o merge_request.merge_when_pipeline_succeeds`,
+  `-o merge_request.auto_merge`).
+- The tools of an MCP server that merge or approve: the guard sees shell commands only
+  (`Bash` and `PowerShell`, and the `Read` tool for rule 7).
+- An alias of `gh` or `glab` (`gh alias set m 'pr merge'`, then `gh m 1`;
+  `glab alias`) and an extension of `gh` (`gh <extension>`): the guard reads the name of
+  the subcommand as it is written.
+- A URL or a query held in a variable or a file: `curl "$URL"`, `curl -K config`,
+  `wget -i urls.txt`, `curl -d @q.json https://api.github.com/graphql`. The GraphQL
+  endpoint is asked through a downloader only when the command itself names a mutation.
+- A mutation name split by an escape other than `^`, `` ` ``, `\`, `'` and `"`, the
+  characters dropped before the names are looked for: `merge$""PullRequest` passes.
+- An interpreter that makes the HTTP call itself (`python`, `node`, and any other
+  program): only `gh`, `glab` and the downloaders of rule 6 are read.
+- Other forge tools (`hub`, `tea`, `az repos`).
+- An endpoint spelled otherwise than the API paths the guard knows: the URL of the web
+  interface (`https://github.com/o/r/pull/1/merge`), `merge-upstream`, and any other
+  endpoint or mutation that merges and is not in the list.
+- `mergeRequestAccept`, the GitLab GraphQL mutation, is named after a summary of GitLab's
+  documentation; it has not been checked against GitLab's GraphQL schema. If the schema
+  names it otherwise, that mutation passes.
+
 ## Secret files the guard does not recognize
 
 Rule 7 knows a secret file by its name (`.env`, private keys, `.netrc`, `.npmrc`, `.pypirc`,
@@ -807,3 +884,14 @@ Differential runs recorded:
   `Parser::ParseInput` on pwsh 7.7.1 and on Windows PowerShell 5.1.26100: 511 parse, and
   for each of them the new reading gives the commands PowerShell gives, but for the names
   read as commands above (and `@${`, read as the name of the script block it splats).
+- Rule 9 (pull requests merged or approved), against f0913e2, measured on Windows 11 with Python 3.12: 14,813
+  distinct commands (every string of the base and head test files; the full product of eight prefixes, gh, gh.exe
+  and glab, three global repository options, twenty forge forms and eight wrappers; the forge acts joined to seven
+  denied or asked commands; the reading-budget forms for 10 to 400 repetitions; downloaders on the merge, review and
+  GraphQL endpoints; legitimate commands), 26,929 with both tools, each in the modes default, bypassPermissions and
+  none, run as the hook runs (a subprocess per call). No decision became weaker; every denial stayed a denial, and
+  the 114 reasons that changed at the same rank are rule 2 replaced by rule 9 on a command that also merges or
+  approves (rule 9 comes before rule 2). Every command that names no forge, GraphQL or merge, review or approve path
+  kept its decision and reason. 22,575 rises: rule 9 on a covered act, and 156 rule 8 questions or denials from the
+  own reading budget of gh and glab (`sudo -u gh ... status; rm -rf build` from 150 repetitions on; allowed before).
+  The slowest command of the corpus took 0.066 s (0.059 s before).
