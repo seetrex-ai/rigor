@@ -23,8 +23,9 @@ Rules (numbers appear in every reason):
   9. merging or approving a pull request or a merge request, or turning on its
      auto-merge: gh pr merge, gh pr review --approve, glab mr merge / accept / approve,
      glab mr create --auto-merge, and gh api, glab api or a downloader on an endpoint that
-     merges or approves (a GraphQL call when it names such a mutation or its query cannot
-     be read): the person is asked to confirm, as for rule 2. Precedence: a denial, then
+     merges or approves, whatever the method (also when expansions or placeholders give
+     parts of the endpoint), and a GraphQL call when it names such a mutation or its query
+     cannot be read: the person is asked to confirm, as for rule 2. Precedence: a denial, then
      rule 8, then rule 9, then rule 2.
 
 A seatbelt, not a barrier: it reads shell text, so some spellings will always escape it.
@@ -330,19 +331,66 @@ GLAB_AUTO_MERGE = "glab mr create --auto-merge turns on auto-merge"
 API_ACT = "an API call may merge or approve a pull request or merge request"
 GRAPHQL_ACT = "a GraphQL call may merge or approve a pull request or merge request"
 FALSE_VALUES = ("false", "0", "f")  # what a boolean option of gh and glab reads as false, in lower case
-# The API endpoints that merge or approve, searched for in each word: one path segment
-# each ([^/\s?#]+), so that the cost of a search stays linear in the word. GitHub: merge
-# a pull request, submit a review (or the events of a pending one), merge a branch;
-# GitLab: merge or approve a merge request; the GraphQL endpoint of either.
+# The API endpoints of an act ("act"), searched for in each word as it is written: one path
+# segment each ([^/\s?#]+), so that the cost of a search stays linear in the word. GitHub:
+# merge a pull request, submit a review (or the events of a pending one), merge a branch;
+# GitLab: merge or approve a merge request. And the GraphQL endpoint of either ("graphql").
 ENDPOINTS = (
-    ("merge", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/merge/?(?:[?#]|$)", re.I)),
-    ("review", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/reviews(?:/[^/\s?#]+/events)?/?"
-                          r"(?:[?#]|$)", re.I)),
-    ("repo-merge", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/merges/?(?:[?#]|$)", re.I)),
-    ("merge", re.compile(r"(?:^|/)projects/[^/\s?#]+/merge_requests/[^/\s?#]+/(?:merge|approve)/?(?:[?#]|$)",
-                         re.I)),
+    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/merge/?(?:[?#]|$)", re.I)),
+    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/pulls/[^/\s?#]+/reviews(?:/[^/\s?#]+/events)?/?"
+                       r"(?:[?#]|$)", re.I)),
+    ("act", re.compile(r"(?:^|/)repos/[^/\s?#]+/[^/\s?#]+/merges/?(?:[?#]|$)", re.I)),
+    ("act", re.compile(r"(?:^|/)projects/[^/\s?#]+/merge_requests/[^/\s?#]+/(?:merge|approve)/?(?:[?#]|$)",
+                       re.I)),
     ("graphql", re.compile(r"(?:^|/)graphql/?(?:[?#]|$)", re.I)),
 )
+# The same endpoints of an act, segment by segment, for a word that holds an expansion (see
+# act_path): "seg" is any segment (an owner, a repository, a project), "num" a number (of a
+# pull request, a merge request or a review), any other part is a word of the path
+ACT_PATHS = (("repos", "seg", "seg", "pulls", "num", "merge"), ("repos", "seg", "seg", "pulls", "num", "reviews"),
+             ("repos", "seg", "seg", "pulls", "num", "reviews", "num", "events"), ("repos", "seg", "seg", "merges"),
+             ("projects", "seg", "merge_requests", "num", "merge"),
+             ("projects", "seg", "merge_requests", "num", "approve"))
+NUMBER_CHARS = "0123456789%abcdef"  # what a number written as text may hold, in lower case (%31 is 1)
+NAME_START = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
+NAME_CHARS = NAME_START + "0123456789"
+# what may make act_path find an expansion, a placeholder or a pattern in a word
+WILD_CHARS = re.compile(r"[$`%!{:*?\[~@]")
+
+
+def act_positions():
+    """The positions of ACT_PATHS for act_path, one bit each, laid end to end path after
+    path: (what each position takes: a character of a word of the path, "/", "seg" for a
+    character of a segment, "num" for one of a number; the first position of each path; the
+    last; those that take one character more after their own, a segment or a number; those of
+    the words of the path; those of a "/"; for k = 1, 2, 4 ... 32, those at least k positions
+    after the first of their path)."""
+    takes, first, last, loop, word, slash, far = [], 0, 0, 0, 0, 0, [0] * 6
+    for path in ACT_PATHS:
+        start = len(takes)
+        for n, part in enumerate(path):
+            if n:
+                slash |= 1 << len(takes)
+                takes.append("/")
+            if part in ("seg", "num"):
+                loop |= 1 << len(takes)
+                takes.append(part)
+            else:
+                for ch in part:
+                    word |= 1 << len(takes)
+                    takes.append(ch)
+        first |= 1 << start
+        last |= 1 << (len(takes) - 1)
+        for p in range(start, len(takes)):
+            for j in range(6):
+                if p - start >= 1 << j:
+                    far[j] |= 1 << p
+    return tuple(takes), first, last, loop, word, slash, tuple(far)
+
+
+ACT_TAKES, ACT_FIRST, ACT_LAST, ACT_LOOP, ACT_WORD, ACT_SLASH, ACT_FAR = act_positions()
+ACT_ALL = (1 << len(ACT_TAKES)) - 1
+ACT_MASKS = {}  # the positions that take each character, as act_key gives it: see act_mask
 # GraphQL mutations that merge, approve or enqueue a pull request or merge request, or merge
 # a branch: searched for in the text of the command, with the case GraphQL gives them
 MUTATIONS = re.compile(r"(?<![\w$])(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|"
@@ -357,30 +405,24 @@ GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9_^-]")
 # what gh replaces with the repository or the branch of the call in the endpoint and in the
 # value of -F (--field), not of -f: {owner}, {repo}, {branch}, and :owner, :repo, :branch
 # before a character that is not a letter, a digit or "_" (measured with gh 2.102.0; case
-# matters: {REPO} is sent as it is). The repository prefix of an endpoint written with them,
-# repos/{owner}/{repo}/ at the start of the word (after one "/" at most), names the
-# repository of the call, which is not part of the act; anywhere else it is not a prefix.
+# matters: {REPO} is sent as it is)
 PLACEHOLDER = re.compile(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)(?![0-9A-Za-z_])")
-REPO_PREFIX = re.compile(r"^/?repos/(?:\{owner\}|:owner)/(?:\{repo\}|:repo)(?=[/?#]|$)")
-# the options of gh api and glab api: short letters that take a value, the one short switch,
-# long options that take a value, long switches. -R and --repo are read as glab's global
-# option, which takes a repository and never changes the method; gh api has neither (gh
-# 2.102.0 answers gh -R o/r api ... with "unknown shorthand flag" and sends nothing), and
-# reading them so there only keeps such a call, which fails, from being asked in vain
+PLACEHOLDER_NAMES = ("owner", "repo", "branch")
+# the options of gh api and glab api that take a value, short and long, so that the words
+# that are not an option or the value of one are known (see api_fields). -R and --repo are
+# read as glab's global option, which takes a repository
 API_SHORT = {"gh": "XFfHqptR", "glab": "XFfHR"}
-API_SWITCH = "i"
 API_LONG = ("--method", "--field", "--raw-field", "--form", "--header", "--input", "--hostname", "--jq",
             "--template", "--preview", "--cache", "--repo")
-API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp", "--allow-escape-sequences")
-METHODS = ("-X", "--method")
 FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
 FILLED = ("-F", "--field")  # the fields whose value gh fills (see PLACEHOLDER)
-# in a word of gh api or glab api that is not the value of an option: what a shell, cmd or
+# in a word of gh or glab that is not the value of an option: what a shell, cmd or
 # PowerShell replaces before the tool sees it, and which may so become one or more options
 # (an option from "$(echo -XPUT)" is an option): a backtick, a $ that ends the word or
 # stands before (, {, a name or a special parameter, a cmd variable %NAME%, a brace
 # expansion {a,b}, and a word that starts with @ (PowerShell's splatting, @args). A PowerShell
-# expression ( ), $( ) or @( ) leaves no word or a bare $ or @ in its place: see held in run()
+# expression ( ), $( ) or @( ) leaves no word or a bare $ or @ in its place: see held in run().
+# For the query of a GraphQL call, the expansions that word_parts finds count as well
 EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*,|^@")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
@@ -1330,7 +1372,8 @@ def check_forge(word, args, held=False):
     The subcommands are the ones the readings of forge_paths give; the options of the act are
     read from the whole line, as cobra parses every option against the subcommand found,
     wherever it is written (gh -X PUT api ..., gh pr -a=true review 1). held: the command
-    holds a substitution or an expression (see api_fields)."""
+    holds a substitution or an expression, which makes the query of a GraphQL call
+    unreadable (see api_fields)."""
     for first, second in sorted(forge_paths(args)):  # sorted: the act named does not depend on hashing
         if first == "api":
             check_api(word, args, held)
@@ -1349,28 +1392,24 @@ def check_forge(word, args, held=False):
 
 
 def api_fields(word, rest, held=False):
-    """What the options of gh api or glab api say: (the methods given, the fields given,
-    the fields given with -F or --field, whether a body is read from --input, clear,
-    hidden, the words that are not an option or the value of one). clear is false when an
-    option is not one the guard knows, which could take the next word or change the
-    method; such an option is read as a switch, so that the words it may take stay among
-    the others. hidden is true when a word before any "--" that is not an option or the
-    value of one holds an expansion of EXPANDED, or when held: the command holds a
-    substitution or a PowerShell expression whose words the guard does not see (gh api x
-    ('-XPUT')); either may give the tool any option, so the call says nothing the guard
-    can prove (hidden makes clear false too)."""
-    methods, fields, filled, has_input, clear, hidden, others = [], [], [], False, True, held, []
+    """What the options of gh api or glab api say about the query of a GraphQL call: (the
+    fields given, the fields given with -F or --field, whether a body is read from --input,
+    hidden). hidden is true when a word before any "--" that is not an option or the value
+    of one holds an expansion (of EXPANDED, or one word_parts finds), or when held: the
+    command holds a substitution or a PowerShell expression whose words the guard does not
+    see (gh api graphql ('-Fquery=@q.graphql')); either may give the tool any option, a
+    query from a file among them. An option the guard does not know is read as a switch, so
+    that the word it may take stays among the others."""
+    fields, filled, has_input, hidden = [], [], False, held
     takes, i = API_SHORT.get(word, ""), 0
     while i < len(rest):
         a = rest[i]
         i += 1
         if a == "--":
-            others += rest[i:]
             break
         if a.startswith("--"):
             option, eq, value = a.partition("=")
             if option not in API_LONG:
-                clear = clear and option in API_SWITCHES
                 continue
             if not eq:
                 value = rest[i] if i < len(rest) else ""
@@ -1386,72 +1425,239 @@ def api_fields(word, rest, held=False):
                         value = rest[i] if i < len(rest) else ""
                         i += 1
                     break
-                clear = clear and a[k] in API_SWITCH
             if not option:
                 continue
         else:
-            others.append(a)
-            hidden = hidden or bool(EXPANDED.search(a))
+            hidden = hidden or bool(EXPANDED.search(a)) or expands(a)
             continue
-        if option in METHODS:
-            methods.append(value)
-        elif option in FIELDS:
+        if option in FIELDS:
             fields.append(value)
             if option in FILLED:
                 filled.append(value)
         elif option == "--input":
             has_input = True
-    return methods, fields, filled, has_input, clear and not hidden, hidden, others
+    return fields, filled, has_input, hidden
 
 
 def check_api(word, rest, held=False):
     """Rule 9 for gh api and glab api. Every word that is not an option, values included,
-    may be the endpoint. A REST endpoint that merges or approves is asked unless the call is
-    provably a GET (both tools send a GET unless a method, a field or --input is given); a
-    review is not asked either when its fields give it an event, plainly written, that is
-    not APPROVE. The GraphQL endpoint is asked when the command, or a query as the guard
-    reads it, names a mutation that merges or approves, or when its query cannot be read
-    (from a file, from --input, not written as a GraphQL document, or filled by gh). A
-    word that is not an option or the value of one and holds a placeholder of PLACEHOLDER
-    outside its repository prefix may be any endpoint once gh fills it: it is asked unless
-    the call is provably a GET. When an option may come from an expansion (hidden, see
-    api_fields) the call is not provably a GET, and its event and its query are not read."""
-    methods, fields, filled, has_input, clear, hidden, others = api_fields(word, rest, held)
+    may be the endpoint. A REST endpoint of an act (see endpoint_kind) is asked whatever the
+    method, the fields and the event: a call that only reads it is asked in vain. The
+    GraphQL endpoint is asked when the command, or a query as the guard reads it, names a
+    mutation that merges or approves, or when its query cannot be read (from a file, from
+    --input, not written as a GraphQL document, filled by gh, or when an option may come from
+    an expansion: see api_fields)."""
     kinds = {endpoint_kind(a) for a in rest if not a.startswith("-")}
-    filled_path = any(PLACEHOLDER.search(REPO_PREFIX.sub("", a)) for a in others)
-    if not kinds - {""} and not filled_path:
-        return
-    get = clear and (all(m.lower() == "get" for m in methods) if methods else not (fields or has_input))
-    if kinds & {"merge", "repo-merge"} and not get:
+    if "act" in kinds:
         ask_forge(API_ACT)
-    if "review" in kinds and not get:
-        events = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "event"]
-        # gh fills {owner}, {repo} and {branch} (and :owner, :repo, :branch) in the value of -F:
-        # an event so written is not plain
-        plain = all(not re.search(r"[$`%{]", v) and not v.startswith("@") for v in events) and not any(
-            f.partition("=")[0].lower() == "event" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
-        if hidden or has_input or not events or not plain or any(v.lower() == "approve" for v in events):
-            ask_forge(API_ACT)
     if "graphql" in kinds:
+        fields, filled, has_input, hidden = api_fields(word, rest, held)
         queries = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "query"]
         opaque = hidden or has_input or not queries or any(f.partition("=")[2].startswith("@") for f in fields) or any(
             not GQL_DOCUMENT.match(q) or GQL_OPAQUE.search(q) for q in queries) or any(
             f.partition("=")[0].lower() == "query" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
         if opaque or mutations() or any(names_mutation(q) for q in queries):
             ask_forge(GRAPHQL_ACT)
-    if filled_path and not get:
-        ask_forge(API_ACT)
 
 
 def endpoint_kind(token):
-    """What the word names among ENDPOINTS: "merge", "review", "repo-merge", "graphql", or ""
-    for none. Worked out once for each word in a call."""
+    """What the word names: "act" for an endpoint of an act, as written (ENDPOINTS) or once
+    its expansions are replaced (act_path); "graphql" for the GraphQL endpoint; "" for none.
+    Worked out once for each word in a call."""
     memo = CALL.setdefault("endpoints", {})
     kind = memo.get(token)
     if kind is None:
         kind = next((k for k, pattern in ENDPOINTS if pattern.search(token)), "")
+        if kind != "act" and WILD_CHARS.search(token) and act_path(token):
+            kind = "act"
         memo[token] = kind
     return kind
+
+
+def word_parts(word):
+    """The parts of a word as a shell, cmd, PowerShell, gh or a glob may still change it, in
+    order: ("w", i, j) for word[i:j] that stands for any text, ("s", i, j) for one that stands
+    for one segment of a path, ("g", i, j) for a pattern that stands for its own text or any
+    other, ("c", i, i + 1) for a character that stays as it is. One segment: the owner and
+    the name of the repository gh fills ({owner}, {repo}, :owner, :repo), which hold no "/";
+    {branch} and :branch may hold one. Any text: an expansion, $name (and $scope:name),
+    ${...}, $(...), a special parameter ($@, $1...), a bare $ (what a substitution leaves in
+    the word, see split), `...`, a cmd variable %...% or !...!, {branch} and :branch, a brace
+    expansion ({a,b}, {1..3}), a tilde at the start of the word (~, ~-, ~user) and @name at the start
+    (PowerShell's splatting). A pattern: *, ?, [...]. Linear in the word: each search for the
+    next character of a kind starts where the last one of that kind ended."""
+    i, n, ahead = 0, len(word), {}
+
+    def following(text, at):
+        k = ahead.get(text, -2)
+        if k == -2 or (k != -1 and k < at):
+            k = word.find(text, at)
+            ahead[text] = k
+        return k
+
+    while i < n:
+        c, j, kind = word[i], i + 1, "w"
+        if c == "$":
+            after = word[i + 1:i + 2]
+            if after in ("(", "{"):
+                close, depth, j = ")" if after == "(" else "}", 0, i + 1
+                while j < n:
+                    depth += 1 if word[j] == after else -1 if word[j] == close else 0
+                    j += 1
+                    if not depth:
+                        break
+            elif after and after in NAME_START:
+                j = i + 2
+                while j < n and word[j] in NAME_CHARS:
+                    j += 1
+                if word[j:j + 1] == ":" and word[j + 1:j + 2] and word[j + 1] in NAME_START:  # $env:NAME
+                    j += 2
+                    while j < n and word[j] in NAME_CHARS:
+                        j += 1
+            elif after and after in "@*#?!$-^0123456789":
+                j = i + 2
+        elif c == "`":
+            k = following("`", i + 1)
+            j = n if k < 0 else k + 1
+        elif c in "%!":
+            k = following(c, i + 1)
+            if k > i + 1:
+                j = k + 1
+            else:
+                kind = "c"
+        elif c == "{":
+            k = following("}", i + 1)
+            if k > 0 and (word[i + 1:k] in PLACEHOLDER_NAMES or 0 <= following(",", i + 1) < k
+                          or 0 <= following("..", i + 1) < k):
+                j, kind = k + 1, "s" if word[i + 1:k] in ("owner", "repo") else "w"
+            else:
+                kind = "c"
+        elif c == ":" and any(word.startswith(p, i + 1) and placeholder_ends(word, i + 1 + len(p))
+                              for p in PLACEHOLDER_NAMES):
+            j = i + 1 + next(len(p) for p in PLACEHOLDER_NAMES if word.startswith(p, i + 1))
+            kind = "w" if word.startswith("branch", i + 1) else "s"
+        elif c in "*?":
+            kind = "g"
+        elif c == "[":
+            k = following("]", i + 1)
+            if k > 0:
+                j, kind = k + 1, "g"
+            else:
+                kind = "c"
+        elif c == "~" and not i:
+            k = following("/", 1)
+            j = n if k < 0 else k
+        elif c == "@" and not i and word[1:2] and word[1] in NAME_START:
+            j = 2
+            while j < n and word[j] in NAME_CHARS:
+                j += 1
+        else:
+            kind = "c"
+        yield kind, i, j
+        i = j
+
+
+def placeholder_ends(word, k):
+    """Whether a placeholder :owner, :repo or :branch that ends before word[k] is one gh
+    fills: at the end of the word or before a character that is not a letter, a digit or "_"."""
+    return k >= len(word) or word[k] not in NAME_CHARS
+
+
+def expands(word):
+    """Whether word_parts finds an expansion, a placeholder or a pattern in the word."""
+    return bool(WILD_CHARS.search(word)) and any(kind != "c" for kind, _, _ in word_parts(word))
+
+
+def act_key(ch):
+    """What act_mask looks at in a character: " " for a blank, the character in lower case
+    when it is ASCII, and "\\x01" for any other character."""
+    if not ch.strip():
+        return " "
+    return ch.lower() if ch.isascii() else "\x01"
+
+
+def act_mask(key):
+    """The positions of ACT_TAKES that take a character, as act_key gives it: a word of the
+    path takes its own letter, "/" a slash, a segment any character but a blank, "/", "?"
+    and "#", a number one of NUMBER_CHARS. Worked out once for each key."""
+    mask = ACT_MASKS.get(key)
+    if mask is None:
+        mask = 0
+        for p, takes in enumerate(ACT_TAKES):
+            if takes == key or (takes == "seg" and key not in "/?# ") or (takes == "num" and key in NUMBER_CHARS):
+                mask |= 1 << p
+        ACT_MASKS[key] = mask
+    return mask
+
+
+def act_char(state, ch):
+    """The state of act_path after one character that stays as it is, or None when the word
+    names an act: a "?" or a "#" after a whole path of ACT_PATHS starts its query. The state
+    is (positions reached with no character of a word of the path written as text, positions
+    reached with one, a path just ended, a path ended and a "/" after it, whether a path may
+    start here: at the start of the word, after a "/" or after an expansion)."""
+    some, named, ended, slash, start = state
+    key = act_key(ch)
+    if (ended or slash) and key in "?#":
+        return None
+    mask = act_mask(key)
+    some = (((some << 1) & ~ACT_FIRST) | (some & ACT_LOOP)) & mask
+    named = (((named << 1) & ~ACT_FIRST) | (named & ACT_LOOP)) & mask
+    if start:
+        named |= ACT_FIRST & mask  # the first character of a path is a letter of its first word
+    named |= some & ACT_WORD
+    return some & ~ACT_WORD, named, bool(named & ACT_LAST), ended and key == "/", key == "/"
+
+
+def act_any(state):
+    """The state of act_path after an expansion, which may stand for any text without "?" or
+    "#": every position of every path (what came before is then a prefix that ends in "/"),
+    and each position reached with a character of a word of the path, and all those after it
+    in its path; a path ended so. (A "/" after an ended path only matters before a "?" or a
+    "#", which an ended path takes as well: see act_char.)"""
+    some, named, ended, slash, start = state
+    for j in range(6):
+        named |= (named << (1 << j)) & ACT_FAR[j]
+    return ACT_ALL, named, ended or bool(named & ACT_LAST), slash, True
+
+
+def act_segment(state):
+    """The state of act_path after a placeholder that stands for one segment of a path, any
+    text without "/", "?" or "#": each position reached, and those after it in its path up to
+    the next "/"; a path may start in it when one may start before it."""
+    some, named, ended, slash, start = state
+    if start:
+        some |= ACT_FIRST
+    step = ACT_ALL & ~ACT_FIRST & ~ACT_SLASH  # where one more character of the segment may lead
+    while (some << 1) & step & ~some or (named << 1) & step & ~named:  # at most the longest word of a path
+        some |= (some << 1) & step
+        named |= (named << 1) & step
+    return some & ~named, named, ended or bool(named & ACT_LAST), slash, start
+
+
+def act_path(word):
+    """Whether some text in place of the expansions and patterns of a word (see word_parts)
+    makes it name an endpoint of ACT_PATHS: at its start or after a "/", followed by nothing,
+    a "/", or a query or a fragment ("?", "#"). An expansion may stand for any text without
+    "?" or "#", slashes included. At least one character of a word of the path (repos,
+    pulls, merge...) must be written as text, so that a word that is only an expansion
+    ($URL), or whose path is only one (https://api.github.com/$P), names no act; and a number
+    written as text is one of NUMBER_CHARS. Linear in the word: one step of a few operations
+    on the bits of ACT_TAKES for each part."""
+    state = (0, 0, False, False, True)
+    for kind, i, j in word_parts(word):
+        if kind in ("w", "s"):
+            state = act_any(state) if kind == "w" else act_segment(state)
+            continue
+        before = state
+        for ch in word[i:j]:
+            state = act_char(state, ch)
+            if state is None:
+                return True
+        if kind == "g":  # its own text, or any text
+            other = act_any(before)
+            state = (state[0] | other[0], state[1] | other[1], state[2] or other[2], state[3] or other[3], True)
+    return state[2] or state[3]
 
 
 def unbroken(text):
@@ -1502,7 +1708,7 @@ def check_endpoint(args):
         kind = endpoint_kind(a)
         if kind == "graphql" and named is None:
             named = mutations() or any(names_mutation(w) for w in args)
-        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and named):
+        if kind == "act" or (kind == "graphql" and named):
             ask_forge(API_ACT if kind != "graphql" else GRAPHQL_ACT)
 
 

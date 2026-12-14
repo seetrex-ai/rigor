@@ -185,15 +185,20 @@ Rule 9 asks before `gh pr merge` (with any options), `gh pr review` when it appr
 `glab mr create --auto-merge`, and `gh api`, `glab api` or a downloader (`curl`, `wget`,
 `iwr`, `irm`, `Invoke-WebRequest`, `Invoke-RestMethod`) on an API endpoint that merges or
 approves: the REST endpoints of GitHub and GitLab that merge a pull request or a merge
-request, approve one, submit a review or merge a branch, and the GraphQL endpoint when
+request, approve one, submit a review or merge a branch, whatever the method, the fields
+and the event (the guard does not try to prove that a call only reads), and the GraphQL
+endpoint when
 the command names a mutation that merges, approves or enqueues, or, through `gh api` and
 `glab api`, when the guard cannot read the query. Options are read wherever they stand,
 before the subcommand too, as `gh` and `glab` read them (`gh -X PUT api ...`,
 `gh pr -a=true review 1`); an option written before the subcommand without `=` is read both
 as a switch and as one that takes the next word, and an empty word or `-` is passed over
-(`gh '' pr merge`). The placeholders `gh` fills (`{owner}`, `{repo}`, `{branch}`, `:owner`,
-`:repo`, `:branch`) are read as possibly anything: in an endpoint outside its repository
-prefix, and in a query or an event given with `-F`. The full list, with what stays allowed,
+(`gh '' pr merge`). In an endpoint, an expansion of the shell, `cmd` or PowerShell, and
+`{branch}` or `:branch`, stand for any text, slashes included, and `{owner}`, `{repo}`,
+`:owner` and `:repo` for one segment: the word is asked when some text in their place makes
+it the path of an act, and at least one character of a word of that path is written as
+text. In a query given with `-F`, every placeholder `gh` fills makes the query unreadable.
+The full list, with what stays allowed,
 is in [`docs/COMMAND_GUARD.md`](../../../docs/COMMAND_GUARD.md#pull-requests-merged-or-approved-are-asked).
 
 A merge publishes the work on a shared branch, and an approval stands in for the review
@@ -215,36 +220,38 @@ What rule 9 asks in vain:
 
 - `gh pr merge --disable-auto`, which only turns auto-merge off: every `gh pr merge` is
   asked.
-- A GET through a downloader to one of the REST endpoints
-  (`curl https://api.github.com/repos/o/r/pulls/1/merge`, which only checks whether the
-  pull request was merged): the guard does not work out the method of a downloader.
-- A GraphQL query that only reads, kept in a file or read from the standard input
-  (`gh api graphql -F query=@q.graphql`): the guard cannot read it. Also
-  `-f query=@q.graphql`, although with `-f` the `@` is literal: any field that begins with
-  `@` is asked.
+- A call that only reads one of the REST endpoints of an act, or submits a review that does
+  not approve, through `gh api`, `glab api` or a downloader: reading the reviews of a pull
+  request (`gh api repos/o/r/pulls/1/reviews`), checking whether it was merged (`gh api
+  repos/o/r/pulls/1/merge`, `curl https://api.github.com/repos/o/r/pulls/1/merge`), a review
+  that comments (`gh api repos/o/r/pulls/1/reviews -f event=COMMENT -f body=x`). The guard
+  does not try to prove that a call only reads: an expansion of the shell, `cmd` or
+  PowerShell may give the tool an option, and so a method or an event (`"$(echo -XPUT)"`,
+  `%X:~0%`, `!X!`, `?XPUT` with a file named `-XPUT`, `~-`).
+- An endpoint whose last part is an expansion or `{branch}`, after text that can begin the
+  path of an act (`gh api "repos/$R"`, `gh api "repos/$R/pulls/$N"`, `gh api
+  "repos/$R/issues/$N"`, `gh api repos/o/r/pulls/1/$X`, `curl
+  "https://api.github.com/repos/$R"`): an expansion may hold any text, slashes included, so
+  it may end the path of an act (`$R` may be `o/r/pulls/1/merge`). So is any word of the
+  command that ends in a word of such a path after an expansion (`curl -o "$DIR/merge"
+  ...`).
+- A GraphQL query that only reads, kept in a file or read from the standard input (`gh api
+  graphql -F query=@q.graphql`): the guard cannot read it. Also `-f query=@q.graphql`,
+  although with `-f` the `@` is literal: any field that begins with `@` is asked.
 - A GraphQL query that only reads and holds a `$` escaped with a backtick in PowerShell
   (``query="query(`$n:Int!){viewer{login}}"``): the backtick is read as one the shell may
   still replace.
-- A `gh api` or `glab api` call on one of the REST endpoints with an option the guard does
-  not know (`gh api --future-opt repos/o/r/pulls/1/reviews`): such an option may take the
-  next word or change the method, so the call is not provably a GET.
-- A call that is not provably a GET on an endpoint that holds a placeholder outside its
-  repository prefix (`gh api -X PATCH 'repos/{owner}/{repo}/git/refs/heads/{branch}' -f sha=x`):
-  once filled it may be any endpoint.
-- A GraphQL query that only reads, given with `-F` and holding `{owner}` or `{repo}`
-  (`gh api graphql -F 'query=query { repository(owner: "{owner}", name: "{repo}") { id } }'`):
-  gh fills them, so the guard cannot read the query. With `-f` and variables
-  (`-F owner='{owner}' -f query='query($owner: String!) ...'`) it is allowed.
-- A GET, a review that does not approve or a GraphQL query that only reads, on one of the
-  endpoints, when a word of the call that is not the value of an option, before any `--`,
-  holds an expansion (`gh api "repos/$OWNER/$REPO/pulls/1/merge"`,
-  `gh api repos/o/r/pulls/1/merge $X`, `gh api repos/o/r/pulls/1/merge "${ARGS}"`, a brace
-  expansion, a `cmd` variable `%X%`, a PowerShell splatting `@x`), or when the command holds
-  a substitution or a PowerShell expression (`-H $(cat h)` unquoted, `-H ('x')`): an
-  expansion may give the tool an option (`"$(echo -XPUT)"` gives `-XPUT`), so the call is
-  not provably a GET and its event and query are not read. A word before the subcommand
-  that holds one is read both as a switch and as an option that takes the next word, so
-  `gh $X pr merge 1` is asked whatever `$X` holds.
+- A GraphQL query that only reads, given with `-F` and holding `{owner}` or `{repo}` (`gh
+  api graphql -F 'query=query { repository(owner: "{owner}", name: "{repo}") { id } }'`): gh
+  fills them, so the guard cannot read the query. With `-f` and variables (`-F
+  owner='{owner}' -f query='query($owner: String!) ...'`) it is allowed.
+- A GraphQL query that only reads, in a call where a word that is not an option or the value
+  of one, before any `--`, holds an expansion, a placeholder or a pattern (`gh api graphql
+  -f query='{viewer{login}}' "$X"`), or where the command holds a substitution or a
+  PowerShell expression (`-H $(cat h)` unquoted, `-H ('x')`): an expansion may give the tool
+  an option, a query from a file among them, so the query is not read.
+- A word before the subcommand that holds an expansion: it is read both as a switch and as
+  an option that takes the next word, so `gh $X pr merge 1` is asked whatever `$X` holds.
 - `glab mr create --fill -- --auto-merge`, and any `--` right after an option written
   without `=`: the guard does not know which options of `glab mr create` take a value, so
   that `--` may be the value (`-t -- --auto-merge` has the title `--`) and does not end the
@@ -252,20 +259,19 @@ What rule 9 asks in vain:
 - A GraphQL query that only reads and uses a variable whose name begins with an underscore
   (`query($_n:Int!){...}`): `$_` is read as the special parameter of the shell, or the
   pipeline variable of PowerShell.
-- A GraphQL query that only reads and holds `$^`
-  (``gh api graphql -f 'query={viewer{login}} # $^'``): `$^` is an automatic variable of
-  PowerShell, so it is read as a part the shell may replace, also where the shell is bash,
-  which leaves it as it is.
+- A GraphQL query that only reads and holds `$^` (``gh api graphql -f 'query={viewer{login}}
+  # $^'``): `$^` is an automatic variable of PowerShell, so it is read as a part the shell
+  may replace, also where the shell is bash, which leaves it as it is.
 - A GraphQL call that only reads in a command that names one of the mutations anywhere else
-  (`gh pr create --title "Handle mergePullRequest errors" && gh api graphql -f query='{viewer{login}}'`):
-  the names are looked for in the whole text of the command.
-- A long option of `glab mr create` given `--auto-merge` as its value
-  (`glab mr create --title --auto-merge`): the guard looks for `--auto-merge` in every word.
-- A subcommand or option written in capitals (`gh PR MERGE 1`,
-  `gh pr review --APPROVE`): the guard compares them in lower case.
-- A word named like an act after an option written before the subcommand without `=`
-  (`gh pr --label merge list`, `gh --help pr merge`): the guard reads the option both as a
-  switch and as one that takes the next word, so `merge` is also read as the subcommand.
+  (`gh pr create --title "Handle mergePullRequest errors" && gh api graphql -f
+  query='{viewer{login}}'`): the names are looked for in the whole text of the command.
+- A long option of `glab mr create` given `--auto-merge` as its value (`glab mr create
+  --title --auto-merge`): the guard looks for `--auto-merge` in every word.
+- A subcommand or option written in capitals (`gh PR MERGE 1`, `gh pr review --APPROVE`):
+  the guard compares them in lower case.
+- A word named like an act after an option written before the subcommand without `=` (`gh pr
+  --label merge list`, `gh --help pr merge`): the guard reads the option both as a switch
+  and as one that takes the next word, so `merge` is also read as the subcommand.
 - The help of an act (`gh pr merge --help`, `gh pr --help merge`): the guard does not read
   `--help` as a request for help.
 
@@ -311,12 +317,14 @@ How the guard reads a command, for every rule:
   guard does not read them as words of the command: `git reset ('--hard')` and
   `gh pr @('merge') 1` pass every rule (for the targets of a deletion, see below). Rule 9
   reads such an expression in a `gh api` or `glab api` call only as a sign that the call
-  may hold any option (see "Merging or approving a pull request is asked, not denied").
+  may hold any option, which makes the query of a GraphQL call unreadable (see "Merging or
+  approving a pull request is asked, not denied").
 - **Brace expansion.** Bash expands `{a,b}` into several words before the command runs; the
   guard reads the word as written: `git reset {--hard,}`, `gh pr {merge,} 1`,
-  `gh pr review 1 {--approve,}` and `gh api -X PUT repos/o/r/pulls/1/{merge,}` pass. Only
-  rule 9 reads a brace expansion, in a word of `gh api` or `glab api` that is not the value
-  of an option, as a sign that the call may hold any option.
+  `gh pr review 1 {--approve,}` pass. Only rule 9 reads a brace expansion: in an endpoint,
+  as a part that may be any text (`gh api -X PUT repos/o/r/pulls/1/{merge,}` is asked), and
+  in a word of `gh api` or `glab api` that is not the value of an option, as a sign that the
+  call may hold any option, which makes the query of a GraphQL call unreadable.
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
   `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
@@ -622,16 +630,28 @@ Merges and approvals that rule 9 lets through:
   `glab api`, and the words before the subcommand, read an expansion as possible options;
   reading it so in a review would ask for every review whose number is in a variable
   (`gh pr review "$PR" -c -b x`).
-- A variable written without quotes as the value of an option `gh api` or `glab api` knows,
-  which the shell splits into several words (`gh api .../pulls/1/merge -H $H` with
-  `H='x -XPUT'`), and a PowerShell variable that holds an array, which PowerShell hands on
-  as several words: the value of an option the guard knows is read as one word.
-- An endpoint that the shell builds from an expansion, as the act or around it
-  (`gh api -X PUT "$E"`, `gh api -X PUT repos/o/r/pulls/1/{merge,}`, brace expansion
-  above), and a subcommand in a variable (`gh pr $SUB 1`).
-- A URL or a query held in a variable or a file: `curl "$URL"`, `curl -K config`,
-  `wget -i urls.txt`, `curl -d @q.json https://api.github.com/graphql`. The GraphQL
-  endpoint is asked through a downloader only when the command itself names a mutation.
+- A GraphQL call whose query is read although an option of it comes from a variable
+  written without quotes as the value of an option `gh api` or `glab api` knows, which the
+  shell splits into several words (`gh api graphql -f query='{viewer{login}}' -H $H` with
+  `H='x -Fquery=@q.graphql'`), or from a PowerShell variable that holds an array, which
+  PowerShell hands on as several words: the value of an option the guard knows is read as
+  one word.
+- An endpoint that is wholly an expansion, or whose whole path is one, with no character of
+  the path of an act written as text: `gh api -X PUT "$E"`, `curl -X PUT "$URL"`,
+  `curl -X PUT "https://api.github.com/$P"`, `irm -Method Put $u`, an endpoint given by a
+  PowerShell expression (`gh api -X PUT ("repos/o/r/pulls/1/merge")`), which leaves no word
+  in its place, and a subcommand in a variable (`gh pr $SUB 1`). Asking there would ask for
+  every call to a URL in a variable.
+- An expansion that holds a `?` or a `#` (the start of a query or a fragment) or a dot
+  segment (`..`): an expansion is read as any text without `?` and `#`, so
+  `repos/$X/issues` with `X='o/r/pulls/1/merge?'`, or `repos/o/r/issues/$X` with
+  `X='../pulls/1/merge'` where the client or the server removes dot segments, pass.
+- A number of a pull request, a merge request or a review written as text with characters
+  other than digits and those of a `%` escape: such a number is not one, and
+  `repos/$R/pulls/branches/$X` is allowed.
+- A URL or a query held in a file: `curl -K config`, `wget -i urls.txt`,
+  `curl -d @q.json https://api.github.com/graphql`. The GraphQL endpoint is asked through
+  a downloader only when the command itself names a mutation.
 - A mutation name split by an escape other than `^`, `` ` ``, `\`, `'` and `"`, the
   characters dropped before the names are looked for: `merge$""PullRequest` passes. So does
   an escape the server decodes, such as the `\u` escape of JSON
@@ -641,10 +661,11 @@ Merges and approvals that rule 9 lets through:
 - A shell or PowerShell variable named by a letter inside a double-quoted GraphQL query
   (`gh api graphql -f query="mutation{merge$M(input:{}){x}}"`): a `$` followed by a letter
   is read as a GraphQL variable (`query($n:Int!)`), not as a part the shell replaces.
-- An endpoint that the downloader or `gh api` rewrites before it sends it: the URL globbing
-  of `curl` (`.../pulls/1/{merge}`, `.../pulls/1/merg[e-e]`) and the removal of dot
-  segments (`.../pulls/1/x/../merge`, through `gh api` too) spell the endpoint otherwise,
-  and the call passes.
+- An endpoint that the downloader or `gh api` rewrites before it sends it: a set of one
+  element in the URL globbing of `curl` (`.../pulls/1/{merge}`; a range, `merg[e-e]`, and a
+  set with a comma are read as patterns) and the removal of dot segments
+  (`.../pulls/1/x/../merge`, through `gh api` too) spell the endpoint otherwise, and the
+  call passes.
 - An interpreter that makes the HTTP call itself (`python`, `node`, and any other
   program): only `gh`, `glab` and the downloaders of rule 6 are read.
 - Other forge tools (`hub`, `tea`, `az repos`).
@@ -659,7 +680,8 @@ Merges and approvals that rule 9 lets through:
   only gh's (`{owner}`, `{repo}`, `{branch}` and `:owner`, `:repo`, `:branch`, measured with gh
   2.102.0); glab was not available to measure, so an endpoint such as
   `glab api -X PUT projects/:id/merge_requests/2/:namespace` on a namespace named `merge` may
-  pass (`:branch`, which gh fills too, is read and asked).
+  pass (`:branch`, which gh fills too, is read as any text and asked). And glab's `:repo`
+  is read as one segment, as gh's is.
 
 ## Secret files the guard does not recognize
 
@@ -1018,3 +1040,24 @@ Differential runs recorded:
   --allow-escape-sequences`, a GET that was asked because the option was unknown. The 32 long hostile forms were all
   denied by rule 5 with the three versions; timed one at a time (best of three), the slowest took 0.23 s (0.23 s with
   753ec85, 0.22 s before rule 9).
+  Measured again after the scope of the REST part was reduced (round 6: an endpoint of an act is asked whatever the
+  method, the fields and the event; an endpoint with expansions or placeholders is read as act_path reads it), against
+  f0913e2 and against 31a07de, on the same corpus with the round-5 evidence (`?XPUT`, `[-]XPUT`, `~-`, `%X:~0%`,
+  `%A.B%`, `!X!`, `$GITHUB_REPOSITORY` and `${PR}` in an endpoint, with `gh api`, `curl`, `wget`, `Invoke-RestMethod`
+  and `cmd`), everyday commands with expansions or placeholders on endpoints of no act added to the legitimate ones,
+  the reads of an endpoint of an act moved from the legitimate ones to a set asked in vain, and 15 more long hostile
+  forms (endpoints of many `$a/`, `{owner}/`, `{repo}`, `%x%`, `!x!/`, `:owner/`, `?`, `[a]`, `{a,b}/`, `{` parts):
+  15,483 distinct commands, 28,200 with both tools, 84,600 pairs. Against f0913e2: no decision became weaker, every
+  denial stayed a denial (7,376; the same 114 reasons of rule 2 replaced by rule 9), every command that names no
+  forge, GraphQL, `repos/` or `projects/` path (17,610 pairs) and every legitimate one (582 pairs) kept its decision
+  and reason, each of the 180 pairs asked in vain was asked by rule 9, and every rise (31,137) is rule 9 on a covered
+  act or a rule 8 question or denial of the own reading budget (156), no other. Against 31a07de: 6,696 rises from
+  1,253 commands (reads of an endpoint of an act, and endpoints with expansions), no reason changed at the same rank,
+  and 81 pairs fell, from 27 commands: endpoints where `{owner}` and `{repo}`, which hold one segment, or `{branch}`
+  in a path no branch makes an act (`gh api -X DELETE repos/{owner}/{repo}/git/refs/heads/{branch}`,
+  `gh api -X POST 'x/repos/{owner}/{repo}'`, `gh api -X PUT 'repos/o/{repo}/pulls/1'`), asked before because any
+  placeholder outside the repository prefix was read as any endpoint; and, with the PowerShell tool, three
+  `bash -c` scripts whose endpoint ends in a backslash that bash keeps (`repos/o/r/pulls/1/:repo\`), which no
+  placeholder makes the path of an act (how GitHub answers such a path was not measured). The 62 long hostile forms
+  were all denied by rule 5 with the three versions; timed one at a time (best of three), the slowest took 0.31 s
+  (0.18 s with 31a07de, 0.16 s before rule 9).

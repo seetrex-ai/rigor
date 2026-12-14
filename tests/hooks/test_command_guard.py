@@ -1556,9 +1556,18 @@ class Reparsing(Guard):
                 self.assertTrue(out, (tool, options[:20]))  # never allowed
         # rule 9: a downloader given the GraphQL endpoint many times, before a deletion of a root,
         # which is still denied (each word that names it once looked at every word again)
-        for tool, prefix, unit, tail in (("Bash", "curl ", "graphql ", "; rm -rf /"),
-                                         ("Bash", "wget ", "/graphql ", "; rm -rf /"),
-                                         ("PowerShell", "iwr ", "graphql ", "; Remove-Item -Recurse -Force C:\\")):
+        # and an endpoint made of many expansions, placeholders or patterns, each a part of a path
+        # that may name an act (see act_path)
+        hostile = [("Bash", "curl ", "graphql ", "; rm -rf /"), ("Bash", "wget ", "/graphql ", "; rm -rf /"),
+                   ("PowerShell", "iwr ", "graphql ", "; Remove-Item -Recurse -Force C:\\")]
+        hostile += [(tool, prefix, unit, tail) for tool, tail in (("Bash", "; rm -rf /"),
+                                                                  ("PowerShell", "; Remove-Item -Recurse -Force C:\\"))
+                    for prefix, unit in (("gh api repos/", "$a/"), ("curl ", "$a/"), ("gh api ", "{owner}/"),
+                                         ("gh api repos/o/", "{repo}"), ("curl ", "%x%"), ("curl x", "%x"),
+                                         ("gh api repos/", "!x!/"), ("curl ", "repos/$a/"), ("curl ", "pulls/$N/"),
+                                         ("gh api ", ":owner/"), ("curl ", "?"), ("curl ", "[a]"), ("gh api ", "{a,b}/"),
+                                         ("gh api repos/", "{"), ("curl ", "rep$x"))]
+        for tool, prefix, unit, tail in hostile:
             command = prefix + unit * ((99000 - len(prefix) - len(tail)) // len(unit)) + tail
             best = 9.0
             for _ in range(3):
@@ -1857,6 +1866,9 @@ class PullRequests(Guard):
                        "glab mr create -- -- --auto-merge", "glab mr create -t -- -- --auto-merge",
                        "glab mr unapprove 1", "glab mr update 1 --title x", tool=tool)
 
+    # the REST endpoints that merge or approve are asked whatever the method, the fields, the
+    # event and the options: a call that only reads one, or submits a review that does not
+    # approve, is asked in vain (documented)
     REST_ASKED = ("gh api -X PUT repos/o/r/pulls/1/merge",
                   "gh api repos/{owner}/{repo}/pulls/1/merge -f merge_method=squash",
                   "gh api --method PUT /repos/o/r/pulls/1/merge?x=1",
@@ -1865,7 +1877,6 @@ class PullRequests(Guard):
                   "gh api repos/o/r/pulls/1/reviews -f event=approve",
                   "gh api repos/o/r/pulls/1/reviews --input body.json",
                   "gh api repos/o/r/pulls/1/reviews -F event=@e.txt",
-                  "gh api repos/o/r/pulls/1/reviews -f body=x",
                   "gh api -X POST repos/o/r/pulls/1/reviews/9/events -f event=APPROVE",
                   "gh api repos/o/r/merges -f base=main -f head=x",
                   "glab api -X PUT projects/1/merge_requests/2/merge",
@@ -1873,33 +1884,27 @@ class PullRequests(Guard):
                   "glab api projects/1/merge_requests/2/merge -F auto_merge=true",
                   # the path with a trailing slash or in capitals
                   "gh api -X PUT repos/o/r/pulls/1/merge/", "gh api -X PUT REPOS/o/r/PULLS/1/MERGE",
-                  # an event the shell or gh may still replace, or a body from --input
-                  "gh api repos/o/r/pulls/1/reviews -f event=$E", "gh api repos/o/r/pulls/1/reviews -f event=%E%",
-                  # an event in braces: the shell expands {,APPROVE} to APPROVE, and gh fills {branch}
-                  "gh api repos/o/r/pulls/1/reviews -f event={x}", "gh api repos/o/r/pulls/1/reviews -fevent={,APPROVE}",
-                  "gh api repos/o/r/pulls/1/reviews -f event=COMMENT --input r.json",
-                  # an option the guard does not know may take the next word or change the method
-                  "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --unknown-opt",
-                  "gh api -Z repos/o/r/pulls/1/merge")
-    REST_ALLOWED = ("gh api repos/o/r/pulls/1/merge",
-                    "gh api -X GET repos/o/r/pulls/1/merge",
-                    "gh api repos/o/r/pulls/1/reviews",
-                    "gh api repos/o/r/pulls/1/reviews -f event=COMMENT -f body=x",
-                    "gh api repos/o/r/pulls/1/reviews -f event=REQUEST_CHANGES",
-                    "gh api repos/o/r/pulls/1",
+                  # a call that only reads (gh api and glab api send GET when no method, field or
+                  # --input is given), or a review that comments or requests changes
+                  "gh api repos/o/r/pulls/1/merge", "gh api -X GET repos/o/r/pulls/1/merge",
+                  "gh api repos/o/r/pulls/1/merge --method=get", "gh api -X HEAD repos/o/r/pulls/1/merge",
+                  "gh api repos/o/r/pulls/1/reviews", "gh api repos/o/r/pulls/1/reviews --paginate",
+                  "gh api repos/o/r/pulls/1/reviews -f event=COMMENT -f body=x",
+                  "gh api repos/o/r/pulls/1/reviews -f event=REQUEST_CHANGES",
+                  "glab api projects/1/merge_requests/2/merge", "gh api --hostname h.example.com repos/o/r/pulls/1/merge",
+                  "gh api 'repos/o/r/pulls/1/merge?x=a%2Fb%2Fc'", "gh api -- repos/o/r/pulls/1/merge",
+                  # an option the guard does not know
+                  "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api -Z repos/o/r/pulls/1/merge")
+    REST_ALLOWED = ("gh api repos/o/r/pulls/1", "gh api repos/o/r/pulls/1/files", "gh api repos/o/r/pulls",
                     "gh api repos/o/r/pulls/1/reviews/9/dismissals -X PUT -f message=x",
-                    "glab api projects/1/merge_requests/2/merge",
-                    "glab api projects/1/merge_requests/2/approvals",
-                    "gh api repos/o/r/pulls/1/reviews --paginate", "gh api repos/o/r/pulls/1/merge --method=get",
-                    "gh api --hostname h.example.com repos/o/r/pulls/1/merge")
+                    "gh api repos/o/r/pulls/1/reviews/9/comments", "gh api -X POST repos/o/r/issues/1/comments -f body=x",
+                    "glab api projects/1/merge_requests/2/approvals", "glab api projects/1/merge_requests/2",
+                    "gh api repos/o/r/pulls/1/merged", "gh api repos/o/r/merges-x", "gh api repos/o/r/pulls/1/merge/x")
 
     def test_api_calls_to_the_merge_and_review_endpoints(self):
-        # gh api and glab api send GET unless told otherwise or given a field (then POST)
         for tool in self.TOOLS:
             self.ask_forge(API_ACT, *self.REST_ASKED, tool=tool)
             self.allow(*self.REST_ALLOWED, tool=tool)
-        # gh fills {owner}, {repo} and {branch} in the value of -F: on a branch named APPROVE
-        # the event is APPROVE
         self.ask_forge(API_ACT, "gh api repos/o/r/pulls/1/reviews -F event={branch}",
                        "gh api repos/o/r/pulls/1/reviews -F event={owner}")
         self.ask_forge(API_ACT, "gh api repos/o/r/pulls/1/reviews -F 'event={branch}'",
@@ -1911,15 +1916,19 @@ class PullRequests(Guard):
     BEFORE_ASKED = ((API_ACT, ("gh -X PUT api repos/o/r/pulls/1/merge", "gh --method=PUT api repos/o/r/pulls/1/merge",
                                "gh -f merge_method=squash api repos/o/r/pulls/1/merge",
                                "gh -f event=APPROVE api repos/o/r/pulls/1/reviews",
-                               "glab -X PUT api projects/1/merge_requests/2/merge")),
+                               "glab -X PUT api projects/1/merge_requests/2/merge",
+                               # and with any option: the endpoint alone is asked
+                               "gh -X GET api repos/o/r/pulls/1/merge", "gh --paginate api repos/o/r/pulls/1/reviews",
+                               "gh -R o/r api repos/o/r/pulls/1/merge", "glab -R g/p api projects/1/merge_requests/2/merge")),
                     (GH_APPROVE, ("gh pr --approve=true review 1", "gh --approve=true pr review 1",
                                   "gh pr -a=true review 1", "gh pr -b x review --approve 1")),
                     (GH_MERGE, ("gh pr -b x merge 1", "gh -b x pr merge 1", "gh pr -t x merge 1")),
                     (GLAB_MERGE, ("glab mr -m x merge 1",)))
 
-    # an option the shell gives from an expansion is an option for gh, which sends PUT or POST
-    # APPROVE (measured with gh 2.102.0): the call is not provably a GET, and its event and its
-    # query are not read
+    # what an expansion of the shell, cmd or PowerShell gives, an option, a method or an event,
+    # changes nothing on an endpoint of an act: the endpoint alone is asked. Each of these was
+    # allowed while the guard tried to prove that a call only reads, and gh sends it as PUT or
+    # as an approval (measured with gh 2.102.0 by the review rounds 4 and 5)
     EXPANDED_ASKED = ('gh api https://api.github.com/repos/o/r/pulls/1/merge "$(echo -XPUT)"',
                       "gh api -X GET repos/o/r/pulls/1/merge $(echo -XPUT)",
                       "gh api repos/o/r/pulls/1/merge `echo -XPUT`", 'gh api repos/o/r/pulls/1/merge "`echo -XPUT`"',
@@ -1928,37 +1937,133 @@ class PullRequests(Guard):
                       "gh api repos/o/r/pulls/1/merge $M", 'gh api repos/o/r/pulls/1/merge "${M}"',
                       'gh api repos/o/r/pulls/1/merge "$@"', "gh api repos/o/r/pulls/1/merge $",
                       "gh api repos/o/r/pulls/1/merge -{X,}PUT", "gh api repos/o/r/pulls/1/merge {-XPUT,-i}",
-                      "gh api repos/o/r/pulls/1/merge -H $(cat h)",
-                      # before the subcommand, where it may also take the next word
+                      "gh api repos/o/r/pulls/1/merge -H $(cat h)", 'gh api repos/o/r/pulls/1/merge -H "$(cat h)"',
                       'gh "$(echo -XPUT)" api repos/o/r/pulls/1/merge',
-                      "glab api projects/1/merge_requests/2/merge $(echo -XPUT)")
+                      "glab api projects/1/merge_requests/2/merge $(echo -XPUT)",
+                      # a pattern a file named -XPUT matches, the directory before (OLDPWD)
+                      "gh api repos/o/r/pulls/1/merge ?XPUT", "gh api repos/o/r/pulls/1/merge [-]XPUT",
+                      "gh api repos/o/r/pulls/1/merge ~-",
+                      # an expansion that is the value of an option, or after "--"
+                      'gh api repos/o/r/pulls/1/merge -H "Authorization: token $T"',
+                      'gh api repos/o/r/pulls/1/merge --jq "$JQ"', 'gh api -- repos/o/r/pulls/1/merge "$X"',
+                      "echo $(gh api repos/o/r/pulls/1/merge) $(date)")
     EXPANDED_ASKED_POWERSHELL = ("gh api -X GET http://x/repos/o/r/pulls/1/merge @('-X','PUT')",
                                  "gh api http://x/repos/o/r/pulls/1/merge ('-XPUT')",
                                  "gh api http://x/repos/o/r/pulls/1/reviews ('-fevent=APPROVE')",
                                  "gh api http://x/repos/o/r/pulls/1/merge $(echo -XPUT)",
-                                 "gh api http://x/repos/o/r/pulls/1/merge $m", "gh api http://x/repos/o/r/pulls/1/merge @m")
+                                 "gh api http://x/repos/o/r/pulls/1/merge $m", "gh api http://x/repos/o/r/pulls/1/merge @m",
+                                 "gh api http://x/repos/o/r/pulls/1/merge $^")
+    EXPANDED_ASKED_CMD = ("cmd /c gh api repos/o/r/pulls/1/merge %M%", "cmd /c gh api repos/o/r/pulls/1/merge %X:~0%",
+                          "cmd /c gh api repos/o/r/pulls/1/merge %A.B%",
+                          'cmd /v:on /c "gh api repos/o/r/pulls/1/merge !X!"')
 
-    def test_an_option_from_an_expansion_makes_the_call_unprovable(self):
+    def test_an_expansion_changes_nothing_on_an_act_endpoint(self):
         for tool in self.TOOLS:
             self.ask_forge(API_ACT, *self.EXPANDED_ASKED, tool=tool)
+            self.ask_forge(API_ACT, *self.EXPANDED_ASKED_CMD, tool=tool)
         self.ask_forge(API_ACT, *self.EXPANDED_ASKED_POWERSHELL, tool="PowerShell")
-        self.ask_forge(API_ACT, "cmd /c gh api repos/o/r/pulls/1/merge %M%")
-        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' \"$(echo -fquery=@q.graphql)\"")
+        # for GraphQL an option from an expansion still makes the query unreadable: it may be a
+        # query from a file
+        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' \"$(echo -fquery=@q.graphql)\"",
+                       "gh api graphql -f query='query{viewer{login}}' ?Fquery=@q.graphql",
+                       "gh api graphql -f query='query{viewer{login}}' [-]Fquery=@q.graphql",
+                       # ~- is $OLDPWD, whatever it holds
+                       "OLDPWD=-Fquery=@q.graphql gh api graphql -f query='query{viewer{login}}' ~-")
         self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' ('-Fquery=@q.graphql')",
                        tool="PowerShell")
+        for tool in self.TOOLS:
+            self.ask_forge(GQL_ACT, "cmd /c gh api graphql -f query=query{viewer{login}} %Q:~0%",
+                           'cmd /v:on /c "gh api graphql -f query=query{viewer{login}} !Q!"', tool=tool)
         self.ask_forge(GH_MERGE, "gh $X pr merge 1", "gh pr $(echo -b x) merge 1", 'gh "$R" o/r pr merge 1')
         for tool in self.TOOLS:
-            # an expansion that is the value of an option the guard knows, or after "--", gives no
-            # option; neither does one in a call to an endpoint that does not merge or approve
-            self.allow('gh api repos/o/r/pulls/1/merge -H "Authorization: token $T"',
-                       'gh api repos/o/r/pulls/1/merge --jq "$JQ"', 'gh api -- repos/o/r/pulls/1/merge "$X"',
-                       'gh api "repos/$OWNER/$REPO/pulls"', "gh api repos/{owner}/{repo}/pulls --jq '.[].number'",
+            # an expansion in a call to an endpoint that does not merge or approve
+            self.allow('gh api "repos/$OWNER/$REPO/pulls"', "gh api repos/{owner}/{repo}/pulls --jq '.[].number'",
                        "gh api graphql -f query='query($owner:String!){repository(owner:$owner,name:\"r\"){id}}' "
                        "-F owner='{owner}'", "gh pr view $N", 'gh pr review "$PR" -c -b x',
-                       "gh api 'repos/o/r/pulls/1/merge?x=a%2Fb%2Fc'", tool=tool)
-        self.allow('gh api repos/o/r/pulls/1/merge -H "$(cat h)"',
-                   # a substitution after the one that holds the call is not in the call
-                   "echo $(gh api repos/o/r/pulls/1/merge) $(date)")
+                       'gh api repos/o/r/pulls/1/files -H "Authorization: token $T" "$(echo -XPUT)"', tool=tool)
+
+    # an endpoint whose parts come from expansions or placeholders is asked when some text in
+    # their place makes it an endpoint of an act (an expansion may hold "/": $GITHUB_REPOSITORY
+    # is owner/repo)
+    WILDCARD_ASKED = ('gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/1/merge"',
+                      'gh api "repos/$R/pulls/$N/reviews" -f event=APPROVE',
+                      "gh api -X PUT 'repos/{owner}/{repo}/pulls/1/{branch}'",
+                      "gh api -X PUT 'repos/:owner/:repo/pulls/1/:branch'",
+                      'curl -X PUT "https://api.github.com/repos/${GITHUB_REPOSITORY}/pulls/${PR}/merge"',
+                      'curl -X POST "$API/projects/$ID/merge_requests/$M/approve"',
+                      'wget --method=PUT "https://api.github.com/repos/$GITHUB_REPOSITORY/pulls/$PR/merge"',
+                      'curl -X PUT "$PR_URL/merge"', 'curl -X PUT "${PR_URL}/merge?x=1"',
+                      'gh api -X PUT "repos/$(echo o/r)/pulls/1/merge"', "gh api -X PUT repos/$(echo o/r)/pulls/1/merge",
+                      "gh api -X PUT 'repos/o/r/pulls/{1,2}/merge'",
+                      "gh api -X PUT repos/o/r/pulls/1/merg?", "gh api -X PUT 'repos/o/r/pulls/[1]/merge'",
+                      "gh api -X POST 'repos/o/r/pulls/1/reviews/$ID/events'", 'gh api -X POST "repos/$R/merges"',
+                      'gh api -X PUT "repos/$R/pulls/%31/merge"',
+                      # a brace expansion, and {branch} and :branch, which may hold "/"
+                      'gh api -X PUT "repos/$R/pulls/{1,2}/merge"', 'gh api -X PUT "repos/$R/pulls/{1..3}/merge"',
+                      "gh api -X PUT 'repos/o/{branch}/merge'", "glab api -X PUT 'projects/1/:branch/merge'",
+                      "glab api -X PUT 'projects/:id/merge_requests/1/:branch'",
+                      # a final segment that is only an expansion may be merge (asked in vain when it is not)
+                      "gh api -X PUT repos/o/r/pulls/1/$X", 'gh api "repos/$R/pulls/$N"', 'gh api "repos/$R"',
+                      'gh api "repos/$R/issues/$N"', 'curl "https://api.github.com/repos/$R"')
+    WILDCARD_ASKED_POWERSHELL = (
+        'Invoke-RestMethod -Method Put "https://api.github.com/repos/$env:GITHUB_REPOSITORY/pulls/1/merge"',
+        'irm "https://api.github.com/repos/$repo/pulls/$pr/merge" -Method Put',
+        'gh api -X PUT "repos/$($r.FullName)/pulls/1/merge"', 'iwr -Method Post "$base/repos/${env:R}/merges"')
+    WILDCARD_ASKED_CMD = ("cmd /c gh api -X PUT repos/%GITHUB_REPOSITORY%/pulls/1/merge",
+                          'cmd /v:on /c "gh api -X PUT repos/!R!/pulls/1/merge"',
+                          "cmd /c curl -X PUT https://api.github.com/repos/%R:~0%/pulls/1/merge")
+    WILDCARD_ALLOWED = ("gh api repos/{owner}/{repo}/pulls", 'gh api "repos/$O/$R/issues/$N/comments"',
+                        "gh api repos/{owner}/{repo}/commits/{branch}/status", "gh api repos/{owner}/{repo}/branches/{branch}",
+                        "gh api repos/{owner}/{repo}", "gh api repos/:owner/:repo/pulls/1/files",
+                        "gh api 'repos/{owner}/{repo}/git/refs/heads/{branch}'", 'gh api "repos/$R/pulls"',
+                        'gh api "repos/$R/pulls/$N/files"', 'gh api "repos/$R/pulls/$N/comments"',
+                        "gh api -X POST repos/{owner}/{repo}/issues -F title={branch}",
+                        # {owner} and {repo} hold one segment each: gh fills them with the owner and the name
+                        "gh api -X POST 'x/repos/{owner}/{repo}'", "gh api -X POST 'repos/o/r/pulls/1/repos/{owner}/{repo}'",
+                        # an endpoint that is only an expansion, or whose path is (documented gap)
+                        'gh api "$URL"', 'curl -X PUT "$U"', 'curl "https://api.github.com/$P"', 'curl "$BASE/$path"',
+                        'curl -H "Authorization: token $T" "$API/user"', 'curl -o "$OUT/file.json" "$BASE/x.json"',
+                        # a number of a pull request written as text is digits (or a %-escape), and
+                        # a segment holds no blank
+                        'gh api "repos/$R/pulls/branches/$X"', 'gh api "repos/$O/r x/merges"',
+                        # a placeholder ends before a character that is not a letter, a digit or "_"
+                        "gh api -X PUT 'repos/o/:branch1/merge'",
+                        # one path does not run on into the next
+                        'gh api "$X/repos/o/r/pulls/1/mergerepos/o/r/pulls/1/reviews"')
+
+    def test_an_endpoint_with_expansions_or_placeholders(self):
+        for tool in self.TOOLS:
+            self.ask_forge(API_ACT, *self.WILDCARD_ASKED, tool=tool)
+            self.ask_forge(API_ACT, *self.WILDCARD_ASKED_CMD, tool=tool)
+            self.allow(*self.WILDCARD_ALLOWED, tool=tool)
+        self.ask_forge(API_ACT, *self.WILDCARD_ASKED_POWERSHELL, tool="PowerShell")
+        # in PowerShell a backtick escapes
+        self.ask_forge(API_ACT, "gh api -X PUT repos/`echo o/r`/pulls/1/merge", 'gh api -X PUT "repos/`echo o/r`/pulls/1/merge"')
+        # $env:NAME is one expansion in PowerShell: the whole of it may be merge
+        self.ask_forge(API_ACT, 'irm -Method Put "https://h/repos/o/r/pulls/1/$env:ACTION"', tool="PowerShell")
+        # gh fills {repo} with the name of the repository, which may be "repo"
+        self.ask_forge(API_ACT, "gh api -X POST '{repo}s/o/r/merges'")
+
+    def test_intent_no_call_to_an_act_endpoint_is_exempt(self):
+        """INTENT: a call to a REST endpoint that merges or approves is asked whatever its
+        method, its fields, its event and its options: the guard does not try to prove that
+        such a call only reads.
+        CONTEXT: five review rounds each found an expansion of the shell, cmd or PowerShell that
+        turns into an option ("$(echo -XPUT)", %X:~0%, !X!, ?XPUT with a file named -XPUT, ~-)
+        and so made a "provable GET" false. The owner chose to ask on the endpoint alone (option
+        b, 2026-12-13): reading a review or the merge state with gh api is asked in vain.
+        EXPIRES IF: the guard reads a command as the shell that runs it does, expansions included."""
+        endpoints = ("repos/o/r/pulls/1/merge", "repos/o/r/pulls/1/reviews", "repos/o/r/pulls/1/reviews/2/events",
+                     "repos/o/r/merges", "projects/1/merge_requests/2/merge", "projects/1/merge_requests/2/approve")
+        for endpoint in endpoints:
+            for options in ("", "-X GET ", "--method=get ", "-X HEAD ", "-f event=COMMENT ", "-F event=REQUEST_CHANGES ",
+                            "--paginate ", "--jq . ", "-i ", "-- "):
+                for tool in self.TOOLS:
+                    self.ask_forge(API_ACT, f"gh api {options}{endpoint}", f"glab api {options}{endpoint}", tool=tool)
+            for options in ("", "-X GET ", "-G ", "--head ", "-I "):
+                self.ask_forge(API_ACT, f"curl {options}https://h.example.com/{endpoint}", f"wget {options}https://h/{endpoint}")
+            self.ask_forge(API_ACT, f"irm -Method Get https://h/{endpoint}", f"Invoke-WebRequest -Method Head https://h/{endpoint}",
+                           tool="PowerShell")
 
     def test_options_written_before_the_subcommand_are_read(self):
         for act, commands in self.BEFORE_ASKED:
@@ -1970,13 +2075,7 @@ class PullRequests(Guard):
         self.ask_forge(GH_MERGE, "gh pr --label merge list", "gh --help pr merge")
         for tool in self.TOOLS:
             self.allow("gh pr view merge", "gh -R o/r pr view merge", "gh pr --approve=false review 1",
-                       "gh -X GET api repos/o/r/pulls/1/merge", "gh --method=get api repos/o/r/pulls/1/merge",
-                       "gh --paginate api repos/o/r/pulls/1/reviews",
-                       # -R and --repo are read as glab's option that takes a repository; gh api has
-                       # neither, and gh fails on them without sending anything (gh 2.102.0)
-                       "gh -R o/r api repos/o/r/pulls/1/merge", "gh --repo=o/r api repos/o/r/pulls/1/merge",
-                       "glab -R g/p api projects/1/merge_requests/2/merge", "gh --repo o/r api repos/o/r/pulls/1/merge",
-                       tool=tool)
+                       "gh -X GET api repos/o/r/pulls/1/files", "gh -R o/r api repos/o/r/pulls", tool=tool)
             self.ask_forge(API_ACT, "gh -R o/r api -X PUT repos/o/r/pulls/1/merge",
                            "glab --repo g/p api -X PUT projects/1/merge_requests/2/merge", tool=tool)
 
@@ -2090,9 +2189,8 @@ class PullRequests(Guard):
                            "gh api repos/o/r/pulls/1/reviews --field event=:branch",
                            # the words after "--" are endpoints too
                            "gh api -X PUT -- 'repos/o/r/pulls/1/{repo}'",
-                           # the repository prefix is read only where it leads the word
-                           "gh api -X POST 'x/repos/{owner}/{repo}'",
-                           "gh api -X POST 'repos/o/r/pulls/1/repos/{owner}/{repo}'",
+                           # with any method
+                           "gh api 'repos/o/r/pulls/1/{repo}'", "gh api repos/o/r/pulls/1/reviews -f event=:owner -f body=x",
                            # glab api is read the same way
                            "glab api -X PUT projects/1/merge_requests/2/:branch",
                            "glab api -X PUT 'projects/1/merge_requests/2/{branch}'", tool=tool)
@@ -2106,10 +2204,12 @@ class PullRequests(Guard):
                        "gh api -X POST /repos/{owner}/{repo}/issues -f title=x",
                        "gh api -X POST repos/:owner/:repo/issues -F title={branch}",
                        "gh api -X PATCH repos/{owner}/{repo} -f description=x",
-                       # a GET, a placeholder in capitals (sent as it is), a longer word
-                       "gh api 'repos/o/r/pulls/1/{repo}'", "gh api -X GET 'repos/o/r/git/ref/heads/{branch}'",
+                       # {branch} in a path that no branch name makes an act, a placeholder in
+                       # capitals (sent as it is), a longer word
+                       "gh api -X DELETE 'repos/o/r/git/refs/heads/{branch}'",
                        "gh api -X PUT 'repos/o/r/pulls/1/{REPO}'", "gh api -X PUT 'repos/o/r/pulls/1/x:repository'",
-                       "gh api repos/o/r/pulls/1/reviews -f event=:owner -f body=x", tool=tool)
+                       # {owner} and {repo} hold one segment each
+                       "gh api -X POST 'x/repos/{owner}/{repo}'", "gh api -X PUT 'repos/o/{repo}/pulls/1'", tool=tool)
 
     def test_a_mutation_name_joined_by_a_line_continuation_is_read(self):
         # outside quotes, a backslash and a newline join the two lines into one word; inside
@@ -2139,13 +2239,13 @@ class PullRequests(Guard):
         self.assertLess(best, 2.0, best)
         self.deny(5, command)
 
-    def test_gets_with_each_known_option_stay_allowed(self):
+    def test_each_known_option_on_an_endpoint(self):
+        options = ("--jq .", "-q .", "-p x", "-t '{{.}}'", "-H 'Accept: x'", "--cache 1h", "-i", "--include", "--silent",
+                   "--verbose", "--slurp --paginate", "--header 'Accept: x'", "--preview x", "--template '{{.}}'",
+                   "--allow-escape-sequences")
         for tool in self.TOOLS:
-            self.allow(*(f"gh api repos/o/r/pulls/1/reviews {option}"
-                         for option in ("--jq .", "-q .", "-p x", "-t '{{.}}'", "-H 'Accept: x'", "--cache 1h", "-i",
-                                        "--include", "--silent", "--verbose", "--slurp --paginate",
-                                        "--header 'Accept: x'", "--preview x", "--template '{{.}}'",
-                                        "--allow-escape-sequences")), tool=tool)
+            self.allow(*(f"gh api repos/o/r/pulls/1/files {option}" for option in options), tool=tool)
+            self.ask_forge(API_ACT, *(f"gh api repos/o/r/pulls/1/reviews {option}" for option in options), tool=tool)
             # an option given its value with "=" or glued to it takes no next word
             self.allow("gh pr --repo=o/r view merge", "gh pr -Ro/r view merge", tool=tool)
 
@@ -2241,7 +2341,8 @@ class PullRequests(Guard):
         EXPIRES IF: never, while rule 9 exists."""
         for tool in self.TOOLS:
             for mode in command_guard.ASK_MODES + self.UNASKED_MODES:
-                for command in self.READ_ONLY + self.REST_ALLOWED[:1] + ("gh api graphql -f query='query{viewer{login}}'",):
+                for command in self.READ_ONLY + self.REST_ALLOWED[:1] + ("gh api graphql -f query='query{viewer{login}}'",
+                                                                         "gh api repos/{owner}/{repo}/pulls"):
                     self.assertEqual(self.answer(command, mode=mode, tool=tool), ("", ""), (mode, tool, command))
 
     SPELLINGS_BASH = ("eval gh pr merge 1", "eval 'gh pr merge 1'", "bash -c 'gh pr merge 1'", "sh -c 'gh pr merge 1'",
