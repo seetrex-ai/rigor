@@ -349,9 +349,17 @@ MUTATIONS = re.compile(r"(?<![\w$])(?:mergePullRequest|enablePullRequestAutoMerg
                        r"addPullRequestReview|submitPullRequestReview|mergeBranch|mergeRequestAccept)(?!\w)")
 GQL_DOCUMENT = re.compile(r"\s*(?:\{|query\b|mutation\b|subscription\b|fragment\b|#)")  # a GraphQL document, as written
 # in a GraphQL query given as text: what a shell or PowerShell may still replace, a
-# backtick, $( and ${, and a special parameter ($@, $*, $#, $?, $!, $$, $-, $0 to $9);
-# not a GraphQL variable ($n), a $ followed by a letter
-GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9-]")
+# backtick, $( and ${, and a special parameter ($@, $*, $#, $?, $!, $$, $-, $_, $0 to $9;
+# $_ is also the pipeline variable of PowerShell); not a GraphQL variable ($n), a $
+# followed by a letter
+GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9_-]")
+# what gh replaces with the repository or the branch of the call in the endpoint and in the
+# value of -F (--field), not of -f: {owner}, {repo}, {branch}, and :owner, :repo, :branch
+# before a character that is not a letter, a digit or "_" (measured with gh 2.102.0; case
+# matters: {REPO} is sent as it is). The repository prefix of an endpoint written with them,
+# repos/{owner}/{repo}/, names the repository of the call, which is not part of the act.
+PLACEHOLDER = re.compile(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)(?![0-9A-Za-z_])")
+REPO_PREFIX = re.compile(r"(?:^|/)repos/(?:\{owner\}|:owner)/(?:\{repo\}|:repo)(?=[/?#]|$)")
 # the options of gh api and glab api: short letters that take a value, the one short switch,
 # long options that take a value, long switches. -R and --repo, the global option of both
 # tools, take a repository and never change the method (gh -R o/r api ...)
@@ -362,6 +370,7 @@ API_LONG = ("--method", "--field", "--raw-field", "--form", "--header", "--input
 API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp")
 METHODS = ("-X", "--method")
 FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
+FILLED = ("-F", "--field")  # the fields whose value gh fills (see PLACEHOLDER)
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
 # so far ("reread"), the characters of scripts read so far ("resplit"), the readings
@@ -369,8 +378,9 @@ FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
 # and the PowerShell text left to read as its tokenizer bounds it ("tokenized"), the texts
 # left so far ("tokenized_made") and the characters of those read ("tokenized_chars"); for
 # rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
-# what each word names among ENDPOINTS ("endpoints") and whether the command names a
-# mutation of MUTATIONS ("mutations")
+# what each word names among ENDPOINTS ("endpoints"), whether the command names a
+# mutation of MUTATIONS ("mutations") and whether each word, as the guard reads it, names
+# one ("mutation_words")
 CALL = {}
 
 
@@ -1211,8 +1221,10 @@ def forge_paths(args):
     ("mr", word) for a command of those groups. Both tools find the subcommand as cobra
     does: options are dropped wherever they stand, and an option written without "=" as
     one word (--name) or as one letter (-x) takes the next word as its value unless the
-    tool knows it as a switch. The guard does not know every option of every version, so
-    it reads each such option both ways, and a path any reading gives is returned. The
+    tool knows it as a switch; an empty word and "-" are neither an option nor a
+    subcommand, and are passed over (gh '' pr merge, gh pr - merge). The guard does not
+    know every option of every version, so it reads each such option both ways, and a
+    path any reading gives is returned. The
     value of -R and --repo is always skipped (gh -R o/r pr merge, gh pr -R o/r merge),
     and every word after "--" is positional. Linear: at each word at most three states
     (no word yet, after "pr", after "mr") are carried."""
@@ -1229,9 +1241,11 @@ def forge_paths(args):
                     paths.add(("api", ""))
                 elif rest[:1] in (["pr"], ["mr"]):
                     paths.add((rest[0], rest[1] if len(rest) > 1 else ""))
+            elif a in ("", "-"):
+                pending[i + 1].add(first)
             elif a in ("-R", "--repo"):
                 pending[i + 2].add(first)
-            elif a.startswith("-") and a != "-":
+            elif a.startswith("-"):
                 pending[i + 1].add(first)
                 if "=" not in a and (a.startswith("--") or len(a) == 2):
                     pending[i + 2].add(first)  # the reading in which it takes the next word
@@ -1316,14 +1330,17 @@ def check_forge(word, args):
 
 def api_fields(word, rest):
     """What the options of gh api or glab api say: (the methods given, the fields given,
-    whether a body is read from --input, clear). clear is false when an option is not one
-    the guard knows, which could take the next word or change the method."""
-    methods, fields, has_input, clear = [], [], False, True
+    the fields given with -F or --field, whether a body is read from --input, clear, the
+    words that are not an option or the value of one). clear is false when an option is
+    not one the guard knows, which could take the next word or change the method; such an
+    option is read as a switch, so that the words it may take stay among the others."""
+    methods, fields, filled, has_input, clear, others = [], [], [], False, True, []
     takes, i = API_SHORT.get(word, ""), 0
     while i < len(rest):
         a = rest[i]
         i += 1
         if a == "--":
+            others += rest[i:]
             break
         if a.startswith("--"):
             option, eq, value = a.partition("=")
@@ -1348,14 +1365,17 @@ def api_fields(word, rest):
             if not option:
                 continue
         else:
+            others.append(a)
             continue
         if option in METHODS:
             methods.append(value)
         elif option in FIELDS:
             fields.append(value)
+            if option in FILLED:
+                filled.append(value)
         elif option == "--input":
             has_input = True
-    return methods, fields, has_input, clear
+    return methods, fields, filled, has_input, clear, others
 
 
 def check_api(word, rest):
@@ -1363,28 +1383,37 @@ def check_api(word, rest):
     may be the endpoint. A REST endpoint that merges or approves is asked unless the call is
     provably a GET (both tools send a GET unless a method, a field or --input is given); a
     review is not asked either when its fields give it an event, plainly written, that is
-    not APPROVE. The GraphQL endpoint is asked when the command names a mutation that merges
-    or approves, or when its query cannot be read (from a file, from --input, or not
-    written as a GraphQL document)."""
+    not APPROVE. The GraphQL endpoint is asked when the command, or a query as the guard
+    reads it, names a mutation that merges or approves, or when its query cannot be read
+    (from a file, from --input, not written as a GraphQL document, or filled by gh). A
+    word that is not an option or the value of one and holds a placeholder of PLACEHOLDER
+    outside its repository prefix may be any endpoint once gh fills it: it is asked unless
+    the call is provably a GET."""
+    methods, fields, filled, has_input, clear, others = api_fields(word, rest)
     kinds = {endpoint_kind(a) for a in rest if not a.startswith("-")}
-    if not kinds - {""}:
+    filled_path = any(PLACEHOLDER.search(REPO_PREFIX.sub("", a)) for a in others)
+    if not kinds - {""} and not filled_path:
         return
-    methods, fields, has_input, clear = api_fields(word, rest)
     get = clear and (all(m.lower() == "get" for m in methods) if methods else not (fields or has_input))
     if kinds & {"merge", "repo-merge"} and not get:
         ask_forge(API_ACT)
     if "review" in kinds and not get:
         events = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "event"]
-        # gh fills {owner}, {repo} and {branch} in the value of -F: an event so written is not plain
-        plain = all(not re.search(r"[$`%{]", v) and not v.startswith("@") for v in events)
+        # gh fills {owner}, {repo} and {branch} (and :owner, :repo, :branch) in the value of -F:
+        # an event so written is not plain
+        plain = all(not re.search(r"[$`%{]", v) and not v.startswith("@") for v in events) and not any(
+            f.partition("=")[0].lower() == "event" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
         if has_input or not events or not plain or any(v.lower() == "approve" for v in events):
             ask_forge(API_ACT)
     if "graphql" in kinds:
         queries = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "query"]
         opaque = has_input or not queries or any(f.partition("=")[2].startswith("@") for f in fields) or any(
-            not GQL_DOCUMENT.match(q) or GQL_OPAQUE.search(q) for q in queries)
-        if opaque or mutations():
+            not GQL_DOCUMENT.match(q) or GQL_OPAQUE.search(q) for q in queries) or any(
+            f.partition("=")[0].lower() == "query" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
+        if opaque or mutations() or any(names_mutation(q) for q in queries):
             ask_forge(GRAPHQL_ACT)
+    if filled_path and not get:
+        ask_forge(API_ACT)
 
 
 def endpoint_kind(token):
@@ -1410,14 +1439,27 @@ def mutations():
     return found
 
 
+def names_mutation(word):
+    """Whether a word, as the guard reads it, names a mutation of MUTATIONS: a name the text
+    of the command splits, as a line continuation outside quotes does, is whole in the word
+    (merge"\\ + newline + "PullRequest). Worked out once for each word in a call."""
+    memo = CALL.setdefault("mutation_words", {})
+    found = memo.get(word)
+    if found is None:
+        found = bool(MUTATIONS.search(word))
+        memo[word] = found
+    return found
+
+
 def check_endpoint(args):
     """Rule 9 for a downloader (curl, wget, Invoke-WebRequest...): a word that names an
     endpoint that merges or approves is asked, whatever the method (the guard does not
-    work out the method of each tool); the GraphQL endpoint only when the command names a
-    mutation that merges or approves."""
+    work out the method of each tool); the GraphQL endpoint only when the command, or one
+    of its words as the guard reads them, names a mutation that merges or approves."""
     for a in args:
         kind = endpoint_kind(a)
-        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and mutations()):
+        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and (
+                mutations() or any(names_mutation(w) for w in args))):
             ask_forge(API_ACT if kind != "graphql" else GRAPHQL_ACT)
 
 
