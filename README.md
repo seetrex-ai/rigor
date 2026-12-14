@@ -185,7 +185,7 @@ What the method does avoid is spending that buys no quality:
 
 The rules are in [`rules/rigor-core.md`](rules/rigor-core.md) and [`rules/rigor-agents.md`](rules/rigor-agents.md).
 
-**Next to other tools.** rigor uses what Claude Code already costs you, your subscription's quota or your API usage, with no additional payment; the command guard runs no model and uses no tokens. It works alongside Claude Code's `/ship` command and alongside the review and approval features on your forge's side, such as GitHub's own reviews and required approvals. Rule 9 of the guard asks you before an agent merges or approves a pull request or a merge request, or turns on its auto-merge (where nobody can be asked, it denies the command), so that decision stays with you whatever tool drove the change. Branch protection and required reviews on the forge remain the barrier; the guard is a seatbelt, and rigor works alongside them.
+**Next to other tools.** rigor uses what Claude Code already costs you, your subscription's quota or your API usage, with no additional payment; the command guard runs no model and uses no tokens. It works alongside Claude Code's `/ship` command and alongside the review and approval features on your forge's side, such as GitHub's own reviews and required approvals. Rule 9 of the guard asks you before an agent merges or approves a pull request or a merge request, or turns on its auto-merge (where nobody can be asked, it denies the command), so that decision stays with you for the commands the guard reads. Branch protection and required reviews on the forge remain the barrier; the guard is a seatbelt, and rigor works alongside them.
 
 ## How it works
 

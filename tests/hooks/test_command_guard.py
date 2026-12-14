@@ -1806,7 +1806,9 @@ class PullRequests(Guard):
         approves = ("gh pr review --approve", "gh pr review -a", "gh pr review 12 -a", "gh pr review -a 12",
                     "gh pr review -ab LGTM", "gh pr review -ca", "gh pr review --approve=true",
                     "gh pr review --approve=1", "gh pr review -a=true", "gh pr review -R o/r -a",
-                    "gh -R o/r pr review 12 --approve", 'gh pr review 12 --approve --body "ok"')
+                    "gh -R o/r pr review 12 --approve", 'gh pr review 12 --approve --body "ok"',
+                    # -b takes the rest of its cluster as its value: the next word is read again
+                    "gh pr review 1 -bLGTM -a")
         for tool in self.TOOLS:
             self.ask_forge(GH_APPROVE, *approves, tool=tool)
 
@@ -1815,7 +1817,11 @@ class PullRequests(Guard):
             self.allow("gh pr review -c -b x", "gh pr review -r -b x", "gh pr review --approve=false",
                        "gh pr review -a=false", "gh pr review -a=0", "gh pr review --approve=0",
                        "gh pr review --approve=f", "gh pr review -ba", "gh pr review -- -a",
-                       "gh pr review 12 --comment --body 'approve later'", tool=tool)
+                       "gh pr review 12 --comment --body 'approve later'",
+                       # --body takes the next word; FALSE in any case; -R takes the rest of its
+                       # cluster as its value (-Ra is the repository "a")
+                       "gh pr review 1 --body -a -c", "gh pr review 1 --approve=FALSE", "gh pr review -Ra 1",
+                       tool=tool)
 
     def test_glab_merge_approve_and_auto_merge_are_asked(self):
         for tool in self.TOOLS:
@@ -1827,6 +1833,7 @@ class PullRequests(Guard):
             self.ask_forge(GLAB_AUTO, "glab mr create --auto-merge", "glab mr create --fill --auto-merge -y",
                            tool=tool)
             self.allow("glab mr create --auto-merge=false", "glab mr create --fill -y", "glab mr revoke 1",
+                       "glab mr create -- --auto-merge",
                        "glab mr unapprove 1", "glab mr update 1 --title x", tool=tool)
 
     REST_ASKED = ("gh api -X PUT repos/o/r/pulls/1/merge",
@@ -1842,7 +1849,15 @@ class PullRequests(Guard):
                   "gh api repos/o/r/merges -f base=main -f head=x",
                   "glab api -X PUT projects/1/merge_requests/2/merge",
                   "glab api projects/g%2Fp/merge_requests/2/approve -f sha=x",
-                  "glab api projects/1/merge_requests/2/merge -F auto_merge=true")
+                  "glab api projects/1/merge_requests/2/merge -F auto_merge=true",
+                  # the path with a trailing slash or in capitals
+                  "gh api -X PUT repos/o/r/pulls/1/merge/", "gh api -X PUT REPOS/o/r/PULLS/1/MERGE",
+                  # an event the shell or gh may still replace, or a body from --input
+                  "gh api repos/o/r/pulls/1/reviews -f event=$E", "gh api repos/o/r/pulls/1/reviews -f event=%E%",
+                  "gh api repos/o/r/pulls/1/reviews -f event=COMMENT --input r.json",
+                  # an option the guard does not know may take the next word or change the method
+                  "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --unknown-opt",
+                  "gh api -Z repos/o/r/pulls/1/merge")
     REST_ALLOWED = ("gh api repos/o/r/pulls/1/merge",
                     "gh api -X GET repos/o/r/pulls/1/merge",
                     "gh api repos/o/r/pulls/1/reviews",
@@ -1851,12 +1866,52 @@ class PullRequests(Guard):
                     "gh api repos/o/r/pulls/1",
                     "gh api repos/o/r/pulls/1/reviews/9/dismissals -X PUT -f message=x",
                     "glab api projects/1/merge_requests/2/merge",
-                    "glab api projects/1/merge_requests/2/approvals")
+                    "glab api projects/1/merge_requests/2/approvals",
+                    "gh api repos/o/r/pulls/1/reviews --paginate", "gh api repos/o/r/pulls/1/merge --method=get",
+                    "gh api --hostname h.example.com repos/o/r/pulls/1/merge")
 
     def test_api_calls_to_the_merge_and_review_endpoints(self):
         # gh api and glab api send GET unless told otherwise or given a field (then POST)
-        self.ask_forge(API_ACT, *self.REST_ASKED)
-        self.allow(*self.REST_ALLOWED)
+        for tool in self.TOOLS:
+            self.ask_forge(API_ACT, *self.REST_ASKED, tool=tool)
+            self.allow(*self.REST_ALLOWED, tool=tool)
+        # gh fills {owner}, {repo} and {branch} in the value of -F: on a branch named APPROVE
+        # the event is APPROVE
+        self.ask_forge(API_ACT, "gh api repos/o/r/pulls/1/reviews -F event={branch}",
+                       "gh api repos/o/r/pulls/1/reviews -F event={owner}")
+        self.ask_forge(API_ACT, "gh api repos/o/r/pulls/1/reviews -F 'event={branch}'",
+                       "gh api repos/o/r/pulls/1/reviews -F 'event={repo}'", tool="PowerShell")
+
+    # gh and glab find the subcommand as cobra does, dropping options wherever they stand, and
+    # read every option against it: options written before the subcommand count (measured
+    # with gh 2.102.0, which performs each of these acts)
+    BEFORE_ASKED = ((API_ACT, ("gh -X PUT api repos/o/r/pulls/1/merge", "gh --method=PUT api repos/o/r/pulls/1/merge",
+                               "gh -f merge_method=squash api repos/o/r/pulls/1/merge",
+                               "gh -f event=APPROVE api repos/o/r/pulls/1/reviews",
+                               "glab -X PUT api projects/1/merge_requests/2/merge")),
+                    (GH_APPROVE, ("gh pr --approve=true review 1", "gh --approve=true pr review 1",
+                                  "gh pr -a=true review 1", "gh pr -b x review --approve 1")),
+                    (GH_MERGE, ("gh pr -b x merge 1", "gh -b x pr merge 1", "gh pr -t x merge 1")),
+                    (GLAB_MERGE, ("glab mr -m x merge 1",)))
+
+    def test_options_written_before_the_subcommand_are_read(self):
+        for act, commands in self.BEFORE_ASKED:
+            for tool in self.TOOLS:
+                self.ask_forge(act, *commands, tool=tool)
+        self.ask_forge(GLAB_AUTO, "glab --auto-merge mr create", "glab mr --auto-merge create --fill")
+        # the word after an option before the subcommand is read both as its value and as the
+        # subcommand: a branch named merge after a switch is asked in vain (documented)
+        self.ask_forge(GH_MERGE, "gh pr --label merge list", "gh --help pr merge")
+        for tool in self.TOOLS:
+            self.allow("gh pr view merge", "gh -R o/r pr view merge", "gh pr --approve=false review 1",
+                       "gh -X GET api repos/o/r/pulls/1/merge", "gh --method=get api repos/o/r/pulls/1/merge",
+                       "gh --paginate api repos/o/r/pulls/1/reviews",
+                       # -R and --repo take a repository: the call stays a GET
+                       "gh -R o/r api repos/o/r/pulls/1/merge", "gh --repo=o/r api repos/o/r/pulls/1/merge",
+                       "glab -R g/p api projects/1/merge_requests/2/merge", "gh --repo o/r api repos/o/r/pulls/1/merge",
+                       tool=tool)
+            self.ask_forge(API_ACT, "gh -R o/r api -X PUT repos/o/r/pulls/1/merge",
+                           "glab --repo g/p api -X PUT projects/1/merge_requests/2/merge", tool=tool)
 
     MUTATIONS = ("mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest", "addPullRequestReview",
                  "submitPullRequestReview", "mergeBranch")
@@ -1874,8 +1929,18 @@ class PullRequests(Guard):
                        "gh api graphql --input q.json", "gh api graphql -f query=$(cat q.graphql)", "gh api graphql",
                        # a field read from a file, and code run inside the query text
                        "gh api graphql -f query='query($b:String!){viewer{login}}' -F b=@body.txt",
-                       'gh api graphql -f query="mutation{$(cat m.txt)}"', 'gh api graphql -f query="query{`cat q`}"')
-        self.ask_forge(GQL_ACT, 'gh api graphql -f query="query{$(Get-Content q.txt)}"', tool="PowerShell")
+                       'gh api graphql -f query="mutation{$(cat m.txt)}"', 'gh api graphql -f query="query{`cat q`}"',
+                       'gh api graphql -f query="query{${Q}}"', 'gh api graphql -f query="mutation{${M}}"',
+                       # a special parameter of the shell, which gh never sees as written
+                       'gh api graphql -f query="mutation{merge$@PullRequest(input:{})}"',
+                       'gh api graphql -f query="mutation{merge$9PullRequest(input:{})}"',
+                       'gh api graphql -f query="mutation{merge$*PullRequest(input:{})}"')
+        self.ask_forge(GQL_ACT, 'gh api graphql -f query="query{$(Get-Content q.txt)}"',
+                       'gh api graphql -f query="query{${Q}}"', tool="PowerShell")
+        # a mutation name split by the characters that quote or escape is still read
+        for tool in self.TOOLS:
+            self.ask_forge(GQL_ACT, "gh api graphql -f query='mutation{merge'\"Pull\"'Request(input:{}){x}}'",
+                           "gh api graphql -f query=mutation{merge\\PullRequest(input:{}){x}}", tool=tool)
 
     def test_graphql_calls_that_only_read_or_comment_are_allowed(self):
         self.allow("gh api graphql -f query='query{viewer{login}}'",
@@ -1885,7 +1950,11 @@ class PullRequests(Guard):
                    "{clientMutationId}}'",
                    # the names are read as whole words
                    "gh api graphql -f query='mutation{addPullRequestReviewComment(input:{body:\"y\"})"
-                   "{clientMutationId}}'")
+                   "{clientMutationId}}'",
+                   # the other forms a GraphQL document begins with
+                   "gh api graphql -f query='fragment F on User{login} query{viewer{...F}}'",
+                   "gh api graphql -f query='# c\nquery{viewer{login}}'",
+                   "gh api graphql -f query='subscription{x}'")
 
     def test_downloaders_on_the_merge_and_review_endpoints_are_asked(self):
         self.ask_forge(API_ACT, "curl -X PUT https://api.github.com/repos/o/r/pulls/1/merge",
@@ -1893,8 +1962,15 @@ class PullRequests(Guard):
                        "wget --method=PUT https://gitlab.example.com/api/v4/projects/1/merge_requests/2/merge")
         self.ask_forge(API_ACT, "irm -Method Put -Uri:https://gitlab.example.com/api/v4/projects/1/merge_requests/2/approve",
                        "Invoke-RestMethod https://api.github.com/repos/o/r/merges -Method Post", tool="PowerShell")
-        self.ask_forge(GQL_NAMED, "curl -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' "
-                                  "https://api.github.com/graphql")
+        self.ask_forge(GQL_ACT, "curl -d '{\"query\":\"mutation{mergePullRequest(input:{})}\"}' "
+                                "https://api.github.com/graphql")
+        # the downloader asks on /graphql only for a mutation name, also split by the
+        # characters that quote or escape in a shell, cmd or PowerShell
+        for tool in self.TOOLS:
+            self.ask_forge(GQL_ACT, "curl -d 'mutation{merge'\"Pull\"'Request}' https://api.github.com/graphql",
+                           "curl -d mutation{merge\\PullRequest} https://api.github.com/graphql",
+                           'cmd /c "curl -d mutation{merge^PullRequest} https://api.github.com/graphql"', tool=tool)
+        self.ask_forge(GQL_ACT, "curl -d mutation{merge`PullRequest} https://api.github.com/graphql", tool="PowerShell")
         self.allow("curl https://api.github.com/repos/o/r/pulls/1", "curl -d @q.json https://api.github.com/graphql",
                    "curl https://github.com/o/r/pull/1")
 
@@ -1981,8 +2057,6 @@ class PullRequests(Guard):
         for tool in self.TOOLS:
             for mode in command_guard.ASK_MODES + self.UNASKED_MODES:
                 for command in self.READ_ONLY + self.REST_ALLOWED[:1] + ("gh api graphql -f query='query{viewer{login}}'",):
-                    if tool == "PowerShell" and "graphql" in command:
-                        continue
                     self.assertEqual(self.answer(command, mode=mode, tool=tool), ("", ""), (mode, tool, command))
 
     SPELLINGS_BASH = ("eval gh pr merge 1", "eval 'gh pr merge 1'", "bash -c 'gh pr merge 1'", "sh -c 'gh pr merge 1'",

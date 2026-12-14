@@ -348,14 +348,17 @@ ENDPOINTS = (
 MUTATIONS = re.compile(r"(?<![\w$])(?:mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|"
                        r"addPullRequestReview|submitPullRequestReview|mergeBranch|mergeRequestAccept)(?!\w)")
 GQL_DOCUMENT = re.compile(r"\s*(?:\{|query\b|mutation\b|subscription\b|fragment\b|#)")  # a GraphQL document, as written
-# in a GraphQL query given as text: what a shell or PowerShell may still replace
-GQL_OPAQUE = re.compile(r"`|\$\(|\$\{")
+# in a GraphQL query given as text: what a shell or PowerShell may still replace, a
+# backtick, $( and ${, and a special parameter ($@, $*, $#, $?, $!, $$, $-, $0 to $9);
+# not a GraphQL variable ($n), a $ followed by a letter
+GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9-]")
 # the options of gh api and glab api: short letters that take a value, the one short switch,
-# long options that take a value, long switches
-API_SHORT = {"gh": "XFfHqpt", "glab": "XFfH"}
+# long options that take a value, long switches. -R and --repo, the global option of both
+# tools, take a repository and never change the method (gh -R o/r api ...)
+API_SHORT = {"gh": "XFfHqptR", "glab": "XFfHR"}
 API_SWITCH = "i"
 API_LONG = ("--method", "--field", "--raw-field", "--form", "--header", "--input", "--hostname", "--jq",
-            "--template", "--preview", "--cache")
+            "--template", "--preview", "--cache", "--repo")
 API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp")
 METHODS = ("-X", "--method")
 FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
@@ -1202,23 +1205,43 @@ def ask_forge(act):
     CALL.setdefault("forge", act)
 
 
-def forge_words(args):
-    """The positional words of a gh or glab command line, as (index, word in lower case):
-    every word after "--", and before it every word that is not an option, the value of
-    -R and --repo skipped (gh -R o/r pr merge, gh pr -R o/r merge)."""
-    out, i = [], 0
-    while i < len(args):
-        a = args[i]
-        if a == "--":
-            out += [(k, args[k].lower()) for k in range(i + 1, len(args))]
-            break
-        if a in ("-R", "--repo"):
-            i += 2
-            continue
-        if not a.startswith("-") or a == "-":
-            out.append((i, a.lower()))
-        i += 1
-    return out
+def forge_paths(args):
+    """The subcommands a gh or glab command line may run, as a set of (first, second)
+    positional words in lower case: ("api", "") for an api command, ("pr", word) or
+    ("mr", word) for a command of those groups. Both tools find the subcommand as cobra
+    does: options are dropped wherever they stand, and an option written without "=" as
+    one word (--name) or as one letter (-x) takes the next word as its value unless the
+    tool knows it as a switch. The guard does not know every option of every version, so
+    it reads each such option both ways, and a path any reading gives is returned. The
+    value of -R and --repo is always skipped (gh -R o/r pr merge, gh pr -R o/r merge),
+    and every word after "--" is positional. Linear: at each word at most three states
+    (no word yet, after "pr", after "mr") are carried."""
+    paths, pending = set(), [set() for _ in range(len(args) + 2)]
+    pending[0].add("")
+    for i in range(len(args)):
+        for first in pending[i]:
+            a = args[i]
+            if a == "--":
+                rest = [w.lower() for w in args[i + 1:i + 3]]
+                if first:
+                    paths.add((first, rest[0] if rest else ""))
+                elif rest[:1] == ["api"]:
+                    paths.add(("api", ""))
+                elif rest[:1] in (["pr"], ["mr"]):
+                    paths.add((rest[0], rest[1] if len(rest) > 1 else ""))
+            elif a in ("-R", "--repo"):
+                pending[i + 2].add(first)
+            elif a.startswith("-") and a != "-":
+                pending[i + 1].add(first)
+                if "=" not in a and (a.startswith("--") or len(a) == 2):
+                    pending[i + 2].add(first)  # the reading in which it takes the next word
+            elif first:
+                paths.add((first, a.lower()))
+            elif a.lower() == "api":
+                paths.add(("api", ""))
+            elif a.lower() in ("pr", "mr"):
+                pending[i + 1].add(a.lower())
+    return paths
 
 
 def flag_on(value):
@@ -1270,24 +1293,25 @@ def auto_merge(args):
 
 def check_forge(word, args):
     """Rule 9 for gh and glab: merging or approving a pull request or a merge request, or
-    turning on its auto-merge, through the tool's own command or through its api command."""
-    words = forge_words(args)
-    first = words[0][1] if words else ""
-    second = words[1][1] if len(words) > 1 else ""
-    if first == "api":
-        check_api(word, args[words[0][0] + 1:])
-    elif word == "gh" and first == "pr":
-        if second == "merge":  # any option, --disable-auto included
-            ask_forge(GH_MERGE)
-        elif second == "review" and review_approves(args[words[1][0] + 1:]):
-            ask_forge(GH_APPROVE)
-    elif word == "glab" and first == "mr":
-        if second in ("merge", "accept"):
-            ask_forge(GLAB_MERGE)
-        elif second == "approve":
-            ask_forge(GLAB_APPROVE)
-        elif second == "create" and auto_merge(args[words[1][0] + 1:]):
-            ask_forge(GLAB_AUTO_MERGE)
+    turning on its auto-merge, through the tool's own command or through its api command.
+    The subcommands are the ones the readings of forge_paths give; the options of the act are
+    read from the whole line, as cobra parses every option against the subcommand found,
+    wherever it is written (gh -X PUT api ..., gh pr -a=true review 1)."""
+    for first, second in sorted(forge_paths(args)):  # sorted: the act named does not depend on hashing
+        if first == "api":
+            check_api(word, args)
+        elif word == "gh" and first == "pr":
+            if second == "merge":  # any option, --disable-auto included
+                ask_forge(GH_MERGE)
+            elif second == "review" and review_approves(args):
+                ask_forge(GH_APPROVE)
+        elif word == "glab" and first == "mr":
+            if second in ("merge", "accept"):
+                ask_forge(GLAB_MERGE)
+            elif second == "approve":
+                ask_forge(GLAB_APPROVE)
+            elif second == "create" and auto_merge(args):
+                ask_forge(GLAB_AUTO_MERGE)
 
 
 def api_fields(word, rest):
@@ -1351,7 +1375,8 @@ def check_api(word, rest):
         ask_forge(API_ACT)
     if "review" in kinds and not get:
         events = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "event"]
-        plain = all(not re.search(r"[$`%]", v) and not v.startswith("@") for v in events)
+        # gh fills {owner}, {repo} and {branch} in the value of -F: an event so written is not plain
+        plain = all(not re.search(r"[$`%{]", v) and not v.startswith("@") for v in events)
         if has_input or not events or not plain or any(v.lower() == "approve" for v in events):
             ask_forge(API_ACT)
     if "graphql" in kinds:
