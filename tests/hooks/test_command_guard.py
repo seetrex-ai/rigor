@@ -55,7 +55,7 @@ GH_APPROVE = re.escape("gh pr review --approve approves a pull request")
 GLAB_MERGE = re.escape("glab mr merge merges a merge request or turns on its auto-merge")
 GLAB_APPROVE = re.escape("glab mr approve approves a merge request")
 GLAB_AUTO = re.escape("glab mr create --auto-merge turns on auto-merge")
-API_ACT = re.escape("an API call merges or approves a pull request or merge request")
+API_ACT = re.escape("an API call may merge or approve a pull request or merge request")
 GQL_ACT = re.escape("a GraphQL call may merge or approve a pull request or merge request")
 GQL_NAMED = API_ACT + "|" + GQL_ACT  # a GraphQL mutation the guard recognizes: either act
 ANY_ACT = "|".join((GH_MERGE, GH_APPROVE, GLAB_MERGE, GLAB_APPROVE, GLAB_AUTO, API_ACT, GQL_ACT))
@@ -1849,8 +1849,12 @@ class PullRequests(Guard):
             self.ask_forge(GLAB_AUTO, "glab mr create --auto-merge", "glab mr create --fill --auto-merge -y",
                            "glab mr create --fill --auto-merge=true", "glab mr create --fill --auto-merge=1",
                            tool=tool)
+            # a "--" right after an option written without "=" may be its value: the options go on
+            self.ask_forge(GLAB_AUTO, "glab mr create -t -- --auto-merge", "glab mr create --title -- --auto-merge",
+                           tool=tool)
             self.allow("glab mr create --auto-merge=false", "glab mr create --fill -y", "glab mr revoke 1",
-                       "glab mr create -- --auto-merge",
+                       "glab mr create -- --auto-merge", "glab mr create -t=x -- --auto-merge",
+                       "glab mr create -- -- --auto-merge", "glab mr create -t -- -- --auto-merge",
                        "glab mr unapprove 1", "glab mr update 1 --title x", tool=tool)
 
     REST_ASKED = ("gh api -X PUT repos/o/r/pulls/1/merge",
@@ -1871,6 +1875,8 @@ class PullRequests(Guard):
                   "gh api -X PUT repos/o/r/pulls/1/merge/", "gh api -X PUT REPOS/o/r/PULLS/1/MERGE",
                   # an event the shell or gh may still replace, or a body from --input
                   "gh api repos/o/r/pulls/1/reviews -f event=$E", "gh api repos/o/r/pulls/1/reviews -f event=%E%",
+                  # an event in braces: the shell expands {,APPROVE} to APPROVE, and gh fills {branch}
+                  "gh api repos/o/r/pulls/1/reviews -f event={x}", "gh api repos/o/r/pulls/1/reviews -fevent={,APPROVE}",
                   "gh api repos/o/r/pulls/1/reviews -f event=COMMENT --input r.json",
                   # an option the guard does not know may take the next word or change the method
                   "gh api --future-opt PUT repos/o/r/pulls/1/merge", "gh api repos/o/r/pulls/1/merge --unknown-opt",
@@ -1911,6 +1917,49 @@ class PullRequests(Guard):
                     (GH_MERGE, ("gh pr -b x merge 1", "gh -b x pr merge 1", "gh pr -t x merge 1")),
                     (GLAB_MERGE, ("glab mr -m x merge 1",)))
 
+    # an option the shell gives from an expansion is an option for gh, which sends PUT or POST
+    # APPROVE (measured with gh 2.102.0): the call is not provably a GET, and its event and its
+    # query are not read
+    EXPANDED_ASKED = ('gh api https://api.github.com/repos/o/r/pulls/1/merge "$(echo -XPUT)"',
+                      "gh api -X GET repos/o/r/pulls/1/merge $(echo -XPUT)",
+                      "gh api repos/o/r/pulls/1/merge `echo -XPUT`", 'gh api repos/o/r/pulls/1/merge "`echo -XPUT`"',
+                      'gh api repos/o/r/pulls/1/reviews "$(echo -fevent=APPROVE)"',
+                      'gh api repos/o/r/pulls/1/reviews -f event=COMMENT "$(echo -fevent=APPROVE)"',
+                      "gh api repos/o/r/pulls/1/merge $M", 'gh api repos/o/r/pulls/1/merge "${M}"',
+                      'gh api repos/o/r/pulls/1/merge "$@"', "gh api repos/o/r/pulls/1/merge $",
+                      "gh api repos/o/r/pulls/1/merge -{X,}PUT", "gh api repos/o/r/pulls/1/merge {-XPUT,-i}",
+                      "gh api repos/o/r/pulls/1/merge -H $(cat h)",
+                      # before the subcommand, where it may also take the next word
+                      'gh "$(echo -XPUT)" api repos/o/r/pulls/1/merge',
+                      "glab api projects/1/merge_requests/2/merge $(echo -XPUT)")
+    EXPANDED_ASKED_POWERSHELL = ("gh api -X GET http://x/repos/o/r/pulls/1/merge @('-X','PUT')",
+                                 "gh api http://x/repos/o/r/pulls/1/merge ('-XPUT')",
+                                 "gh api http://x/repos/o/r/pulls/1/reviews ('-fevent=APPROVE')",
+                                 "gh api http://x/repos/o/r/pulls/1/merge $(echo -XPUT)",
+                                 "gh api http://x/repos/o/r/pulls/1/merge $m", "gh api http://x/repos/o/r/pulls/1/merge @m")
+
+    def test_an_option_from_an_expansion_makes_the_call_unprovable(self):
+        for tool in self.TOOLS:
+            self.ask_forge(API_ACT, *self.EXPANDED_ASKED, tool=tool)
+        self.ask_forge(API_ACT, *self.EXPANDED_ASKED_POWERSHELL, tool="PowerShell")
+        self.ask_forge(API_ACT, "cmd /c gh api repos/o/r/pulls/1/merge %M%")
+        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' \"$(echo -fquery=@q.graphql)\"")
+        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' ('-Fquery=@q.graphql')",
+                       tool="PowerShell")
+        self.ask_forge(GH_MERGE, "gh $X pr merge 1", "gh pr $(echo -b x) merge 1", 'gh "$R" o/r pr merge 1')
+        for tool in self.TOOLS:
+            # an expansion that is the value of an option the guard knows, or after "--", gives no
+            # option; neither does one in a call to an endpoint that does not merge or approve
+            self.allow('gh api repos/o/r/pulls/1/merge -H "Authorization: token $T"',
+                       'gh api repos/o/r/pulls/1/merge --jq "$JQ"', 'gh api -- repos/o/r/pulls/1/merge "$X"',
+                       'gh api "repos/$OWNER/$REPO/pulls"', "gh api repos/{owner}/{repo}/pulls --jq '.[].number'",
+                       "gh api graphql -f query='query($owner:String!){repository(owner:$owner,name:\"r\"){id}}' "
+                       "-F owner='{owner}'", "gh pr view $N", 'gh pr review "$PR" -c -b x',
+                       "gh api 'repos/o/r/pulls/1/merge?x=a%2Fb%2Fc'", tool=tool)
+        self.allow('gh api repos/o/r/pulls/1/merge -H "$(cat h)"',
+                   # a substitution after the one that holds the call is not in the call
+                   "echo $(gh api repos/o/r/pulls/1/merge) $(date)")
+
     def test_options_written_before_the_subcommand_are_read(self):
         for act, commands in self.BEFORE_ASKED:
             for tool in self.TOOLS:
@@ -1923,7 +1972,8 @@ class PullRequests(Guard):
             self.allow("gh pr view merge", "gh -R o/r pr view merge", "gh pr --approve=false review 1",
                        "gh -X GET api repos/o/r/pulls/1/merge", "gh --method=get api repos/o/r/pulls/1/merge",
                        "gh --paginate api repos/o/r/pulls/1/reviews",
-                       # -R and --repo take a repository: the call stays a GET
+                       # -R and --repo are read as glab's option that takes a repository; gh api has
+                       # neither, and gh fails on them without sending anything (gh 2.102.0)
                        "gh -R o/r api repos/o/r/pulls/1/merge", "gh --repo=o/r api repos/o/r/pulls/1/merge",
                        "glab -R g/p api projects/1/merge_requests/2/merge", "gh --repo o/r api repos/o/r/pulls/1/merge",
                        tool=tool)
@@ -2005,6 +2055,11 @@ class PullRequests(Guard):
                            "curl -d mutation{merge\\PullRequest} https://api.github.com/graphql",
                            'cmd /c "curl -d mutation{merge^PullRequest} https://api.github.com/graphql"', tool=tool)
         self.ask_forge(GQL_ACT, "curl -d mutation{merge`PullRequest} https://api.github.com/graphql", tool="PowerShell")
+        # typographic quotes PowerShell drops (measured with pwsh): only the words as the guard
+        # reads them name the mutation, not the text of the command
+        self.ask_forge(GQL_ACT, "curl.exe -d mutation`{merge\u2018\u2019PullRequest`} https://api.github.com/graphql",
+                       "curl.exe --data='{\"query\":\"mutation{merge'\u2018\u2019'PullRequest(input:{}){x}}\"}' "
+                       "https://api.github.com/graphql", tool="PowerShell")
         self.allow("curl https://api.github.com/repos/o/r/pulls/1", "curl -d @q.json https://api.github.com/graphql",
                    "curl https://github.com/o/r/pull/1")
 
@@ -2037,7 +2092,11 @@ class PullRequests(Guard):
                            "gh api -X PUT -- 'repos/o/r/pulls/1/{repo}'",
                            # the repository prefix is read only where it leads the word
                            "gh api -X POST 'x/repos/{owner}/{repo}'",
-                           "gh api -X POST 'repos/o/r/pulls/1/repos/{owner}/{repo}'", tool=tool)
+                           "gh api -X POST 'repos/o/r/pulls/1/repos/{owner}/{repo}'",
+                           # glab api is read the same way
+                           "glab api -X PUT projects/1/merge_requests/2/:branch",
+                           "glab api -X PUT 'projects/1/merge_requests/2/{branch}'", tool=tool)
+            self.ask_forge(GQL_ACT, "glab api graphql -F query='mutation{merge:repo(input:{}){x}}'", tool=tool)
             self.allow(# -f fills nothing; the repository prefix and the values of options are not the act
                        "gh api graphql -f query='mutation{merge{repo}(input:{})}'",
                        "gh api graphql -F owner='{owner}' -F name='{repo}' -f query='query($name: String!, "
@@ -2061,6 +2120,12 @@ class PullRequests(Guard):
                        '{clientMutationId}}"',
                        "curl https://api.github.com/graphql -d '{\"query\":\"mutation{merge'\\\n'PullRequest"
                        "(input:{})}\"}'")
+        # PowerShell has no such continuation: the backslash and the newline stay in the text,
+        # and dropping them would glue the x of the comment onto the name
+        self.ask_forge(GQL_ACT, 'gh api graphql -f "query=mutation{ #x\\\nmergePullRequest(input:{pullRequestId:'
+                                "'x'}){clientMutationId}}\"", tool="PowerShell")
+        self.ask_forge(GQL_ACT, "curl.exe https://api.github.com/graphql -d 'mutation{ #x\\\nmergePullRequest}'",
+                       tool="PowerShell")
 
     def test_a_downloader_given_the_graphql_endpoint_many_times_stays_fast(self):
         # whether the command names a mutation is worked out once, not for each word that names
@@ -2079,7 +2144,8 @@ class PullRequests(Guard):
             self.allow(*(f"gh api repos/o/r/pulls/1/reviews {option}"
                          for option in ("--jq .", "-q .", "-p x", "-t '{{.}}'", "-H 'Accept: x'", "--cache 1h", "-i",
                                         "--include", "--silent", "--verbose", "--slurp --paginate",
-                                        "--header 'Accept: x'", "--preview x", "--template '{{.}}'")), tool=tool)
+                                        "--header 'Accept: x'", "--preview x", "--template '{{.}}'",
+                                        "--allow-escape-sequences")), tool=tool)
             # an option given its value with "=" or glued to it takes no next word
             self.allow("gh pr --repo=o/r view merge", "gh pr -Ro/r view merge", tool=tool)
 
@@ -3182,7 +3248,7 @@ class DenialLog(unittest.TestCase):
         logged = 'gh api -H "Authorization: <redacted>" -X PUT repos/o/r/pulls/1/merge'
         for mode, decision in (("default", "ask"), ("bypassPermissions", "deny")):
             reason = self.call({"command": command}, permission_mode=mode)
-            self.assertIn("rule 9 (an API call merges or approves a pull request or merge request)", reason)
+            self.assertIn("rule 9 (an API call may merge or approve a pull request or merge request)", reason)
             rec = self.records()[-1]
             self.assertEqual(set(rec), self.FIELDS)
             self.assertEqual((rec["rule"], rec["decision"], rec["reason"], rec["command"], rec["truncated"]),

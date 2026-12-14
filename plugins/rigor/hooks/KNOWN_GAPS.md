@@ -235,6 +235,20 @@ What rule 9 asks in vain:
   (`gh api graphql -F 'query=query { repository(owner: "{owner}", name: "{repo}") { id } }'`):
   gh fills them, so the guard cannot read the query. With `-f` and variables
   (`-F owner='{owner}' -f query='query($owner: String!) ...'`) it is allowed.
+- A GET, a review that does not approve or a GraphQL query that only reads, on one of the
+  endpoints, when a word of the call that is not the value of an option, before any `--`,
+  holds an expansion (`gh api "repos/$OWNER/$REPO/pulls/1/merge"`,
+  `gh api repos/o/r/pulls/1/merge $X`, `gh api repos/o/r/pulls/1/merge "${ARGS}"`, a brace
+  expansion, a `cmd` variable `%X%`, a PowerShell splatting `@x`), or when the command holds
+  a substitution or a PowerShell expression (`-H $(cat h)` unquoted, `-H ('x')`): an
+  expansion may give the tool an option (`"$(echo -XPUT)"` gives `-XPUT`), so the call is
+  not provably a GET and its event and query are not read. A word before the subcommand
+  that holds one is read both as a switch and as an option that takes the next word, so
+  `gh $X pr merge 1` is asked whatever `$X` holds.
+- `glab mr create --fill -- --auto-merge`, and any `--` right after an option written
+  without `=`: the guard does not know which options of `glab mr create` take a value, so
+  that `--` may be the value (`-t -- --auto-merge` has the title `--`) and does not end the
+  options.
 - A GraphQL query that only reads and uses a variable whose name begins with an underscore
   (`query($_n:Int!){...}`): `$_` is read as the special parameter of the shell, or the
   pipeline variable of PowerShell.
@@ -289,6 +303,20 @@ How the guard reads a command, for every rule:
   statement of its own (a line `'@'`), an expression that starts a pipeline (`1 | ...`)
   and the `}` that ends a script block are read as commands named by their text, in both
   readings; no rule looks at such a name.
+- **PowerShell words split or hidden.** PowerShell ends a quoted string where its quote
+  closes, so a parameter glued to it is a word of its own: `Remove-Item 'C:\'-Recurse -Force`
+  hands `Remove-Item` the path `C:\` and `-Recurse`, while the guard reads one word
+  (`C:\-Recurse`), and the command is allowed (also `gh pr 'merge'-s 1`). An expression in
+  parentheses or an array, `('--hard')` or `@('merge')`, gives the command its words, and the
+  guard does not read them as words of the command: `git reset ('--hard')` and
+  `gh pr @('merge') 1` pass every rule (for the targets of a deletion, see below). Rule 9
+  reads such an expression in a `gh api` or `glab api` call only as a sign that the call
+  may hold any option (see "Merging or approving a pull request is asked, not denied").
+- **Brace expansion.** Bash expands `{a,b}` into several words before the command runs; the
+  guard reads the word as written: `git reset {--hard,}`, `gh pr {merge,} 1`,
+  `gh pr review 1 {--approve,}` and `gh api -X PUT repos/o/r/pulls/1/{merge,}` pass. Only
+  rule 9 reads a brace expansion, in a word of `gh api` or `glab api` that is not the value
+  of an option, as a sign that the call may hold any option.
 - **Scripts read again.** A program that joins the words of its script with spaces and
   reads that text again can split a word that held a space: `eval rm -rf "x /"` runs
   `rm -rf x /`. The guard reads the script of `eval`, `cmd`, `powershell`, `pwsh` and
@@ -589,6 +617,18 @@ Merges and approvals that rule 9 lets through:
 - An alias of `gh` or `glab` (`gh alias set m 'pr merge'`, then `gh m 1`;
   `glab alias`) and an extension of `gh` (`gh <extension>`): the guard reads the name of
   the subcommand as it is written.
+- An option that comes from an expansion in `gh pr review` or `glab mr create`
+  (`gh pr review 1 $(echo -a)`, `glab mr create "$(echo --auto-merge)"`): only `gh api` and
+  `glab api`, and the words before the subcommand, read an expansion as possible options;
+  reading it so in a review would ask for every review whose number is in a variable
+  (`gh pr review "$PR" -c -b x`).
+- A variable written without quotes as the value of an option `gh api` or `glab api` knows,
+  which the shell splits into several words (`gh api .../pulls/1/merge -H $H` with
+  `H='x -XPUT'`), and a PowerShell variable that holds an array, which PowerShell hands on
+  as several words: the value of an option the guard knows is read as one word.
+- An endpoint that the shell builds from an expansion, as the act or around it
+  (`gh api -X PUT "$E"`, `gh api -X PUT repos/o/r/pulls/1/{merge,}`, brace expansion
+  above), and a subcommand in a variable (`gh pr $SUB 1`).
 - A URL or a query held in a variable or a file: `curl "$URL"`, `curl -K config`,
   `wget -i urls.txt`, `curl -d @q.json https://api.github.com/graphql`. The GraphQL
   endpoint is asked through a downloader only when the command itself names a mutation.
@@ -961,3 +1001,20 @@ Differential runs recorded:
   with the three versions; the slowest took 0.35 s (0.29 s before rule 9, 36.7 s with 9761e8c, past the timeout of
   the hook, which then allows). The five slowest other commands of the run, timed again one at a time (best of
   three), took at most 0.069 s (0.061 s with 9761e8c, 0.059 s before rule 9).
+  Measured again after the round-4 fixes (options from an expansion, the two searches of a line continuation, the
+  `--` that may be the value of an option of `glab mr create`, `--allow-escape-sequences`), against f0913e2 and
+  against 753ec85, on the same corpus with the round-4 evidence and allowances added (options from `$( )`, backticks,
+  variables, brace expansion, `%X%` and PowerShell `( )`, `@( )` and `@x`, before the subcommand too; the PowerShell
+  line continuation case; typographic quotes in a mutation name; glab placeholders; `{` in an event;
+  `glab mr create -t -- --auto-merge`; brace expansion and PowerShell forms still let through) and five more long
+  hostile forms (expansions after `gh api` and before the subcommand, brace words, substitutions as option values, a
+  query of line continuations): 15,267 distinct commands, 27,802 with both tools, 83,406 pairs. Against f0913e2: no
+  decision became weaker, every denial stayed a denial (7,286; the same 114 reasons of rule 2 replaced by rule 9),
+  every command that names no forge, GraphQL or merge path and every legitimate one kept its decision and reason, and
+  every rise is rule 9 on a covered act or a rule 8 question or denial of the own reading budget (156), no other.
+  Against 753ec85: 330 rises from 56 commands of the round-4 evidence (`glab mr create --fill -- --auto-merge` and
+  `gh $X pr merge 1` among them, asked in vain as listed above), no reason changed at the same rank but for the new
+  wording of the API act, and 6 pairs fell, all one command, `gh api repos/o/r/pulls/1/reviews
+  --allow-escape-sequences`, a GET that was asked because the option was unknown. The 32 long hostile forms were all
+  denied by rule 5 with the three versions; timed one at a time (best of three), the slowest took 0.23 s (0.23 s with
+  753ec85, 0.22 s before rule 9).

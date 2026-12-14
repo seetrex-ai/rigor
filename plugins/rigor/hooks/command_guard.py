@@ -327,7 +327,7 @@ GH_APPROVE = "gh pr review --approve approves a pull request"
 GLAB_MERGE = "glab mr merge merges a merge request or turns on its auto-merge"  # glab mr accept too
 GLAB_APPROVE = "glab mr approve approves a merge request"
 GLAB_AUTO_MERGE = "glab mr create --auto-merge turns on auto-merge"
-API_ACT = "an API call merges or approves a pull request or merge request"
+API_ACT = "an API call may merge or approve a pull request or merge request"
 GRAPHQL_ACT = "a GraphQL call may merge or approve a pull request or merge request"
 FALSE_VALUES = ("false", "0", "f")  # what a boolean option of gh and glab reads as false, in lower case
 # The API endpoints that merge or approve, searched for in each word: one path segment
@@ -363,16 +363,25 @@ GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9_^-]")
 PLACEHOLDER = re.compile(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)(?![0-9A-Za-z_])")
 REPO_PREFIX = re.compile(r"^/?repos/(?:\{owner\}|:owner)/(?:\{repo\}|:repo)(?=[/?#]|$)")
 # the options of gh api and glab api: short letters that take a value, the one short switch,
-# long options that take a value, long switches. -R and --repo, the global option of both
-# tools, take a repository and never change the method (gh -R o/r api ...)
+# long options that take a value, long switches. -R and --repo are read as glab's global
+# option, which takes a repository and never changes the method; gh api has neither (gh
+# 2.102.0 answers gh -R o/r api ... with "unknown shorthand flag" and sends nothing), and
+# reading them so there only keeps such a call, which fails, from being asked in vain
 API_SHORT = {"gh": "XFfHqptR", "glab": "XFfHR"}
 API_SWITCH = "i"
 API_LONG = ("--method", "--field", "--raw-field", "--form", "--header", "--input", "--hostname", "--jq",
             "--template", "--preview", "--cache", "--repo")
-API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp")
+API_SWITCHES = ("--include", "--paginate", "--silent", "--verbose", "--slurp", "--allow-escape-sequences")
 METHODS = ("-X", "--method")
 FIELDS = ("-F", "-f", "--field", "--raw-field", "--form")
 FILLED = ("-F", "--field")  # the fields whose value gh fills (see PLACEHOLDER)
+# in a word of gh api or glab api that is not the value of an option: what a shell, cmd or
+# PowerShell replaces before the tool sees it, and which may so become one or more options
+# (an option from "$(echo -XPUT)" is an option): a backtick, a $ that ends the word or
+# stands before (, {, a name or a special parameter, a cmd variable %NAME%, a brace
+# expansion {a,b}, and a word that starts with @ (PowerShell's splatting, @args). A PowerShell
+# expression ( ), $( ) or @( ) leaves no word or a bare $ or @ in its place: see held in run()
+EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*,|^@")
 # hook input of this call, what it acts on (for the log), the confirmation to ask for
 # ("ask"), why the command could not be analysed ("unanalysed"), the tokens read again
 # so far ("reread"), the characters of scripts read so far ("resplit"), the readings
@@ -1226,7 +1235,8 @@ def forge_paths(args):
     tool knows it as a switch; an empty word and "-" are neither an option nor a
     subcommand, and are passed over (gh '' pr merge, gh pr - merge). The guard does not
     know every option of every version, so it reads each such option both ways, and a
-    path any reading gives is returned. The
+    path any reading gives is returned. A word that holds an expansion of EXPANDED may be
+    options ("$(echo -XPUT)"): it is read both ways as well. The
     value of -R and --repo is always skipped (gh -R o/r pr merge, gh pr -R o/r merge),
     and every word after "--" is positional. Linear: at each word at most three states
     (no word yet, after "pr", after "mr") are carried."""
@@ -1251,6 +1261,9 @@ def forge_paths(args):
                 pending[i + 1].add(first)
                 if "=" not in a and (a.startswith("--") or len(a) == 2):
                     pending[i + 2].add(first)  # the reading in which it takes the next word
+            elif EXPANDED.search(a):  # options the shell may give, as a switch or taking the next word
+                pending[i + 1].add(first)
+                pending[i + 2].add(first)
             elif first:
                 paths.add((first, a.lower()))
             elif a.lower() == "api":
@@ -1297,9 +1310,13 @@ def review_approves(args):
 
 
 def auto_merge(args):
-    """Whether glab mr create is given --auto-merge, not set to false, before any "--"."""
-    for a in args:
-        if a == "--":
+    """Whether glab mr create is given --auto-merge, not set to false, before any "--". A
+    "--" right after an option written without "=" may be its value (glab mr create -t --
+    --auto-merge has the title "--"): the guard does not know which options of glab take a
+    value, so such a "--" does not end the options."""
+    for k, a in enumerate(args):
+        before = args[k - 1] if k else ""
+        if a == "--" and not (before.startswith("-") and before != "--" and "=" not in before):
             break
         option, eq, value = a.partition("=")
         if option.lower() == "--auto-merge" and (not eq or flag_on(value)):
@@ -1307,15 +1324,16 @@ def auto_merge(args):
     return False
 
 
-def check_forge(word, args):
+def check_forge(word, args, held=False):
     """Rule 9 for gh and glab: merging or approving a pull request or a merge request, or
     turning on its auto-merge, through the tool's own command or through its api command.
     The subcommands are the ones the readings of forge_paths give; the options of the act are
     read from the whole line, as cobra parses every option against the subcommand found,
-    wherever it is written (gh -X PUT api ..., gh pr -a=true review 1)."""
+    wherever it is written (gh -X PUT api ..., gh pr -a=true review 1). held: the command
+    holds a substitution or an expression (see api_fields)."""
     for first, second in sorted(forge_paths(args)):  # sorted: the act named does not depend on hashing
         if first == "api":
-            check_api(word, args)
+            check_api(word, args, held)
         elif word == "gh" and first == "pr":
             if second == "merge":  # any option, --disable-auto included
                 ask_forge(GH_MERGE)
@@ -1330,13 +1348,18 @@ def check_forge(word, args):
                 ask_forge(GLAB_AUTO_MERGE)
 
 
-def api_fields(word, rest):
+def api_fields(word, rest, held=False):
     """What the options of gh api or glab api say: (the methods given, the fields given,
-    the fields given with -F or --field, whether a body is read from --input, clear, the
-    words that are not an option or the value of one). clear is false when an option is
-    not one the guard knows, which could take the next word or change the method; such an
-    option is read as a switch, so that the words it may take stay among the others."""
-    methods, fields, filled, has_input, clear, others = [], [], [], False, True, []
+    the fields given with -F or --field, whether a body is read from --input, clear,
+    hidden, the words that are not an option or the value of one). clear is false when an
+    option is not one the guard knows, which could take the next word or change the
+    method; such an option is read as a switch, so that the words it may take stay among
+    the others. hidden is true when a word before any "--" that is not an option or the
+    value of one holds an expansion of EXPANDED, or when held: the command holds a
+    substitution or a PowerShell expression whose words the guard does not see (gh api x
+    ('-XPUT')); either may give the tool any option, so the call says nothing the guard
+    can prove (hidden makes clear false too)."""
+    methods, fields, filled, has_input, clear, hidden, others = [], [], [], False, True, held, []
     takes, i = API_SHORT.get(word, ""), 0
     while i < len(rest):
         a = rest[i]
@@ -1368,6 +1391,7 @@ def api_fields(word, rest):
                 continue
         else:
             others.append(a)
+            hidden = hidden or bool(EXPANDED.search(a))
             continue
         if option in METHODS:
             methods.append(value)
@@ -1377,10 +1401,10 @@ def api_fields(word, rest):
                 filled.append(value)
         elif option == "--input":
             has_input = True
-    return methods, fields, filled, has_input, clear, others
+    return methods, fields, filled, has_input, clear and not hidden, hidden, others
 
 
-def check_api(word, rest):
+def check_api(word, rest, held=False):
     """Rule 9 for gh api and glab api. Every word that is not an option, values included,
     may be the endpoint. A REST endpoint that merges or approves is asked unless the call is
     provably a GET (both tools send a GET unless a method, a field or --input is given); a
@@ -1390,8 +1414,9 @@ def check_api(word, rest):
     (from a file, from --input, not written as a GraphQL document, or filled by gh). A
     word that is not an option or the value of one and holds a placeholder of PLACEHOLDER
     outside its repository prefix may be any endpoint once gh fills it: it is asked unless
-    the call is provably a GET."""
-    methods, fields, filled, has_input, clear, others = api_fields(word, rest)
+    the call is provably a GET. When an option may come from an expansion (hidden, see
+    api_fields) the call is not provably a GET, and its event and its query are not read."""
+    methods, fields, filled, has_input, clear, hidden, others = api_fields(word, rest, held)
     kinds = {endpoint_kind(a) for a in rest if not a.startswith("-")}
     filled_path = any(PLACEHOLDER.search(REPO_PREFIX.sub("", a)) for a in others)
     if not kinds - {""} and not filled_path:
@@ -1405,11 +1430,11 @@ def check_api(word, rest):
         # an event so written is not plain
         plain = all(not re.search(r"[$`%{]", v) and not v.startswith("@") for v in events) and not any(
             f.partition("=")[0].lower() == "event" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
-        if has_input or not events or not plain or any(v.lower() == "approve" for v in events):
+        if hidden or has_input or not events or not plain or any(v.lower() == "approve" for v in events):
             ask_forge(API_ACT)
     if "graphql" in kinds:
         queries = [f.partition("=")[2] for f in fields if f.partition("=")[0].lower() == "query"]
-        opaque = has_input or not queries or any(f.partition("=")[2].startswith("@") for f in fields) or any(
+        opaque = hidden or has_input or not queries or any(f.partition("=")[2].startswith("@") for f in fields) or any(
             not GQL_DOCUMENT.match(q) or GQL_OPAQUE.search(q) for q in queries) or any(
             f.partition("=")[0].lower() == "query" and PLACEHOLDER.search(f.partition("=")[2]) for f in filled)
         if opaque or mutations() or any(names_mutation(q) for q in queries):
@@ -1429,31 +1454,38 @@ def endpoint_kind(token):
     return kind
 
 
+def unbroken(text):
+    """text as written and text without its line continuations, a backslash and a newline,
+    which bash drops inside double quotes as outside them (merge\\ + newline + PullRequest).
+    A mutation is searched for in both: dropping them can glue a word character onto a name
+    that a newline starts (#x\\ + newline + mergePullRequest in PowerShell, which has no
+    line continuation of that form), so that the name is no longer a whole word."""
+    return text, text.replace("\\\n", "")
+
+
 def mutations():
     """Whether the text of the command names a GraphQL mutation of MUTATIONS, also once the
     characters that quote or escape in a shell, cmd or PowerShell are dropped from it
-    (merge"Pull"Request), and the backslash and newline of a line continuation, which bash
-    drops inside double quotes as outside them (merge\\ + newline + PullRequest). Worked out
-    once in a call."""
+    (merge"Pull"Request); each as written and without its line continuations (see
+    unbroken). Worked out once in a call."""
     found = CALL.get("mutations")
     if found is None:
-        text = str(CALL.get("subject") or "")
-        found = bool(MUTATIONS.search(text.replace("\\\n", "")) or MUTATIONS.search(
-            re.sub(r"\\\n|[\^`\\'\"]", "", text)))
+        found = any(MUTATIONS.search(t) or MUTATIONS.search(re.sub(r"[\^`\\'\"]", "", t))
+                    for t in unbroken(str(CALL.get("subject") or "")))
         CALL["mutations"] = found
     return found
 
 
 def names_mutation(word):
-    """Whether a word, as the guard reads it, names a mutation of MUTATIONS: a name the text
-    of the command splits, as a line continuation outside quotes does, is whole in the word
-    (merge"\\ + newline + "PullRequest), and so is one a line continuation inside double
-    quotes splits, which bash drops there too (merge\\ + newline + PullRequest). Worked out
-    once for each word in a call."""
+    """Whether a word, as the guard reads it, names a mutation of MUTATIONS, as it is and
+    without its line continuations (see unbroken): a name the text of the command splits,
+    as a line continuation outside quotes does, is whole in the word (merge"\\ + newline +
+    "PullRequest), and so is one that typographic quotes PowerShell drops split
+    (merge\u2018\u2019PullRequest). Worked out once for each word in a call."""
     memo = CALL.setdefault("mutation_words", {})
     found = memo.get(word)
     if found is None:
-        found = bool(MUTATIONS.search(word.replace("\\\n", "")))
+        found = any(MUTATIONS.search(t) for t in unbroken(word))
         memo[word] = found
     return found
 
@@ -2211,7 +2243,12 @@ def run(commands, cwd, base, level, ps, first=False):
             if word == "git":
                 check_git(args)
             if word in FORGES:
-                check_forge(word, args)
+                # the command holds a substitution or a PowerShell expression, ( ), $( ) or @( ), when
+                # the next command is one opened inside it (see split): the words it gives are not
+                # among the arguments, and in PowerShell a ( ) leaves no word in their place
+                held = index + 1 < len(commands) and commands[index + 1][3] > depth \
+                    and commands[index + 1][0] in ("(", "$(")
+                check_forge(word, args, held)
             if word in DOWNLOADERS:
                 check_endpoint(args)
             if word in REMOVERS:
