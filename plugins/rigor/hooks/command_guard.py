@@ -350,16 +350,18 @@ MUTATIONS = re.compile(r"(?<![\w$])(?:mergePullRequest|enablePullRequestAutoMerg
 GQL_DOCUMENT = re.compile(r"\s*(?:\{|query\b|mutation\b|subscription\b|fragment\b|#)")  # a GraphQL document, as written
 # in a GraphQL query given as text: what a shell or PowerShell may still replace, a
 # backtick, $( and ${, and a special parameter ($@, $*, $#, $?, $!, $$, $-, $_, $0 to $9;
-# $_ is also the pipeline variable of PowerShell); not a GraphQL variable ($n), a $
-# followed by a letter
-GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9_-]")
+# $_ is also the pipeline variable of PowerShell, and $^ is an automatic variable of
+# PowerShell, the first word of the last line); not a GraphQL variable ($n), a $ followed
+# by a letter
+GQL_OPAQUE = re.compile(r"`|\$[({@*#?!$0-9_^-]")
 # what gh replaces with the repository or the branch of the call in the endpoint and in the
 # value of -F (--field), not of -f: {owner}, {repo}, {branch}, and :owner, :repo, :branch
 # before a character that is not a letter, a digit or "_" (measured with gh 2.102.0; case
 # matters: {REPO} is sent as it is). The repository prefix of an endpoint written with them,
-# repos/{owner}/{repo}/, names the repository of the call, which is not part of the act.
+# repos/{owner}/{repo}/ at the start of the word (after one "/" at most), names the
+# repository of the call, which is not part of the act; anywhere else it is not a prefix.
 PLACEHOLDER = re.compile(r"\{(?:owner|repo|branch)\}|:(?:owner|repo|branch)(?![0-9A-Za-z_])")
-REPO_PREFIX = re.compile(r"(?:^|/)repos/(?:\{owner\}|:owner)/(?:\{repo\}|:repo)(?=[/?#]|$)")
+REPO_PREFIX = re.compile(r"^/?repos/(?:\{owner\}|:owner)/(?:\{repo\}|:repo)(?=[/?#]|$)")
 # the options of gh api and glab api: short letters that take a value, the one short switch,
 # long options that take a value, long switches. -R and --repo, the global option of both
 # tools, take a repository and never change the method (gh -R o/r api ...)
@@ -1430,11 +1432,14 @@ def endpoint_kind(token):
 def mutations():
     """Whether the text of the command names a GraphQL mutation of MUTATIONS, also once the
     characters that quote or escape in a shell, cmd or PowerShell are dropped from it
-    (merge"Pull"Request). Worked out once in a call."""
+    (merge"Pull"Request), and the backslash and newline of a line continuation, which bash
+    drops inside double quotes as outside them (merge\\ + newline + PullRequest). Worked out
+    once in a call."""
     found = CALL.get("mutations")
     if found is None:
         text = str(CALL.get("subject") or "")
-        found = bool(MUTATIONS.search(text) or MUTATIONS.search(re.sub(r"[\^`\\'\"]", "", text)))
+        found = bool(MUTATIONS.search(text.replace("\\\n", "")) or MUTATIONS.search(
+            re.sub(r"\\\n|[\^`\\'\"]", "", text)))
         CALL["mutations"] = found
     return found
 
@@ -1442,11 +1447,13 @@ def mutations():
 def names_mutation(word):
     """Whether a word, as the guard reads it, names a mutation of MUTATIONS: a name the text
     of the command splits, as a line continuation outside quotes does, is whole in the word
-    (merge"\\ + newline + "PullRequest). Worked out once for each word in a call."""
+    (merge"\\ + newline + "PullRequest), and so is one a line continuation inside double
+    quotes splits, which bash drops there too (merge\\ + newline + PullRequest). Worked out
+    once for each word in a call."""
     memo = CALL.setdefault("mutation_words", {})
     found = memo.get(word)
     if found is None:
-        found = bool(MUTATIONS.search(word))
+        found = bool(MUTATIONS.search(word.replace("\\\n", "")))
         memo[word] = found
     return found
 
@@ -1455,11 +1462,15 @@ def check_endpoint(args):
     """Rule 9 for a downloader (curl, wget, Invoke-WebRequest...): a word that names an
     endpoint that merges or approves is asked, whatever the method (the guard does not
     work out the method of each tool); the GraphQL endpoint only when the command, or one
-    of its words as the guard reads them, names a mutation that merges or approves."""
+    of its words as the guard reads them, names a mutation that merges or approves. Whether
+    a mutation is named is worked out once, the first time a word names the GraphQL
+    endpoint, so that the call stays linear in its words (curl graphql graphql ...)."""
+    named = None
     for a in args:
         kind = endpoint_kind(a)
-        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and (
-                mutations() or any(names_mutation(w) for w in args))):
+        if kind == "graphql" and named is None:
+            named = mutations() or any(names_mutation(w) for w in args)
+        if kind in ("merge", "review", "repo-merge") or (kind == "graphql" and named):
             ask_forge(API_ACT if kind != "graphql" else GRAPHQL_ACT)
 
 

@@ -1525,7 +1525,8 @@ class Reparsing(Guard):
                   ("gh api repos/o/r/pulls/1/reviews ", "-f event=APPROVE "), ("curl ", "repos/"),
                   ("glab api ", "projects/"), ("gh api graphql -f query=", "mutation{mergePullRequest} "),
                   ("curl https://x/graphql -d ", "mergePullRequest "), ("", "eval 'gh pr merge' "),
-                  ("", "pwsh -c 'gh api -X PUT repos/a/b/pulls/1/merge' ")]
+                  ("", "pwsh -c 'gh api -X PUT repos/a/b/pulls/1/merge' "),
+                  ("curl ", "graphql "), ("wget ", "/graphql "), ("iwr ", "graphql ")]
         for prefix, unit in units:
             for tool in ("Bash", "PowerShell"):
                 command, best = (prefix + unit * (99000 // len(unit) + 1))[:99000], 9.0
@@ -1553,6 +1554,21 @@ class Reparsing(Guard):
                 self.assertEqual(rc, 0)
                 self.assertLess(best, limit, (tool, options[:20], best))
                 self.assertTrue(out, (tool, options[:20]))  # never allowed
+        # rule 9: a downloader given the GraphQL endpoint many times, before a deletion of a root,
+        # which is still denied (each word that names it once looked at every word again)
+        for tool, prefix, unit, tail in (("Bash", "curl ", "graphql ", "; rm -rf /"),
+                                         ("Bash", "wget ", "/graphql ", "; rm -rf /"),
+                                         ("PowerShell", "iwr ", "graphql ", "; Remove-Item -Recurse -Force C:\\")):
+            command = prefix + unit * ((99000 - len(prefix) - len(tail)) // len(unit)) + tail
+            best = 9.0
+            for _ in range(3):
+                started = time.perf_counter()
+                rc, out = self.call_entry(command, tool=tool)
+                best = min(best, time.perf_counter() - started)
+            self.assertLess(best, limit, (tool, unit, best))
+            self.assertEqual(json.loads(out)["hookSpecificOutput"]["permissionDecision"], "deny", (tool, unit))
+            self.assertTrue(json.loads(out)["hookSpecificOutput"]["permissionDecisionReason"].startswith(
+                "Blocked by command_guard rule 5 ("), (tool, unit))
 
 
 class GitRules(Guard):
@@ -1940,12 +1956,21 @@ class PullRequests(Guard):
                        '{clientMutationId}}"',
                        # $_, the last word of the command before (: PullRequest; gh api ...)
                        ': PullRequest; gh api graphql -f query="mutation{merge$_(input:{pullRequestId:\\"x\\"})'
-                       '{clientMutationId}}"')
+                       '{clientMutationId}}"',
+                       # $0, the first argument of bash -c, and the other special parameters
+                       "bash -c 'gh api graphql -f query=\"mutation{merge$0(input:{pullRequestId:\\\"x\\\"})"
+                       "{clientMutationId}}\"' PullRequest",
+                       'gh api graphql -f query="mutation{merge$#PullRequest(input:{})}"',
+                       'gh api graphql -f query="mutation{merge$?PullRequest(input:{})}"',
+                       'gh api graphql -f query="mutation{merge$$PullRequest(input:{})}"',
+                       'gh api graphql -f query="mutation{merge$-PullRequest(input:{})}"')
         self.ask_forge(GQL_ACT, 'gh api graphql -f query="query{$(Get-Content q.txt)}"',
                        'gh api graphql -f query="query{${Q}}"',
                        # $_, the pipeline variable of PowerShell
                        "'PullRequest' | % { gh api graphql -f \"query=mutation{merge$_(input:{pullRequestId:'x'})"
-                       "{clientMutationId}}\" }", tool="PowerShell")
+                       "{clientMutationId}}\" }",
+                       # $^, the first word of the line before
+                       'PullRequest 2>$null; gh api graphql -f "query=mutation{merge$^(input:{}){x}}"', tool="PowerShell")
         # a mutation name split by the characters that quote or escape is still read
         for tool in self.TOOLS:
             self.ask_forge(GQL_ACT, "gh api graphql -f query='mutation{merge'\"Pull\"'Request(input:{}){x}}'",
@@ -2007,12 +2032,19 @@ class PullRequests(Guard):
             self.ask_forge(API_ACT, "gh api -X PUT 'repos/o/r/pulls/1/{repo}'", "gh api -X PUT 'repos/o/r/pulls/1/:repo'",
                            "gh api 'repos/o/r/{branch}' -f x=y", "gh api -X PUT 'repos/{owner}/{repo}/{branch}'",
                            "gh api repos/o/r/pulls/1/reviews -F event=:owner",
-                           "gh api repos/o/r/pulls/1/reviews --field event=:branch", tool=tool)
+                           "gh api repos/o/r/pulls/1/reviews --field event=:branch",
+                           # the words after "--" are endpoints too
+                           "gh api -X PUT -- 'repos/o/r/pulls/1/{repo}'",
+                           # the repository prefix is read only where it leads the word
+                           "gh api -X POST 'x/repos/{owner}/{repo}'",
+                           "gh api -X POST 'repos/o/r/pulls/1/repos/{owner}/{repo}'", tool=tool)
             self.allow(# -f fills nothing; the repository prefix and the values of options are not the act
                        "gh api graphql -f query='mutation{merge{repo}(input:{})}'",
                        "gh api graphql -F owner='{owner}' -F name='{repo}' -f query='query($name: String!, "
                        "$owner: String!) {repository(owner: $owner, name: $name) {id}}'",
                        "gh api -X POST repos/{owner}/{repo}/issues -f title=x",
+                       "gh api -X POST repos/{owner}/{repo}/issues -F title={branch}",
+                       "gh api -X POST /repos/{owner}/{repo}/issues -f title=x",
                        "gh api -X POST repos/:owner/:repo/issues -F title={branch}",
                        "gh api -X PATCH repos/{owner}/{repo} -f description=x",
                        # a GET, a placeholder in capitals (sent as it is), a longer word
@@ -2021,11 +2053,26 @@ class PullRequests(Guard):
                        "gh api repos/o/r/pulls/1/reviews -f event=:owner -f body=x", tool=tool)
 
     def test_a_mutation_name_joined_by_a_line_continuation_is_read(self):
-        # outside quotes, a backslash and a newline join the two lines into one word
+        # outside quotes, a backslash and a newline join the two lines into one word; inside
+        # double quotes bash drops them too
         self.ask_forge(GQL_ACT, 'gh api graphql -f "query=mutation{merge"\\\n"PullRequest(input:{pullRequestId:'
                                 '\\"x\\"}){clientMutationId}}"',
+                       'gh api graphql -f query="mutation{merge\\\nPullRequest(input:{pullRequestId:\\"x\\"})'
+                       '{clientMutationId}}"',
                        "curl https://api.github.com/graphql -d '{\"query\":\"mutation{merge'\\\n'PullRequest"
                        "(input:{})}\"}'")
+
+    def test_a_downloader_given_the_graphql_endpoint_many_times_stays_fast(self):
+        # whether the command names a mutation is worked out once, not for each word that names
+        # the endpoint: 12 480 of them took 13.7 s, past the timeout of the hook, which then allows
+        command = "curl " + "graphql " * 12480 + "; rm -rf /"
+        best = 9.0
+        for _ in range(3):
+            started = time.perf_counter()
+            rc, out = self.call_entry(command)
+            best = min(best, time.perf_counter() - started)
+        self.assertLess(best, 2.0, best)
+        self.deny(5, command)
 
     def test_gets_with_each_known_option_stay_allowed(self):
         for tool in self.TOOLS:
@@ -2043,6 +2090,8 @@ class PullRequests(Guard):
             # capitals are compared in lower case: asked in vain (documented)
             self.ask_forge(GH_MERGE, "gh PR MERGE 1", tool=tool)
             self.ask_forge(GH_APPROVE, "gh pr review --APPROVE", tool=tool)
+            self.ask_forge(GLAB_AUTO, "glab mr create --AUTO-MERGE", tool=tool)
+            self.ask_forge(API_ACT, "gh API -X PUT repos/o/r/pulls/1/merge", tool=tool)
 
     READ_ONLY = ("gh pr view 1", "gh pr list", "gh pr checks 1", "gh pr diff 1", "gh pr status",
                  "gh pr create --fill", "gh pr checkout 1", "gh issue create --title x --body y",

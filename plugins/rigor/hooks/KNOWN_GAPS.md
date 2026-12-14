@@ -231,6 +231,20 @@ What rule 9 asks in vain:
 - A call that is not provably a GET on an endpoint that holds a placeholder outside its
   repository prefix (`gh api -X PATCH 'repos/{owner}/{repo}/git/refs/heads/{branch}' -f sha=x`):
   once filled it may be any endpoint.
+- A GraphQL query that only reads, given with `-F` and holding `{owner}` or `{repo}`
+  (`gh api graphql -F 'query=query { repository(owner: "{owner}", name: "{repo}") { id } }'`):
+  gh fills them, so the guard cannot read the query. With `-f` and variables
+  (`-F owner='{owner}' -f query='query($owner: String!) ...'`) it is allowed.
+- A GraphQL query that only reads and uses a variable whose name begins with an underscore
+  (`query($_n:Int!){...}`): `$_` is read as the special parameter of the shell, or the
+  pipeline variable of PowerShell.
+- A GraphQL query that only reads and holds `$^`
+  (``gh api graphql -f 'query={viewer{login}} # $^'``): `$^` is an automatic variable of
+  PowerShell, so it is read as a part the shell may replace, also where the shell is bash,
+  which leaves it as it is.
+- A GraphQL call that only reads in a command that names one of the mutations anywhere else
+  (`gh pr create --title "Handle mergePullRequest errors" && gh api graphql -f query='{viewer{login}}'`):
+  the names are looked for in the whole text of the command.
 - A long option of `glab mr create` given `--auto-merge` as its value
   (`glab mr create --title --auto-merge`): the guard looks for `--auto-merge` in every word.
 - A subcommand or option written in capitals (`gh PR MERGE 1`,
@@ -579,7 +593,11 @@ Merges and approvals that rule 9 lets through:
   `wget -i urls.txt`, `curl -d @q.json https://api.github.com/graphql`. The GraphQL
   endpoint is asked through a downloader only when the command itself names a mutation.
 - A mutation name split by an escape other than `^`, `` ` ``, `\`, `'` and `"`, the
-  characters dropped before the names are looked for: `merge$""PullRequest` passes.
+  characters dropped before the names are looked for: `merge$""PullRequest` passes. So does
+  an escape the server decodes, such as the `\u` escape of JSON
+  (`curl https://api.github.com/graphql -d '{"query":"mutation{merge\u0050ullRequest(...)}"}'`),
+  and one that ANSI-C quoting decodes into a line continuation
+  (`bash -c $'gh api graphql -f query="mutation{merge\\\nPullRequest(...)}"'`).
 - A shell or PowerShell variable named by a letter inside a double-quoted GraphQL query
   (`gh api graphql -f query="mutation{merge$M(input:{}){x}}"`): a `$` followed by a letter
   is read as a GraphQL variable (`query($n:Int!)`), not as a part the shell replaces.
@@ -600,7 +618,8 @@ Merges and approvals that rule 9 lets through:
   `:namespace`, `:group`, `:user`, `:repo`, `:branch`, by glab's documentation). The guard reads
   only gh's (`{owner}`, `{repo}`, `{branch}` and `:owner`, `:repo`, `:branch`, measured with gh
   2.102.0); glab was not available to measure, so an endpoint such as
-  `glab api -X PUT projects/:id/merge_requests/2/:branch` on a branch named `merge` may pass.
+  `glab api -X PUT projects/:id/merge_requests/2/:namespace` on a namespace named `merge` may
+  pass (`:branch`, which gh fills too, is read and asked).
 
 ## Secret files the guard does not recognize
 
@@ -917,21 +936,28 @@ Differential runs recorded:
   `Parser::ParseInput` on pwsh 7.7.1 and on Windows PowerShell 5.1.26100: 511 parse, and
   for each of them the new reading gives the commands PowerShell gives, but for the names
   read as commands above (and `@${`, read as the name of the script block it splats).
-- Rule 9 (pull requests merged or approved), against f0913e2, measured on Windows 11 with Python 3.12: 15,064
+- Rule 9 (pull requests merged or approved), against f0913e2, measured on Windows 11 with Python 3.12: 15,150
   distinct commands (every string of the base and head test files; the full product of eight prefixes, gh, gh.exe
   and glab, three global repository options, twenty forge forms and eight wrappers; the forge acts joined to seven
   denied or asked commands; the reading-budget forms for 10 to 400 repetitions; downloaders on the merge, review and
   GraphQL endpoints; options written before the subcommand, `{branch}` events and special parameters of the shell;
   empty words and `-` before the subcommand, `$_` and `$!` in a query, the placeholders `gh` fills in a `-F` query,
-  a `-F` event and an endpoint, and mutation names joined by a line continuation, each bare and behind `sudo` and
-  `bash -c`; legitimate commands, read-only forge commands and GETs with each known option of `gh api` among them),
-  27,431 with both tools, each in the modes default, bypassPermissions and none, run as the hook runs (a subprocess
-  per call). No decision became weaker; every denial stayed a denial, and the 114 reasons that changed at the same
+  a `-F` event and an endpoint, and mutation names joined by a line continuation; the special parameters `$0`, `$#`,
+  `$?`, `$$`, `$-` and `$^`, words after `--`, capitals, the repository prefix away from the start of the word, a line
+  continuation inside double quotes, glab placeholders, the `\u` escape of JSON and the forms asked in vain, each bare
+  and behind `sudo` and `bash -c`; 22 long hostile forms of nearly 99,000 characters, a downloader or `gh` given the
+  GraphQL endpoint or a placeholder thousands of times, each before a deletion of a root; legitimate commands,
+  read-only forge commands and GETs with each known option of `gh api` among them),
+  27,581 with both tools, each in the modes default, bypassPermissions and none, run as the hook runs (a subprocess
+  per call). No decision became weaker; every denial stayed a denial (7,256), and the 114 reasons that changed at the same
   rank (76 of them denials) are rule 2 replaced by rule 9 on a command that also merges or approves (rule 9 comes
   before rule 2). Every command that names no forge, GraphQL or merge, review or approve path kept its decision and
-  reason, and so did every legitimate one. 23,664 rises: rule 9 on a covered act, and 156 rule 8 questions or
+  reason, and so did every legitimate one. 23,961 rises: rule 9 on a covered act, and 156 rule 8 questions or
   denials from the own reading budget of gh and glab (`sudo -u gh ... status; rm -rf build` from 141 repetitions
-  on, 140 allowed; allowed before). Against the previous version of the rule (9ffdd62), on the same corpus: no
-  decision became weaker and no reason changed at the same rank; 324 rises, from the 59 commands of the evidence
-  above that it allowed. The five slowest commands of the run, timed again one at a time (best of three), took at
-  most 0.050 s (0.051 s with 9ffdd62, 0.046 s before rule 9).
+  on, 140 allowed; allowed before); no other rise. Against the previous version of the rule (9761e8c), on the
+  same corpus: no decision became weaker and no reason changed at the same rank; 84 rises, from 18 commands of the
+  evidence above that it allowed (2 of them, with the PowerShell tool, a name split by `'\` and a newline between
+  single quotes, which PowerShell does not join: asked in vain). The 22 long hostile forms were all denied by rule 5
+  with the three versions; the slowest took 0.35 s (0.29 s before rule 9, 36.7 s with 9761e8c, past the timeout of
+  the hook, which then allows). The five slowest other commands of the run, timed again one at a time (best of
+  three), took at most 0.069 s (0.061 s with 9761e8c, 0.059 s before rule 9).
