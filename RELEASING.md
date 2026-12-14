@@ -77,6 +77,15 @@ marketplace added from a clone that was then moved to the new version, and
 with the marketplace added from GitHub, where the plugin had been installed
 from the tag of the previous release (its files at 0.2.1) and the
 marketplace was then left to follow `main`. Both ended at `Version: 0.3.0`.
+Measured at the fifth release, 0.4.0, from 0.3.0, with Claude Code 2.1.346
+on Windows, on a maintainer's own installation with the marketplace added
+from GitHub: `python install.py update` exited with `0` (the rule files
+unchanged, the manifest updated), `claude plugin marketplace update rigor`
+answered `Successfully updated marketplace: rigor`, and `claude plugin
+update rigor@rigor --scope user` answered `Plugin "rigor" updated from 0.3.0
+to 0.4.0 for scope user. Restart to apply changes.`; `install.py status`
+and `claude plugin list` then both showed 0.4.0. The marketplace added from
+a clone was not measured at this release.
 Step 7 of the release procedure measures the update at each release, and
 step 8 corrects the documents if it differs from what they say.
 
@@ -468,6 +477,10 @@ change is opened. The first alone is not enough: without the second,
    Windows, both ways ended at `Version: 0.2.2` again. At the fourth
    release, 0.3.0, both ways ended at `Version: 0.3.0`, in temporary
    configuration directories.
+   At the fifth release, 0.4.0, from 0.3.0, with Claude Code 2.1.346 on
+   Windows, the way with the marketplace added from GitHub ended at
+   `Version: 0.4.0` and `installed version:  0.4.0`; the way with it added
+   from a clone was not measured.
    On Linux, at 0.3.0, a Debian container measured `install.py plan update`
    and the plugin's update at the same version, and the plugin's update from
    0.2.1 to 0.3.0 from a simulated state (see docs/INSTALLER.md); macOS was
