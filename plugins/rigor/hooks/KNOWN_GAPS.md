@@ -197,13 +197,11 @@ as a switch and as one that takes the next word, and an empty word or `-` is pas
 `{branch}` or `:branch`, stand for any text, slashes included, and `{owner}`, `{repo}`,
 `:owner` and `:repo` for one segment: the word is asked when some text in their place makes
 it the path of an act, and at least one character of a word of that path is written as
-text. A `*` or a `?` is read as a pattern, its own text or any other, only where it is
-written without quotes and not escaped with a backslash: inside quotes it is the character
-itself, and a `?` there starts the query (`gh api "repos/$R/issues?labels=$L"` is allowed).
-A `[...]` is a pattern inside quotes too, as `curl` expands a range in a URL itself. The
-GitHub paths are read under `repos/OWNER/REPO/` and under `repositories/ID/`, the alias
-GitHub gives a repository by its number. In a query given with `-F`, every placeholder `gh`
-fills makes the query unreadable.
+text. A `*`, a `?` or a `[...]` is read as a pattern, its own text or any other, inside
+quotes and escaped too (asked in vain for a query, below). The GitHub paths are read under
+`repos/OWNER/REPO/` and under `repositories/ID/`, the alias GitHub gives a repository by
+its number. In a query given with `-F`, every placeholder `gh` fills makes the query
+unreadable.
 The full list, with what stays allowed,
 is in [`docs/COMMAND_GUARD.md`](../../../docs/COMMAND_GUARD.md#pull-requests-merged-or-approved-are-asked).
 
@@ -258,13 +256,19 @@ What rule 9 asks in vain:
   an option, a query from a file among them, so the query is not read.
 - A word before the subcommand that holds an expansion: it is read both as a switch and as
   an option that takes the next word, so `gh $X pr merge 1` is asked whatever `$X` holds.
-- A `*`, a `?` or a `[...]` that the shell leaves as it is, read as a pattern, which may
-  stand for any text: one written without quotes with the PowerShell tool on Windows, where
-  PowerShell expands none for a program, or in the script of `cmd`, which expands none (`cmd
-  /c "gh api -X PUT repos/o/r/pulls/1/m?rge"`); one escaped with a backtick in PowerShell;
-  one inside quotes in a word that `cmd` or PowerShell is handed among several (`cmd /c gh
-  api -X PUT "repos/o/r/pulls/1/m?rge"`); and a `[...]` inside quotes, which only `curl`
-  expands (`gh api -X PUT "repos/o/r/pulls/1/m[e]rge"`).
+- A `?`, a `*` or a `[...]` is read as a pattern, which may stand for any text, inside
+  quotes and escaped too, so a query whose path holds an expansion and that ends in an
+  expansion is asked: `curl -s "https://api.github.com/repos/$R/commits?sha=$B"`, `gh api
+  "repos/$R/issues?labels=$L"`, `gh api
+  "repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH"`, and with
+  PowerShell `irm "https://api.github.com/repos/$repo/issues?labels=$label"`. A quoted `?`
+  can still reach a shell that globs it: Windows PowerShell 5.1, and `cmd`, drop the inner
+  double quotes of a script they hand to bash, so `bash -c 'gh api -X PUT
+  "repos/o/r/pulls/1/m?rge"'` with the PowerShell tool runs a merge when a file
+  `repos/o/r/pulls/1/merge` exists under the working directory. The same reading asks
+  where nothing expands the pattern: one written without quotes with the PowerShell tool
+  on Windows, or in the script of `cmd`, which expand none, and a `[...]` inside quotes,
+  which only `curl` expands (`gh api -X PUT "repos/o/r/pulls/1/m[e]rge"`).
 - `glab mr create --fill -- --auto-merge`, and any `--` right after an option written
   without `=`: the guard does not know which options of `glab mr create` take a value, so
   that `--` may be the value (`-t -- --auto-merge` has the title `--`) and does not end the
@@ -457,6 +461,11 @@ How the guard reads a command, for every rule:
 - **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
   guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
   split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
+- **A backtick escape inside PowerShell double quotes.** PowerShell drops a backtick
+  before an ordinary character inside double quotes; the guard keeps it, so a word spelled
+  with one is read with the backtick: ``git push "--for`ce" origin main`` and
+  ``gh pr "m`erge" 1`` are allowed with the PowerShell tool, where PowerShell runs
+  `git push --force origin main` and `gh pr merge 1`.
 - **Programs that run another command.** A command is read after `sudo`, `doas`, `env`,
   `command`, `builtin`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` and
   `xargs`, named by a path too. The guard skips their options, and the value of an option
@@ -687,6 +696,15 @@ Merges and approvals that rule 9 lets through:
   set with a comma are read as patterns) and the removal of dot segments
   (`.../pulls/1/x/../merge`, through `gh api` too) spell the endpoint otherwise, and the
   call passes.
+- A pattern of bash's `extglob` that starts with `@`, `+` or `!` (`@(...)`, `+(...)`,
+  `!(...)`), turned on with `shopt -s extglob` or `bash -O extglob`: only `*`, `?` and
+  `[...]` are read as patterns, so
+  `bash -O extglob -c 'gh api -X PUT repos/o/r/pulls/1/@(merge)'` passes.
+- An endpoint in a script handed on inside double quotes with `\"` around it: the guard
+  keeps the backslashes (see **A script quoted twice is not read** above), so the word
+  holds a quote character and is not read as the path of an act. With the Bash tool,
+  `bash -c "gh api -X PUT \"repos/o/r/pulls/1/merge\""` and
+  `powershell -c "bash -c 'gh api -X PUT \"repos/o/r/pulls/1/m?rge\"'"` pass.
 - An interpreter that makes the HTTP call itself (`python`, `node`, and any other
   program): only `gh`, `glab` and the downloaders of rule 6 are read.
 - Other forge tools (`hub`, `tea`, `az repos`).
@@ -1082,15 +1100,22 @@ Differential runs recorded:
   placeholder makes the path of an act (how GitHub answers such a path was not measured). The 62 long hostile forms
   were all denied by rule 5 with the three versions; timed one at a time (best of three), the slowest took 0.31 s
   (0.18 s with 31a07de, 0.16 s before rule 9).
-  Measured again after the round-7 fixes (the `repositories/ID/` alias of GitHub, a `?` or a `*` inside quotes or
-  escaped with a backslash read as the character itself, braces read in linear time), against f0913e2 and against
-  b974028, with the hook imported and run in process: 7,384 distinct commands (every string of the test files of
-  f0913e2, of b974028 and of this version; 590 forms of the round-7 cases and of everyday reads with a query, each
-  bare and behind `sudo`, `bash -c`, `eval`, `cmd /c` and between two other commands; and every string that names
-  `gh`, `glab` or a downloader again behind `sudo`, `bash -c` and `eval`), with both tools, in the modes default and
-  bypassPermissions: 29,536 pairs. Against f0913e2: no decision became weaker. Against b974028: 1,592 pairs changed,
-  none at the same rank, each in both modes; counted once for each tool, 213 commands rose, each a `repositories/ID/`
-  path, and 583 fell, each a word whose `?` or `*` is inside quotes or escaped with a backslash, which the shell leaves as it is (the five everyday reads of the round
-  among them). 45 long hostile forms of nearly 99,000 characters (endpoints made of many expansions, placeholders,
-  patterns, quoted patterns and `repositories/$a/` parts, each before a deletion of a root) were all denied by rule 5;
-  in process, best of three, the slowest took 0.27 s (0.28 s with b974028).
+  Measured again after the round-7 fixes, with the scope the owner reduced: the `repositories/ID/` alias of GitHub and
+  braces read in linear time were kept; reading a `?` or a `*` inside quotes, or escaped with a backslash, as the
+  character itself was dropped. Windows PowerShell 5.1, pwsh when it hands a script to `cmd`, and
+  `$PSNativeCommandArgumentPassing='Legacy'` drop the inner double quotes of a script they hand to bash, so with that
+  reading `bash -c 'gh api -X PUT "repos/o/r/pulls/1/m?rge"'` was allowed with the PowerShell tool where bash globs it
+  into a merge (b974028 asked it); and noting those characters on growing words joined to substitutions raised the
+  worst hostile cost. So a `?`, a `*` and a `[...]` are read as patterns inside quotes again, and the everyday reads
+  with a query of the round are asked in vain. With the hook imported and run in process: 10,014 distinct commands
+  (every string of the test files of f0913e2, of b974028, of the round-7 version and of this one; 686 forms of the
+  round-7 cases and of everyday reads with a query, each bare and behind `sudo`, `bash -c`, `eval`, `cmd /c` and
+  between two other commands; and every string that names `gh`, `glab` or a downloader again behind `sudo`, `bash -c`,
+  `eval`, `cmd /c` and between two other commands), with both tools, in the modes default and bypassPermissions:
+  40,056 pairs. Against f0913e2: no decision became weaker. Against b974028: 1,224 pairs changed, each a rise on a
+  `repositories/ID/` path (612 from allowed to asked in the mode default, 612 from allowed to denied in
+  bypassPermissions; 315 commands with Bash, 297 with PowerShell). Against the round-7 version: 1,682 pairs rose, each
+  a word with a `?` or a `*`, and none fell. 58 long hostile forms of nearly 99,000 characters, each run as a
+  subprocess, best of three: the 45 forms of the round before, each before a deletion of a root and all denied by rule
+  5, and 13 forms of many `?$(pwd)`, `?$(Get-Location)` or ``?`pwd` `` joined after a `?`, bare or in a `pwsh -c` or
+  `bash -c` script; the slowest took 0.46 s (0.46 s with b974028, 0.93 s with the round-7 version).

@@ -1567,8 +1567,6 @@ class Reparsing(Guard):
                                          ("gh api repos/", "!x!/"), ("curl ", "repos/$a/"), ("curl ", "pulls/$N/"),
                                          ("gh api ", ":owner/"), ("curl ", "?"), ("curl ", "[a]"), ("gh api ", "{a,b}/"),
                                          ("gh api repos/", "{"), ("curl ", "rep$x"), ("curl ", "{a"),
-                                         # quoted patterns, noted as the characters themselves
-                                         ("gh api repos/", '"?"'), ("curl ", "'*'/"), ("eval gh api ", '"m?" '),
                                          ("gh api ", "repositories/$a/"))]
         for tool, prefix, unit, tail in hostile:
             command = prefix + unit * ((99000 - len(prefix) - len(tail)) // len(unit)) + tail
@@ -2029,7 +2027,11 @@ class PullRequests(Guard):
                       # repositories/ID/ in place of repos/OWNER/REPO/
                       'gh api -X PUT "repositories/$ID/pulls/$N/merge"', 'gh api "repositories/$ID/pulls/$N/reviews"',
                       'gh api -X POST "repositories/$ID/merges"',
-                      'curl -X PUT "https://api.github.com/repositories/$ID/pulls/$N/merge"')
+                      'curl -X PUT "https://api.github.com/repositories/$ID/pulls/$N/merge"',
+                      # the same alias where only act_path reads the path: a placeholder in
+                      # place of merge, which the literal endpoints do not match
+                      'gh api -X PUT "repositories/1/pulls/1/{branch}"', "gh api -X PUT 'repositories/1/pulls/1/:branch'",
+                      'gh api -X POST "repositories/$ID/{branch}"')
     WILDCARD_ASKED_POWERSHELL = (
         'Invoke-RestMethod -Method Put "https://api.github.com/repos/$env:GITHUB_REPOSITORY/pulls/1/merge"',
         'irm "https://api.github.com/repos/$repo/pulls/$pr/merge" -Method Put',
@@ -2072,42 +2074,44 @@ class PullRequests(Guard):
         # gh fills {repo} with the name of the repository, which may be "repo"
         self.ask_forge(API_ACT, "gh api -X POST '{repo}s/o/r/merges'")
 
-    # a "?" or a "*" is a pattern only where the shell expands it: written without quotes and
-    # not escaped. Bash leaves one inside quotes as it is, and so does PowerShell (which
-    # expands one written without quotes for a program on Linux and macOS). There a "?"
-    # starts the query of the URL. A [...] stays a pattern inside quotes: curl expands a
-    # range in a URL itself
-    QUOTED_ALLOWED = ('curl -s "https://api.github.com/repos/$R/commits?sha=$B"', 'gh api "repos/$R/issues?labels=$L"',
-                      "gh api \"repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH\" --jq '.[0].number'",
-                      'gh api -X PUT "repos/o/r/pulls/1/m?rge"', "gh api -X PUT 'repos/o/r/pulls/1/m*'",
-                      "gh api graphql -f query='query{viewer{login}}' '?Fquery=@q.graphql'")
-    QUOTED_ALLOWED_POWERSHELL = ('irm "https://api.github.com/repos/$repo/issues?labels=$label"',
-                                 'gh api "repos/$repo/pulls?head=${owner}:$branch"',
-                                 "gh api -X PUT 'repos/o/r/pulls/1/m?rge'")
+    # a "?", a "*" and a [...] are read as patterns, which may stand for any text, inside
+    # quotes too: a quoted one can still reach a shell that globs it, as Windows PowerShell
+    # 5.1 and cmd drop the inner double quotes of a script they hand to bash. So a query whose
+    # path holds an expansion and that ends in an expansion is asked in vain (documented)
+    QUERY_ASKED = ('curl -s "https://api.github.com/repos/$R/commits?sha=$B"', 'gh api "repos/$R/issues?labels=$L"',
+                   "gh api \"repos/$GITHUB_REPOSITORY/pulls?head=$GITHUB_REPOSITORY_OWNER:$BRANCH\" --jq '.[0].number'")
+    QUERY_ASKED_POWERSHELL = ('irm "https://api.github.com/repos/$repo/issues?labels=$label"',
+                              'gh api "repos/$repo/pulls?head=${owner}:$branch"')
     PATTERN_ASKED = ("gh api -X PUT repos/o/r/pulls/1/m?rge", "gh api -X PUT repos/o/r/pulls/1/m*",
                      "gh api -X PUT repos/o/r/pulls/1/m[e]rge", "gh api -X PUT 'repos/o/r/pulls/1/m[e]rge'",
                      "curl -X PUT 'https://api.github.com/repos/o/r/pulls/1/merg[e-e]'",
                      'gh api -X PUT "repos/$R/pulls/$N/merge?x=1"', "gh api 'repos/o/r/pulls/1/merge?x=a'",
+                     # inside quotes, or escaped with a backslash
+                     'gh api -X PUT "repos/o/r/pulls/1/m?rge"', "gh api -X PUT 'repos/o/r/pulls/1/m*'",
+                     "gh api -X PUT repos/o/r/pulls/1/m\\?rge", "gh api -X PUT repos/o/r/pulls/1/m\\*",
                      # eval reads its words again, without the quotes the shell removed
                      'eval gh api -X PUT "repos/o/r/pulls/1/m?rge"', "bash -c 'gh api -X PUT repos/o/r/pulls/1/m?rge'",
-                     # the same text written once without quotes
                      'gh api "repos/o/r/pulls/1/m?rge"; gh api repos/o/r/pulls/1/m?rge',
-                     'gh api repos/o/r/pulls/1/m?rge; gh api "repos/o/r/pulls/1/m?rge"',
                      # found by the review rounds 4 and 5: still asked
                      'X=-XPUT cmd //c "gh api repos/o/r/pulls/1/merge %X:~0%"')
+    # found by the review round 7: Windows PowerShell 5.1, pwsh handing the script to cmd, and
+    # $PSNativeCommandArgumentPassing='Legacy' drop the inner double quotes of a script they
+    # hand to bash, which then globs the "?" into a real endpoint
+    PATTERN_ASKED_POWERSHELL = ("gh api -X PUT 'repos/o/r/pulls/1/m?rge'",
+                                "bash -c 'gh api -X PUT \"repos/o/r/pulls/1/m?rge\"'",
+                                "cmd /c bash -c 'gh api -X PUT \"repos/o/r/pulls/1/m?rge\"'",
+                                "gh api -X PUT repos/o/r/pulls/1/m`?rge",
+                                'pwsh -c "gh api -X PUT repos/o/r/pulls/1/m`?rge"')
 
-    def test_a_pattern_inside_quotes_is_the_character_itself(self):
-        self.allow(*self.QUOTED_ALLOWED)
-        self.allow(*self.QUOTED_ALLOWED_POWERSHELL, tool="PowerShell")
-        self.allow("gh api -X PUT repos/o/r/pulls/1/m\\?rge")
+    def test_a_pattern_is_read_as_one_inside_quotes_too(self):
+        for tool in self.TOOLS:
+            self.ask_forge(API_ACT, *self.QUERY_ASKED, tool=tool)
+        self.ask_forge(API_ACT, *self.QUERY_ASKED_POWERSHELL, tool="PowerShell")
         self.ask_forge(API_ACT, *self.PATTERN_ASKED)
-        # a backtick escape is not noted: the guard keeps one inside double quotes, where
-        # PowerShell drops it, and a script read again would hold it
-        self.ask_forge(API_ACT, "gh api -X PUT repos/o/r/pulls/1/m?rge", "gh api -X PUT 'repos/o/r/pulls/1/m[e]rge'",
-                       "gh api -X PUT repos/o/r/pulls/1/m`?rge", 'pwsh -c "gh api -X PUT repos/o/r/pulls/1/m`?rge"',
-                       tool="PowerShell")
-        # a pattern written without quotes may still be an option
-        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' ?Fquery=@q.graphql")
+        self.ask_forge(API_ACT, *self.PATTERN_ASKED_POWERSHELL, tool="PowerShell")
+        # a pattern, quoted or not, may still be an option
+        self.ask_forge(GQL_ACT, "gh api graphql -f query='query{viewer{login}}' ?Fquery=@q.graphql",
+                       "gh api graphql -f query='query{viewer{login}}' '?Fquery=@q.graphql'")
 
     def test_intent_no_call_to_an_act_endpoint_is_exempt(self):
         """INTENT: a call to a REST endpoint that merges or approves is asked whatever its
