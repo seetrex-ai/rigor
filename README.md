@@ -13,6 +13,8 @@
 - a task is not done until it is shown to work, and a claim without a measurement is labeled as a hypothesis;
 - irreversible acts wait for your word.
 
+Strong guarantees, on any plan, with no additional payments. The guarantees are the method's process and the command guard's deterministic rules, not a promise about results; they run on what Claude Code already costs you (your subscription's quota or your API usage), and rigor adds no payment of its own, though it uses more of that quota or usage.
+
 The aim is fewer errors, caught earlier; it is not a promise of none. The price is time and tokens: see [What it costs](#what-it-costs).
 
 **It is not a paper design.** The method is its author's own Claude Code configuration, in daily use on real projects since October 2026; this package is that configuration rewritten so that others can install it. The package is built under its own rules: release 0.2.1 exists because a blind reviewer reproduced, with git, a way round the push rule of 0.2.0, and in its three rounds of blind review every finding rated Important was fixed before the tag was made. Since 2026-12-08 the author no longer runs the private configuration: their machine runs this package, installed from the public repository as [Install](#install) describes. Two limits, said plainly: that use of the package as published is recent, and the rules it added for sharing (which projects are yours, which remotes are named) have less use behind them than the rest; and use is not a measurement. The only numbers published are under [What it costs](#what-it-costs).
@@ -182,6 +184,8 @@ What the method does avoid is spending that buys no quality:
 - **Handover of long-running agents.** A subagent past about 150 calls or about 250k of context hands over what it has to a new agent, because a long agent carries its whole history in every call and works worse. The same hook reminds a subagent of it at call 151 and every 25 calls after; it stops nothing.
 
 The rules are in [`rules/rigor-core.md`](rules/rigor-core.md) and [`rules/rigor-agents.md`](rules/rigor-agents.md).
+
+**Next to other tools.** rigor uses what Claude Code already costs you, your subscription's quota or your API usage, with no additional payment; the command guard runs no model and uses no tokens. It works alongside Claude Code's `/ship` command and alongside the review and approval features on your forge's side, such as GitHub's own reviews and required approvals. Rule 9 of the guard asks you before an agent merges or approves a pull request or a merge request, or turns on its auto-merge (where nobody can be asked, it denies the command), so that decision stays with you whatever tool drove the change. Branch protection and required reviews on the forge remain the barrier; the guard is a seatbelt, and rigor works alongside them.
 
 ## How it works
 
