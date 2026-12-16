@@ -3455,6 +3455,90 @@ class FaithfulReading(Guard):
             # the command itself is read so whatever the budget
             rc, out = self.call_entry('git push "--for\\\nce" ' + "a" * 200)
             self.assertIn("rule 3", out)
+    H = ('git push "--for`ce" origin main', 'git push "--fo`u{72}ce" origin main', 'git push --`u{66}orce origin main',
+         'git push "--force`0x" origin main', 'git push --force`0x origin main', "git push '--for\"ce' origin main",
+         'git push "--for`"ce" origin main', 'git push "--for""ce" origin main')
+
+    @staticmethod
+    def quoted(script):
+        """script as a PowerShell double-quoted string."""
+        return '"' + script.replace("`", "``").replace('"', '`"').replace("$", "`$") + '"'
+
+    @staticmethod
+    def bash_quoted(script):
+        """script as a Bash double-quoted string."""
+        return '"' + script.replace("\\", "\\\\").replace('"', '\\"').replace("$", "\\$").replace("`", "\\`") + '"'
+
+    def test_powershell_escapes_deny(self):
+        for c in self.H:
+            self.deny(3, c, "iex " + self.quoted(c), "pwsh -c " + self.quoted(c), tool="PowerShell")
+            if "'" not in c:
+                self.deny(3, f"iex '{c}'", f"pwsh -c '{c}'", f"powershell -c '{c}'", tool="PowerShell")
+                self.deny(3, f"pwsh -c '{c}'", f"powershell -c '{c}'")
+
+    def test_powershell_escapes_ask(self):
+        for c in ('gh pr "m`erge" 1', "gh pr m`erge 1", 'gh pr "me`u{72}ge" 1', "gh pr 'mer\"ge' 1"):
+            self.ask_forge(GH_MERGE, c, "iex " + self.quoted(c), tool="PowerShell")
+            if "'" not in c:
+                self.ask_forge(GH_MERGE, f"iex '{c}'", f"powershell -c '{c}'", tool="PowerShell")
+                self.ask_forge(GH_MERGE, f"pwsh -c '{c}'")
+        self.ask('git reset "--har`d"', "git reset --har`d", tool="PowerShell")
+
+    def test_powershell_escapes_in_ordinary_commands(self):
+        self.allow('git commit -m "line`nnext"', 'Write-Output "a`tb `"q`" `$HOME"', "Write-Output '--for\"ce'",
+                   'git log --format="%h`t%s"', 'git commit -m "it""s done"', "git commit -m 'it''s done'",
+                   'Remove-Item -Recurse -Force "build`0x"', tool="PowerShell")
+
+    def test_windows_powershell_drops_the_double_quotes_of_a_native_word(self):
+        # 5.1 hands '--for"ce' to git as --for"ce on its command line, where git reads --force;
+        # pwsh 7 escapes the quote, and a cmdlet gets the word as it is
+        read = command_guard.split
+        self.assertEqual(read("git push '--for\"ce'", shell="powershell")[0][1], ["git", "push", "--force"])
+        self.assertEqual(read("git push '--for\"ce'", shell="pwsh")[0][1], ["git", "push", '--for"ce'])
+        self.assertEqual(read("git.EXE push '--for\"ce'", shell="powershell")[0][1], ["git.EXE", "push", "--force"])
+        self.assertEqual(read("Remove-Item '--for\"ce'", shell="powershell")[0][1], ["Remove-Item", '--for"ce'])
+        self.deny(3, "git push '--for\"ce' origin main", tool="PowerShell")
+        self.ask_forge(GH_MERGE, "gh pr 'mer\"ge' 1", tool="PowerShell")
+
+    def test_intent_both_versions_of_powershell_are_read(self):
+        # Decision: PowerShell text is read as pwsh 7 and as Windows PowerShell 5.1 read it:
+        # some spellings run a command in one version only
+        read = command_guard.split
+        self.assertEqual(read('gh pr "m`erge" 1', shell="powershell")[0][1], ["gh", "pr", "merge", "1"])
+        self.assertEqual(read('gh pr "m`erge" 1', shell="pwsh")[0][1], ["gh", "pr", "m\x1brge", "1"])
+        self.assertEqual(read('git push "--fo`u{72}ce"', shell="pwsh")[0][1], ["git", "push", "--force"])
+        self.assertEqual(read('git push "--fo`u{72}ce"', shell="powershell")[0][1], ["git", "push", "--fou{72}ce"])
+        self.ask_forge(GH_MERGE, 'gh pr "m`erge" 1', tool="PowerShell")  # 5.1 only
+        self.deny(3, 'git push "--fo`u{72}ce" origin main', tool="PowerShell")  # pwsh 7 only
+        # an escape pwsh 7 refuses (past 10FFFF, a surrogate, no digit, seven digits) is read as before
+        for escape in ("`u{110000}", "`u{D800}", "`u{}", "`u{0000066}", "`u0066"):
+            self.assertEqual(read(f'git push "--{escape}x"', shell="pwsh")[0][1],
+                             ["git", "push", "--" + escape[1:] + "x"])
+
+    # Each text as pwsh 7.7.1 and Windows PowerShell 5.1.26100 run it, with an echo program named
+    # git (measured once): the words git is handed, for each version; None where the guard does
+    # not follow that version for that text. The guard's reading of each version gives them.
+    CONFORMANCE = [
+        ('git push "--for`ce"', ["--force"], ["--force"]),
+        ("git push --`u{66}orce", ["--force"], None),  # 5.1 reads {66}orce as a script block
+        ('git push "--`u{66}orce"', ["--force"], ["--u{66}orce"]),
+        ("git push m`erge", ["m\x1brge"], ["merge"]),
+        ('git push "m`erge"', ["m\x1brge"], ["merge"]),
+        ("git push a`nb", ["a\nb"], ["a\nb"]),
+        ('git push "--for""ce"', ['--for"ce'], ["--force"]),
+        ("git push '--for''ce'", ["--for'ce"], ["--for'ce"]),
+        ('git push "--force`0junk" x', ["--force", "x"], ["--force", "x"]),
+        ("git push --force`0junk x", ["--force", "x"], ["--force", "x"]),
+        ("git push '--for\"ce'", ['--for"ce'], ["--force"]),
+    ]
+
+    def test_intent_the_powershell_readings_conform(self):
+        # Decision: each version is read as it hands the words to a program (measured)
+        for text, seven, five in self.CONFORMANCE:
+            for shell, words in (("pwsh", seven), ("powershell", five)):
+                if words is not None:
+                    self.assertEqual(command_guard.split(text, shell=shell)[-1][1], ["git", "push"] + words,
+                                     (shell, text))
 
 
 class DenialLog(unittest.TestCase):

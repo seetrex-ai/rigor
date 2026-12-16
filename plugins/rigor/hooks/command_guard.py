@@ -34,7 +34,9 @@ A script handed to a program that reads it again (eval, trap, cmd, PowerShell) i
 the guard has its words and, for eval, cmd, powershell, pwsh and Invoke-Expression, as the
 text the program rebuilds by joining them with spaces, split again; for cmd, also with
 every ^ dropped. These readings approximate each program's own parser and do not replace
-it (KNOWN_GAPS.md lists what they miss). An extra reading can only add a denial.
+it (KNOWN_GAPS.md lists what they miss). Last of all, Bash text is read again as bash
+reads its double quotes, and PowerShell text as pwsh 7 and as Windows PowerShell 5.1 read
+it (see faithful). An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
 
@@ -177,7 +179,18 @@ PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
 # PowerShell: text without one of these is read so already
 FAITHFUL_BASH = re.compile(r"\\")
 FAITHFUL_PS = re.compile("[`'\"\u2018-\u201e(=\x00]")
-BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
+BRACE_STOPS = re.compile("[`}]")
+# What a backtick makes of the character after it, in PowerShell, outside quotes and inside
+# double quotes alike: these stand for a control character, any other for itself; `e is the
+# escape character in pwsh 7 only (Windows PowerShell 5.1 reads e), and so is `u{hex}, a
+# character by its code, of one to six hex digits up to 10FFFF (measured on pwsh 7.7.1 and
+# 5.1.26100)
+PS_ESCAPES = {"0": "\x00", "a": "\x07", "b": "\x08", "f": "\x0c", "n": "\n", "r": "\r", "t": "\t", "v": "\x0b"}
+PS_UNICODE = re.compile(r"u\{([0-9A-Fa-f]{1,6})\}")
+# The programs to which Windows PowerShell 5.1 hands a word with its double quotes in it,
+# where the program drops them ('--for"ce' reaches git as --force): a name that ends in .exe,
+# and these (a function or cmdlet keeps them; pwsh 7 hands them escaped)
+NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS  # in a braced variable ${...}: the escape and the end
 REDIRECTION = re.compile(r"[<>]+&?")
 PROCSUB = "/dev/fd/63"  # stands for a <(...) process substitution among the arguments
 MAX_COMMAND = 100_000  # longer commands are not analysed (rule 8 asks): the hook must stay fast
@@ -790,8 +803,16 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
 
     shell: the text is read as that shell reads it (see faithful). "bash": inside double
     quotes a backslash escapes ", \\, $ and a backtick (the backslash goes, the character
-    stays) and a backslash before a line end removes both.
+    stays) and a backslash before a line end removes both. "pwsh" (pwsh 7) and "powershell"
+    (Windows PowerShell 5.1), with ps and tokenizer: a backtick, outside quotes and inside
+    double quotes, gives the character PS_ESCAPES says (`u{hex} in pwsh 7 only); a quote
+    doubled inside quotes of its kind is one quote; a NUL ends the word; and in Windows
+    PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
+    versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
+    seven = shell == "pwsh"
+    if versioned:
+        ps = tokenizer = True
     quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
     # every ${ from this index on is unclosed: no } that a backtick does not escape follows it
@@ -903,8 +924,27 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     # dropped), or None.
     glue = None
 
+    natives = {}  # whether a command word names a program of NATIVES (see end)
+
+    def escaped(at):
+        """The text the backtick at index at and what it escapes stand for, as the version
+        read reads them, and the index of the last character of the escape."""
+        c = cmd[at + 1]
+        if seven and c == "u" and (m := PS_UNICODE.match(cmd, at + 1)) and int(m.group(1), 16) <= 0x10FFFF \
+                and not 0xD800 <= int(m.group(1), 16) <= 0xDFFF:
+            return ("\\U%08x" % int(m.group(1), 16)).encode("ascii").decode("unicode_escape"), m.end() - 1
+        return ("\x1b" if seven and c == "e" else PS_ESCAPES.get(c, c)), at + 1
+
     def end():
         nonlocal cur, redir, glue, toks, ins, sep
+        if versioned and cur:
+            cur = cur.partition("\x00")[0]  # a NUL ends the word a program is handed
+            if not seven and '"' in cur:
+                first = toks[0] if toks else cur
+                if first not in natives:  # each command word once: a long one costs linear time
+                    natives[first] = first.lower().endswith(".exe") or name(first) in NATIVES
+                if natives[first]:
+                    cur = cur.replace('"', "")
         if cur is not None and glue is not None:
             if glue:
                 glue[-1] += cur
@@ -956,8 +996,14 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     while i < len(cmd):
         c, two = cmd[i], cmd[i:i + 2]
         if quote:
-            if quoting.get(c, c) == quote:
+            if quoting.get(c, c) == quote and versioned and quoting.get(cmd[i + 1:i + 2], cmd[i + 1:i + 2]) == quote:
+                cur += quote  # a doubled quote is one quote
+                i += 1
+            elif quoting.get(c, c) == quote:
                 quote = ""
+            elif versioned and quote == '"' and c == "`" and i + 1 < len(cmd):
+                text, i = escaped(i)
+                cur += text
             elif shell == "bash" and quote == '"' and c == "\\" and cmd.startswith(("\n", "\r\n"), i + 1):
                 i = cmd.index("\n", i)  # the line continues: the backslash and the line end go (measured: \r\n too)
             elif shell == "bash" and quote == '"' and c == "\\" and two[1:] in ('"', "\\", "$", "`"):
@@ -1009,6 +1055,9 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             if c == "`":
                 end()
             i = cmd.index("\n", i)
+        elif versioned and c == "`" and i + 1 < len(cmd):
+            text, i = escaped(i)
+            cur = (cur or "") + text
         elif c == ("`" if ps else "\\") and i + 1 < len(cmd):  # escaped character: literal
             cur = (cur or "") + cmd[i + 1]
             i += 1

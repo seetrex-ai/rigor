@@ -335,7 +335,18 @@ How the guard reads a command, for every rule:
   backtick goes and the character stays, and a backslash before a line end goes with it
   (Git Bash 5.2.37 removes a CR LF so too). So `bash -c "git push \"--force\" origin main"`,
   `eval "git reset \"--hard\""` and `bash -c "bash -c \"git push --force\""` are read as
-  the commands bash runs. cmd's script is never read so. The scripts read so (not the
+  the commands bash runs. PowerShell text (the command of the PowerShell tool and every
+  script handed to `powershell`, `pwsh` or `Invoke-Expression`) is read twice, as pwsh 7.7.1
+  and as Windows PowerShell 5.1.26100 read it (measured with a program that prints the
+  words it is handed): a backtick, outside quotes and inside double quotes, gives the
+  character it escapes (``git push "--for`ce"`` is `--force`), or the control character
+  of `` `0 `a `b `f `n `r `t `v ``, `` `e `` in pwsh 7 (5.1 reads `e`) and `` `u{hex} `` in
+  pwsh 7 (``"--fo`u{72}ce"``); a quote doubled inside quotes of its kind is one quote; a NUL
+  ends the word (``"--force`0x"`` is `--force`); and Windows PowerShell 5.1 hands a word
+  with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`, `pwsh`,
+  `powershell`, the shells, `python`, `node`, `perl`, `ruby`, any `.exe`) so that the
+  program drops the quote (`'--for"ce'` reaches `git` as `--force`; `""` inside double
+  quotes too). cmd's script is never read so. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
   rule 8 asks.
@@ -349,6 +360,10 @@ How the guard reads a command, for every rule:
   reads such an expression in a `gh api` or `glab api` call only as a sign that the call
   may hold any option, which makes the query of a GraphQL call unreadable (see "Merging or
   approving a pull request is asked, not denied").
+- **Windows PowerShell 5.1 and a native word with quotes and blanks.** 5.1 wraps such a word
+  in double quotes on the program's command line without escaping the quotes inside it, so
+  the program may split it into several words (`'x" "--force'` can reach `git` as `x` and
+  `--force`). The guard drops the quotes of such a word but keeps it one word.
 - **Brace expansion.** Bash expands `{a,b}` into several words before the command runs; the
   guard reads the word as written: `git reset {--hard,}`, `gh pr {merge,} 1`,
   `gh pr review 1 {--approve,}` pass. Only rule 9 reads a brace expansion: in an endpoint,
@@ -471,11 +486,6 @@ How the guard reads a command, for every rule:
     `cmd /c call rd /s /q C:\`); and PowerShell's default parameter values
     (`$PSDefaultParameterValues["Remove-Item:Recurse"]=$true; Remove-Item C:\ -Force`, a
     deletion the guard reads as not recursive).
-- **A backtick escape inside PowerShell double quotes.** PowerShell drops a backtick
-  before an ordinary character inside double quotes; the guard keeps it, so a word spelled
-  with one is read with the backtick: ``git push "--for`ce" origin main`` and
-  ``gh pr "m`erge" 1`` are allowed with the PowerShell tool, where PowerShell runs
-  `git push --force origin main` and `gh pr merge 1`.
 - **Programs that run another command.** A command is read after `sudo`, `doas`, `env`,
   `command`, `builtin`, `exec`, `time`, `nohup`, `timeout`, `nice`, `ionice`, `stdbuf`, `setsid` and
   `xargs`, named by a path too. The guard skips their options, and the value of an option
