@@ -3541,6 +3541,20 @@ class FaithfulReading(Guard):
         ("$env:X = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
         ("$x, $y = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
         ("$x ??= git push -f", ["-f"], None),  # a parse error in 5.1
+        ("git push x('a')", ["x", "a"], ["x", "a"]),
+        ("git push x@('a')", ["x@", "a"], ["x@", "a"]),
+        ("git push $('a')b", ["a", "b"], ["a", "b"]),
+        ("git push @('a')b", ["a", "b"], ["a", "b"]),
+        ("git push @() x", ["x"], ["x"]),
+        ("git push $() x", ["x"], ["x"]),
+        ("git push ('--for'+'ce')", ["--force"], ["--force"]),
+        ("git push (('--hard'))", ["--hard"], ["--hard"]),
+        ("git push @(@('a','b'),'c')", ["a b", "c"], ["a b", "c"]),
+        ("git push ( '--force' ) x", ["--force", "x"], ["--force", "x"]),
+        ('git push ("--force") x', ["--force", "x"], ["--force", "x"]),
+        ("git push ( '--fo' + \"rce\" ) x", ["--force", "x"], ["--force", "x"]),
+        ('git push @( "--force" , "x" ) y', ["--force", "x", "y"], ["--force", "x", "y"]),
+        ("git push x ('a') y", ["x", "a", "y"], ["x", "a", "y"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3608,6 +3622,51 @@ class FaithfulReading(Guard):
             self.assertEqual(command_guard.split("git commit -m a=b", shell=shell),
                              [(";", ["git", "commit", "-m", "a=b"], [], 0)])
             self.assertEqual(command_guard.split("x $a = git", shell=shell), [(";", ["x", "$a", "=", "git"], [], 0)])
+    def test_literal_groups_deny(self):
+        for c, rule in (("git push @('--force') origin main", 3), ("git push ('--force') origin main", 3),
+                        ("git push $('--force') origin main", 3), ('git push @("--force","origin") main', 3),
+                        ("git push ( '--fo' + \"rce\" ) origin main", 3), ("Remove-Item @('C:\\') -Recurse -Force", 5),
+                        ("Remove-Item ('C:\\') -Recurse -Force", 5), ("Remove-Item -Recurse -Force @('build','.git')", 5),
+                        ("Remove-Item -Recurse -Force ('.git')", 5), ("Get-Content ('.env')", 7)):
+            self.deny(rule, c, "iex " + self.quoted(c), tool="PowerShell")
+            self.deny(rule, "pwsh -c " + self.bash_quoted(c), "powershell -c " + self.bash_quoted(c))
+
+    def test_literal_groups_ask(self):
+        self.ask("git reset (('--hard'))", "git reset ('--ha'+'rd')", "git reset @('--hard')", "git reset $('--hard')",
+                 tool="PowerShell")
+        self.ask_forge(GH_MERGE, "gh pr @('merge') 1", "gh pr ('merge') 1", tool="PowerShell")
+
+    def test_literal_groups_in_ordinary_commands(self):
+        self.allow("git log @('--oneline','-5')", "Remove-Item -Recurse -Force @('build','dist')",
+                   "git commit -m ('fix: '+'x')", "Write-Output ('a', 'b')", "$a = @('x', 'y')",
+                   "Remove-Item -Recurse -Force ('build')", "git log (\"--format=%h\")", tool="PowerShell")
+
+    def test_gap_a_group_that_is_not_literal_is_not_read(self):
+        """KNOWN_GAPS "PowerShell words split or hidden": a group holding anything other than
+        strings and literal groups (an operator such as -f, a variable, a command) gives the
+        command words the guard does not read.
+        EXPIRES IF: the guard evaluates PowerShell expressions."""
+        self.allow("git reset (\"--{0}\" -f 'hard')", "git reset ('--ha','x'+'rd')", tool="PowerShell")
+
+    def test_scenario_a_powershell_session_with_assignments_and_arrays(self):
+        session = ("$branch = git branch --show-current; $files = @('a.py', 'b.py'); git add @($files); "
+                   "git commit -m ('fix: ' + 'tests'); $msg = \"pushed `\"$branch`\"\"; git push origin $branch; "
+                   "Remove-Item -Recurse -Force @('build', 'dist')")
+        self.allow(session, tool="PowerShell")
+        self.allow("iex " + self.quoted(session), tool="PowerShell")
+        self.deny(3, session.replace("git push origin $branch", "$r = git push @('-f') origin $branch"), tool="PowerShell")
+        self.deny(5, session.replace("'dist'", "'.git'"), tool="PowerShell")
+
+    def test_intent_a_literal_group_gives_its_values(self):
+        # Decision: a literal group among the words of a command is read as its values, each a
+        # word of its own; a group that is not literal is read as before. Each group is read
+        # once: a long run of them costs linear time.
+        read = command_guard.split
+        for shell in ("pwsh", "powershell"):
+            self.assertEqual(read("git push @('-f','x')y", shell=shell)[0][1], ["git", "push", "-f", "x", "y"])
+            self.assertEqual(read("git push ('-f')", shell=shell)[0][1], ["git", "push", "-f"])
+            self.assertEqual(read("('-f') x", shell=shell), read("('-f') x", True, True))  # no command: as before
+            self.assertEqual(read("git push (\"-{0}\" -f 'f')", shell=shell), read("git push (\"-{0}\" -f 'f')", True, True))
 
 
 class DenialLog(unittest.TestCase):

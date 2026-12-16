@@ -355,14 +355,22 @@ How the guard reads a command, for every rule:
   versions, though 5.1 does not parse it). A target that begins otherwise, such as one with
   an attribute (`[ValidateNotNull()]$x = ...`, read as one word that does not begin so) or
   a target in parentheses, is not recognised, and the right side is read as before. cmd's
-  script is never read so. The scripts read so (not the
+  script is never read so. A literal group among the words of a command, strings (a
+  double-quoted one without `$`) and literal groups joined by commas or by `+`, or one alone,
+  in `( )`, `@( )` or `$( )`, gives the command its values, each a word of its own:
+  `git push @('--force') origin main`, `git reset ('--ha'+'rd')` and
+  `Remove-Item -Recurse -Force @('build','.git')` are read as the commands PowerShell runs. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
   rule 8 asks.
-- **PowerShell words split or hidden.** An expression in
-  parentheses or an array, `('--hard')` or `@('merge')`, gives the command its words, and the
-  guard does not read them as words of the command: `git reset ('--hard')` and
-  `gh pr @('merge') 1` pass every rule (for the targets of a deletion, see below). Rule 9
+- **PowerShell words hidden in an expression.** A group that is not literal gives the
+  command words the guard does not read: an operator other than `+` and `,`
+  (``git reset ("--{0}" -f 'hard')``), a variable or a command inside it, or commas mixed
+  with `+` (`('--ha','x'+'rd')`), and a group glued after a word and a `$`
+  (`x$('--force')`, one word `x--force` to PowerShell). Nor does it read a comma list
+  without parentheses given to a native program, which pwsh 7 hands on as one word and 5.1
+  as `a,b` (`git push '--force','x'`). Such forms pass every rule (for the targets of a
+  deletion, see below). Rule 9
   reads such an expression in a `gh api` or `glab api` call only as a sign that the call
   may hold any option, which makes the query of a GraphQL call unreadable (see "Merging or
   approving a pull request is asked, not denied").
@@ -612,8 +620,8 @@ Bash:
 PowerShell:
 
 - `Remove-Item -Recurse -Force build,.git`: comma lists of targets.
-- `Remove-Item -Recurse -Force ('.git')` and `@('.git')`: targets in parentheses or arrays,
-  `(Get-Location)` included.
+- `Remove-Item -Recurse -Force (Get-Location)`: a target in a group that is not literal
+  (`('.git')` and `@('.git')` are read; see "Text read as its shell reads it").
 - `Remove-Item -Recurse -Force -LiteralPath:<abs>`: a value glued to its parameter.
 - `Remove-Item -Recurse -Force FileSystem::<abs>`: a path with its provider prefix.
 - `Remove-Item –Recurse –Force C:\`: the parameters of a deletion written with an en dash,

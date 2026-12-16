@@ -125,6 +125,8 @@ UNSURE_ADVICE = ("Give the path in full, as an absolute path inside the project 
 DRIVE_RELATIVE = "a drive-relative path, which programs resolve differently"
 DRIVE_ADVICE = ("Write the full path (C:/...) inside the project or a temp directory, or quote a path "
                 "written with backslashes, or ask the user to run it.")
+# literal PowerShell groups inside one another that the guard reads as their values (see split)
+MAX_GROUPS = 16
 HOME_FORMS = ("~", "$home", "${home}", "%userprofile%", "$env:userprofile", "$userprofile", "$env:home")
 # the directory the command runs in, as a deletion target: judged as "." is
 CWD_FORMS = ("$pwd", "$pwd.path", "$env:pwd", "%cd%")
@@ -809,7 +811,10 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     doubled inside quotes of its kind is one quote; a word that begins with a quote ends
     where that quote closes ('C:\\'-Recurse is C:\\ and -Recurse); an = (or +=, -=, *=, /=, %=,
     ??=) after words that may all be the target of an assignment ($x, [int]$x, $a, $b) ends
-    the command, and the right side is a command of its own; a NUL ends the word; and in Windows
+    the command, and the right side is a command of its own; a literal group among the words
+    of a command, ('--hard'), @('a','b'), $('--force'), ('--ha'+'rd') or (('x')), is read as
+    its values, each a word of its own (a word glued before it ends there; x@ stays a word);
+    a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
@@ -925,6 +930,74 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     begun = False  # the word was begun by the quote that is open (see shell)
     # every word of the command so far may be the target of an assignment (see shell)
     targets = True
+    groups = {}  # the index of the ( of a group: its end and values, or None (see literal)
+
+    def literal(at, depth=0):
+        """The index of the ) that ends the group whose ( is at index at, and its values,
+        when it is literal; None when it is not. A literal group holds strings (a double-
+        quoted one without $), and literal groups, joined by commas (each a value; a group
+        among them is one value, its values joined by spaces) or by + (one value, of strings
+        only), or one of them alone (its values). Each group is read once (linear time)."""
+        if at in groups:
+            return groups[at]
+        groups[at] = None
+        if depth > MAX_GROUPS:
+            return None
+        items, joins, j = [], "", at + 1
+        while True:
+            while cmd[j:j + 1] in (" ", "\t"):
+                j += 1
+            if cmd[j:j + 1] == ")" and not items and not joins:
+                groups[at] = (j, [])  # @() and $(): no value
+                return groups[at]
+            part = atom(j, depth)
+            if part is None:
+                return None
+            j, value = part
+            items.append(value)
+            while cmd[j:j + 1] in (" ", "\t"):
+                j += 1
+            if cmd[j:j + 1] == ")":
+                break
+            if cmd[j:j + 1] not in (",", "+") or (joins and joins != cmd[j]):
+                return None  # anything else, and commas mixed with +, is not read
+            joins, j = cmd[j], j + 1
+        if joins == "+":
+            if any(isinstance(v, list) for v in items):
+                return None
+            values = ["".join(items)]
+        elif joins:
+            values = [" ".join(v) if isinstance(v, list) else v for v in items]
+        else:
+            values = items[0] if isinstance(items[0], list) else items
+        groups[at] = (j, values)
+        return groups[at]
+
+    def atom(j, depth):
+        """The index after the string or literal group at index j, and its value (a list for
+        a group), or None."""
+        c = quoting.get(cmd[j:j + 1], cmd[j:j + 1])
+        if c in ("@", "$") and cmd[j + 1:j + 2] == "(" or c == "(":
+            k = j + 1 if c != "(" else j
+            group = literal(k, depth + 1)
+            return None if group is None else (group[0] + 1, group[1])
+        if c not in ("'", '"'):
+            return None
+        value, k = "", j + 1
+        while k < len(cmd):
+            d = quoting.get(cmd[k], cmd[k])
+            if d == c and quoting.get(cmd[k + 1:k + 2], cmd[k + 1:k + 2]) == c:
+                value, k = value + c, k + 2  # a doubled quote is one quote
+            elif d == c:
+                return k + 1, value
+            elif c == '"' and d == "$":
+                return None  # an expandable string: not literal
+            elif c == '"' and d == "`" and k + 1 < len(cmd):
+                text, k = escaped(k)
+                value, k = value + text, k + 1
+            else:
+                value, k = value + cmd[k], k + 1
+        return None
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
     # dropped), or None.
@@ -1115,6 +1188,15 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             cur = (cur or "") + c
         elif c == "|":
             flush("|")
+        elif versioned and c == "(" and not redir and glue is None and (toks or cur not in (None, "$", "@")) \
+                and not (cur and cur.endswith("$") and cur != "$") and (group := literal(i)) is not None:
+            # a literal group among the words of a command: its values are words of their own
+            cur = None if cur in ("$", "@") else cur
+            end()
+            for value in group[1]:
+                cur = value
+                end()
+            i = group[0]
         elif c == "(":
             kind = "$(" if cur and cur.endswith("$") else "<(" if redir == "<" and cur is None else "("
             if kind == "<(":
