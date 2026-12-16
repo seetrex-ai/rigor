@@ -346,14 +346,14 @@ How the guard reads a command, for every rule:
   with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`, `pwsh`,
   `powershell`, the shells, `python`, `node`, `perl`, `ruby`, any `.exe`) so that the
   program drops the quote (`'--for"ce'` reaches `git` as `--force`; `""` inside double
-  quotes too). cmd's script is never read so. The scripts read so (not the
+  quotes too). A word that begins with a quote ends where that quote closes, as PowerShell
+  ends it: `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse`
+  (a quote inside a word does not end it: `build'x'-y` is one word). cmd's script is never
+  read so. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
   rule 8 asks.
-- **PowerShell words split or hidden.** PowerShell ends a quoted string where its quote
-  closes, so a parameter glued to it is a word of its own: `Remove-Item 'C:\'-Recurse -Force`
-  hands `Remove-Item` the path `C:\` and `-Recurse`, while the guard reads one word
-  (`C:\-Recurse`), and the command is allowed (also `gh pr 'merge'-s 1`). An expression in
+- **PowerShell words split or hidden.** An expression in
   parentheses or an array, `('--hard')` or `@('merge')`, gives the command its words, and the
   guard does not read them as words of the command: `git reset ('--hard')` and
   `gh pr @('merge') 1` pass every rule (for the targets of a deletion, see below). Rule 9

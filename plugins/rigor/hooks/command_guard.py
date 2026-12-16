@@ -806,7 +806,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     stays) and a backslash before a line end removes both. "pwsh" (pwsh 7) and "powershell"
     (Windows PowerShell 5.1), with ps and tokenizer: a backtick, outside quotes and inside
     double quotes, gives the character PS_ESCAPES says (`u{hex} in pwsh 7 only); a quote
-    doubled inside quotes of its kind is one quote; a NUL ends the word; and in Windows
+    doubled inside quotes of its kind is one quote; a word that begins with a quote ends
+    where that quote closes ('C:\\'-Recurse is C:\\ and -Recurse); a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
@@ -919,6 +920,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         return -1
 
     unclosed = set()  # here-string quotes known to have no closing marker
+    begun = False  # the word was begun by the quote that is open (see shell)
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
     # dropped), or None.
@@ -1001,6 +1003,9 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 i += 1
             elif quoting.get(c, c) == quote:
                 quote = ""
+                if begun:  # the word ends with the string that began it
+                    end()
+                    begun = False
             elif versioned and quote == '"' and c == "`" and i + 1 < len(cmd):
                 text, i = escaped(i)
                 cur += text
@@ -1026,6 +1031,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             else:
                 cur += c
         elif quoting.get(c, c) in ("'", '"'):
+            begun = versioned and cur is None
             quote, cur = quoting.get(c, c), cur or ""
         elif tokenizer and (two == "$$" or (two == "@$" and cur is None)):
             # the variable $$, and the splatted variable @$ at the start of a word: no ${ starts

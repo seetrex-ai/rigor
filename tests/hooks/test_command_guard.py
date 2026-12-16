@@ -3530,6 +3530,11 @@ class FaithfulReading(Guard):
         ('git push "--force`0junk" x', ["--force", "x"], ["--force", "x"]),
         ("git push --force`0junk x", ["--force", "x"], ["--force", "x"]),
         ("git push '--for\"ce'", ['--for"ce'], ["--force"]),
+        ("git push \u2018a\u2019b", ["a", "b"], ["a", "b"]),
+        ("git push \u201ca\u201db", ["a", "b"], ["a", "b"]),
+        ("git push \u2018a\u2019\u201cb\u201dc", ["a", "b", "c"], ["a", "b", "c"]),
+        ("git push 'a'-b", ["a", "-b"], ["a", "-b"]),
+        ("git push a'b'-c", ["ab-c"], ["ab-c"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3539,6 +3544,26 @@ class FaithfulReading(Guard):
                 if words is not None:
                     self.assertEqual(command_guard.split(text, shell=shell)[-1][1], ["git", "push"] + words,
                                      (shell, text))
+    def test_word_begun_by_a_quote_deny(self):
+        # PowerShell ends a word that a quote began where that quote closes: 'C:\'-Recurse is
+        # the path C:\ and the switch -Recurse (measured on pwsh 7.7.1 and 5.1.26100)
+        for c in ("Remove-Item 'C:\\'-Recurse -Force", 'Remove-Item "C:\\"-Recurse -Force',
+                  "Remove-Item \u2018C:\\\u2019-Recurse -Force", "Remove-Item -Recurse -Force 'C:\\'-Confirm:$false"):
+            self.deny(5, c, "iex " + self.quoted(c), tool="PowerShell")
+        self.deny(5, "iex \"Remove-Item 'C:\\'-Recurse -Force\"", tool="PowerShell")
+        self.deny(5, "pwsh -c \"Remove-Item 'C:\\'-Recurse -Force\"", "powershell -c \"Remove-Item 'C:\\'-Recurse -Force\"")
+        self.deny(3, "git push 'origin'-f main", 'git push "origin"--force main', tool="PowerShell")
+
+    def test_word_begun_by_a_quote_ask(self):
+        self.ask_forge(GH_MERGE, "gh pr 'merge'-s 1", 'gh pr "merge"--squash 1', "iex \"gh pr 'merge'-s 1\"",
+                       tool="PowerShell")
+        self.ask("git reset 'HEAD'--hard", tool="PowerShell")
+
+    def test_word_begun_by_a_quote_in_ordinary_commands(self):
+        # a quote inside a word does not end it: build'x'-y is the one word buildx-y
+        self.allow("Remove-Item -Recurse -Force build'x'-y", "Remove-Item 'build'-Recurse -Force",
+                   "Get-Content 'README.md'-Raw", "git commit -m 'fix: x'", "Write-Output 'a'.Length",
+                   tool="PowerShell")
 
 
 class DenialLog(unittest.TestCase):
