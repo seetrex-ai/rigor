@@ -356,12 +356,12 @@ How the guard reads a command, for every rule:
   that begins with a quote ends where that quote closes, as PowerShell ends it:
   `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse` (a quote
   inside a word does not end it: `build'x'-y` is one word). An assignment whose target is
-  words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`,
+  words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`, `$a[$i + 1]`,
   `$env:X`), with `=`, `+=`, `-=`, `*=`, `/=`, `%=` or `??=`, ends there, and its right side is
   read as a command: `$x = git push -f origin main` is denied (`??=` is read in both
   versions, though 5.1 does not parse it). A target that begins otherwise, such as one with
   an attribute (`[ValidateNotNull()]$x = ...`, read as one word that does not begin so) or
-  a target in parentheses or with blanks inside its brackets (`$a[$i + 1] = ...`), is not
+  a target in parentheses or with a group inside its brackets (`$a[ (0) ] = ...`), is not
   recognised, and the right side is read as before. cmd's script is never read so. A
   literal group among the words of a command, in `( )`, `@( )` or `$( )`, gives the command
   its values, each a word of its own: strings (a double-quoted one without `$`) and literal

@@ -818,7 +818,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     that begins with a quote ends where that quote closes ('C:\\'-Recurse is C:\\ and
     -Recurse); an = (or +=, -=,
     *=, /=, %=, ??=) after words that may all be the target of an assignment ($x, [int]$x,
-    $a, $b) ends the command, and the right side is a command of its own; a
+    $a, $b, $a[$i + 1]) ends the command, and the right side is a command of its own; a
     literal group among the words of a command (see literal), ('--hard'), @('a','b'),
     $('--force'), ('--ha'+'rd') or (('x')), is read as its values, each a word of its own
     (a word glued before it ends there; x@ stays a word; glued after x$ its value is part of
@@ -936,6 +936,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
 
     unclosed = set()  # here-string quotes known to have no closing marker
     begun = False  # the word was begun by the quote that is open (see shell)
+    bracket = 0  # the [ left open in the word, when it may be the target of an assignment ($a[$i + 1])
     called = -1  # the index after & and its blanks: a literal group there names the command
     # every word of the command so far may be the target of an assignment (see shell)
     targets = True
@@ -1128,7 +1129,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         return True
 
     def end():
-        nonlocal cur, redir, glue, toks, ins, sep, targets
+        nonlocal cur, redir, glue, toks, ins, sep, targets, bracket
+        bracket = 0
         if versioned and cur:
             cur = cur.partition("\x00")[0]  # a NUL ends the word a program is handed
             if not seven and '"' in cur:
@@ -1272,6 +1274,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 enter("$(", "`")
         elif versioned and c == "=" and not redir and glue is None and assigned():
             flush(";")  # the right side of an assignment: a command of its own
+        elif versioned and bracket and c in " \t":
+            cur += c  # inside the [ ] of a target: $a[$i + 1] is one word
         elif c in " \t\r":
             end()
         elif c == "#" and cur is None:
@@ -1324,6 +1328,10 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             i = m.end()
             continue
         else:
+            if versioned and c == "[" and targets and cur and cur.startswith(("$", "[")):
+                bracket += 1
+            elif versioned and c == "]" and bracket:
+                bracket -= 1
             cur = (cur or "") + c
         i += 1
     flush(";")
