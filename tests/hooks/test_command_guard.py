@@ -3598,6 +3598,11 @@ class FaithfulReading(Guard):
         # a word begun by a quote and glued to a comma goes on (pwsh 7 hands its source text)
         ("git push '--force','x' y", None, ["--force,x", "y"]),
         ("git push '--force',x y", None, ["--force,x", "y"]),
+        # a backtick before a line end continues the line inside a group too
+        ("git push ('--force' `\n) x", ["--force", "x"], ["--force", "x"]),
+        ("git push ('--fo'`\n+'rce') x", ["--force", "x"], ["--force", "x"]),
+        ("git push @('--force' `\r\n) x", ["--force", "x"], ["--force", "x"]),
+        ("git push ( `\n'--force') x", ["--force", "x"], ["--force", "x"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3741,6 +3746,16 @@ class FaithfulReading(Guard):
         self.ask("git reset @(\n'--hard'\n)", tool="PowerShell")
         self.ask_forge(GH_MERGE, "gh pr @(\n'merge'\n) 1", tool="PowerShell")
 
+    def test_literal_groups_with_line_continuations(self):
+        # a backtick before a line end is a blank inside a group as well (measured on pwsh 7.7.1
+        # and 5.1.26100: git gets --force)
+        for c in ("git push ('--force' `\n) origin main", "git push ('--fo'`\n+'rce') origin main",
+                  "git push @('--force' `\n) origin main", "git push ( `\n'--force') origin main",
+                  "git push ('--force' `\r\n) origin main"):
+            self.deny(3, c, "iex " + self.quoted(c), tool="PowerShell")
+        self.deny(5, "Remove-Item -Recurse -Force ('C:\\' `\n)", tool="PowerShell")
+        self.ask("git reset ('--hard' `\n)", tool="PowerShell")
+
     def test_literal_groups_over_lines_in_ordinary_commands(self):
         self.allow("git commit -m @(\n'fix: x'\n)", "Remove-Item -Recurse -Force @(\n  'build'\n  'dist'\n)",
                    "git log ([string]'--oneline')", tool="PowerShell")
@@ -3750,7 +3765,8 @@ class FaithfulReading(Guard):
         for c in ("& ('git') push -f origin main", "& ('gi'+'t') push -f origin main", ". ('git') push -f origin main",
                   "&('git') push -f origin main", "& @('git') push -f origin main", "& $('git') push -f origin main",
                   "& ( 'git' )push -f origin main", "$x = & ('git') push -f origin main",
-                  "if ($a) { & ('git') push -f origin main }"):
+                  "if ($a) { & ('git') push -f origin main }", "& <#c#> ('git') push -f origin main",
+                  "& `\n('git') push -f origin main", "& <# a #> `\n ('git') push -f origin main"):
             self.deny(3, c, "iex " + self.quoted(c), tool="PowerShell")
         self.ask_forge(GH_MERGE, "& ('gh') pr merge 1", ". ('gh') pr merge 1", tool="PowerShell")
         self.ask("& ('git') reset --hard", tool="PowerShell")

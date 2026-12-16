@@ -937,7 +937,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     unclosed = set()  # here-string quotes known to have no closing marker
     begun = False  # the word was begun by the quote that is open (see shell)
     bracket = 0  # the [ left open in the word, when it may be the target of an assignment ($a[$i + 1])
-    called = -1  # the index after & and its blanks: a literal group there names the command
+    called = -1  # the index after & and its blanks (see blank): a literal group there names the command
     # every word of the command so far may be the target of an assignment (see shell)
     targets = True
     groups = {}  # the index of the ( of a group: its end and values, or None (see literal)
@@ -957,11 +957,14 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         return ahead[mark][1]
 
     def blank(j, lines):
-        """The index after the blanks and comments at index j, and its line ends when lines."""
+        """The index after the blanks, comments and line continuations (a backtick before a
+        line end) at index j, and its line ends when lines."""
         while j < len(cmd):
             c = cmd[j]
             if c in " \t\r" or (lines and c == "\n"):
                 j += 1
+            elif c == "`" and cmd.startswith(("\n", "\r\n"), j + 1):
+                j = cmd.index("\n", j) + 1
             elif c == "#":
                 j = find_ahead(j, "\n")
             elif cmd.startswith("<#", j) and find_ahead(j + 2, "#>") < len(cmd):
@@ -983,7 +986,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         is strings (a double-quoted one without $) and literal groups, each maybe behind a
         cast ([string] joins an array) or a unary comma, joined by commas (an array; a comma
         binds tighter than +) and by + (a string, an array when the first one is). Comments
-        are blanks. Each group is read once (linear time); past MAX_GROUPS levels rule 8 asks."""
+        and line continuations are blanks. Each group is read once (linear time); past MAX_GROUPS levels rule 8 asks."""
         if at in groups:
             return groups[at]
         groups[at] = None
@@ -1332,9 +1335,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         elif c in ";\n&":
             flush(";")
             if versioned and c == "&":
-                called = i + 1
-                while cmd[called:called + 1] in (" ", "\t"):
-                    called += 1
+                called = blank(i + 1, False)
         elif c in "<>":
             if cur is not None and not (cur.isdigit() or cur == "&"):
                 end()
