@@ -3920,6 +3920,10 @@ class FaithfulReading(Guard):
         # the body of a @" here-string reads its backtick escapes as a double-quoted string does
         self.deny(3, 'git push @"\n--for`ce\n"@ origin main', 'git push @"\n--fo`u{72}ce\n"@ origin main',
                   tool="PowerShell")
+        # an escaped $ (`$) in a here-string inside a literal group is a plain $: the group
+        # stays literal and is read as a string
+        self.deny(3, 'git push @(@"\n`$x\n"@,\'--force\') origin main', tool="PowerShell")
+        self.deny(5, 'Remove-Item -Recurse -Force @(@"\n`$x\n"@,\'.git\')', tool="PowerShell")
         self.ask_forge(GH_MERGE, 'gh pr @"\nm`erge\n"@ 1', tool="PowerShell")  # 5.1 only
         self.allow('git commit -m @"\nfix: `"x`"\n"@', tool="PowerShell")
 
