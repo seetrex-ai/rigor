@@ -307,8 +307,6 @@ PS_LOCATION = (("-path", True), ("-literalpath", True), ("-pspath", True), ("-lp
 # what PowerShell takes as the dash of a parameter besides "-": en dash, em dash, horizontal bar
 PS_DASHES = "\u2013\u2014\u2015"
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
-CMD_POWERSHELL = re.compile(r"(?i)p(?:owershell|wsh)")  # cmd text that may start powershell or pwsh
-CMD_GLUE = re.compile(r"[,;=(@]+")  # what ends a word for cmd, glued to the next: call,pwsh (@pwsh
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word ($x
 # included: the guard reads a variable as the same word in both)
@@ -2674,104 +2672,6 @@ def first_read(word, args):
     return first_switch(word, args) or (args if word in ("eval",) + EVALUATORS else [])
 
 
-def windows_words(line):
-    """The words a Windows program reads from its command line line: blanks outside double
-    quotes separate them; a double quote opens or closes a quoted part and goes, two inside
-    one are one quote, and a backslash escapes one (2n backslashes before a quote are n, and
-    2n + 1 are n and the quote itself); a single quote, a parenthesis and a comma are plain
-    characters."""
-    words, cur, quoted, j = [], None, False, 0  # cur: the pieces of the word being read, or None
-    while j < len(line):
-        c = line[j]
-        if c == "\\":
-            k = j
-            while line[k:k + 1] == "\\":
-                k += 1
-            if line[k:k + 1] == '"':
-                cur = [] if cur is None else cur
-                cur.append("\\" * ((k - j) // 2))
-                if (k - j) % 2:
-                    cur.append('"')
-                j = k + 1 if (k - j) % 2 else k
-                continue
-            cur = [] if cur is None else cur
-            cur.append(line[j:k])
-            j = k
-        elif c == '"':
-            cur = [] if cur is None else cur
-            if quoted and line[j + 1:j + 2] == '"':
-                cur.append('"')
-                j += 2
-                continue
-            quoted = not quoted
-            j += 1
-        elif c in " \t" and not quoted:
-            if cur is not None:
-                words.append("".join(cur))
-            cur = None
-            j += 1
-        else:
-            cur = [] if cur is None else cur
-            cur.append(c)
-            j += 1
-    if cur is not None:
-        words.append("".join(cur))
-    return words
-
-
-def cmd_programs(text):
-    """The powershell and pwsh commands of cmd text, each with the words it reads from the
-    command line cmd hands it (see windows_words), as [(";", words, [], 0)]. cmd has no
-    groups and no single quotes: what the guard reads in PowerShell syntax as a group,
-    git push @('--force'), reaches powershell as written. cmd ends a command at &, | and a
-    line end outside double quotes, reads ^x as x outside them, and skips a @ or ( that
-    begins a command; redirections are left in the words (an extra reading, which can only
-    add a denial). A line is read from every word that names powershell or pwsh, also after
-    cmd's delimiters , ; = or a ( or @ glued before it (call,pwsh, do (@pwsh), not only
-    from its first: cmd's call, start, if, for ... do and cmd /c hand on the rest of the line
-    as written (measured: git gets --force), and a word that is only printed (echo pwsh ...)
-    is read too, an extra reading that can only add a denial. The text of a reading from a
-    word other than the first is counted in the budget of script_readings: past MAX_RESPLIT
-    it is not made and rule 8 asks."""
-    spent = "faithful_resplit" if CALL.get("faithful_phase") else "resplit"  # see script_readings
-    out, line, quoted, j = [], [], False, 0
-    while True:
-        c = text[j:j + 1]
-        if c == "^" and not quoted:  # the character after it, plain; a ^ that ends the text goes
-            line.append(text[j + 1:j + 2])
-            j += 2
-            continue
-        if c == "" or c in "&|\n" and not quoted:
-            words = windows_words("".join(line).lstrip(" \t@("))
-            for i, word in enumerate(words):
-                glued = name(word) not in ("powershell", "pwsh")
-                if glued:
-                    # cmd's delimiters , ; = and a ( or @ that begins a command end a word
-                    # for cmd but not for windows_words: call,pwsh and do (@pwsh run pwsh
-                    # (measured). The pieces from the first that names it on are words.
-                    pieces = CMD_GLUE.split(word)
-                    k = next((k for k, p in enumerate(pieces) if name(p) in ("powershell", "pwsh")), None)
-                    if k is None:
-                        continue
-                    reading = [p for p in pieces[k:] if p] + words[i + 1:]
-                else:
-                    reading = words[i:]
-                if i or glued:  # a reading earlier versions did not make: counted, and bounded
-                    size = len(" ".join(reading)) + 1
-                    if CALL.get(spent, 0) + size > MAX_RESPLIT:
-                        CALL["unanalysed"] = TOO_MANY_SCRIPTS
-                        break
-                    CALL[spent] = CALL.get(spent, 0) + size
-                out.append((";", reading, [], 0))
-            if c == "":
-                return out
-            line, quoted = [], False
-        else:
-            quoted = quoted != (c == '"')
-            line.append(c)
-        j += 1
-
-
 def script_readings(word, script, sub, base, level, first=False):
     """The command lists a script handed to word, at nesting level, is read as in the
     directory base, each with whether it is the reading earlier versions made (see first).
@@ -2797,8 +2697,6 @@ def script_readings(word, script, sub, base, level, first=False):
         unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
         if unescaped != joined:
             candidates.append(("text", unescaped, unescaped))
-    if word == "cmd" and CMD_POWERSHELL.search(joined):
-        candidates.append(("cmd", joined, joined))  # its powershell and pwsh lines, as cmd hands them on
     made, made_first = CALL.setdefault("made", {}), CALL.setdefault("made_first", {})
     # once the readings of text as its shell reads it have begun, what they hand on is
     # counted apart, so that they take nothing from the budget of the readings before them
@@ -2824,8 +2722,7 @@ def script_readings(word, script, sub, base, level, first=False):
         if not kept and CALL.get(spent, 0) + len(text) > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
             continue
-        commands = [(";", script, [], 0)] if kind == "words" else cmd_programs(text) if kind == "cmd" \
-            else split(drop_heredocs(text, sub), sub)
+        commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
         made[key] = min(level, made.get(key, level))
         if kept:
             made_first[key] = level
