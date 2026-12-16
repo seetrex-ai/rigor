@@ -11,7 +11,7 @@
   "plugins/rigor/commands/resume.md": "3e7daa53ecd8b6849bad4fba639b726a49fc1405ae5f92180a9065d4091aebed",
   "plugins/rigor/hooks/KNOWN_GAPS.md": "e7327b0fdcd57c7a61dc21b7a16e5518ec8a143020c2f59687a83697e3914893",
   "plugins/rigor/hooks/agent_caps.py": "3ba2acecc87689b227d2ee82cc0178cfd3bbc699e6781aa97d5264265dba6983",
-  "plugins/rigor/hooks/command_guard.py": "576ee28abc4b75cca628fc22e1ec4fb6055be14a29031c7158f6cc5d336c89aa",
+  "plugins/rigor/hooks/command_guard.py": "09ba7289b0ef69fdf4efd4b3ad8948e2a5f18693804946104f8ee387dcbbcd17",
   "plugins/rigor/hooks/continuity_reinject.py": "2f6dd50b7fe8c901c12f8de189ac14497d3b6274e1652d38cd3a685d7d43d993",
   "plugins/rigor/hooks/hooks.json": "78ad6f7239395bb0609f1895002bac50c2656fecec4b4700f39daab424abcac4",
   "plugins/rigor/hooks/run-python.sh": "16da9578cf6bf02650eb8e1afd4bf60367093e370ece9f41af2eab260d669378",

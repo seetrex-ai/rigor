@@ -307,6 +307,24 @@ PS_LOCATION = (("-path", True), ("-literalpath", True), ("-pspath", True), ("-lp
 # what PowerShell takes as the dash of a parameter besides "-": en dash, em dash, horizontal bar
 PS_DASHES = "\u2013\u2014\u2015"
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
+# what cmd also skips before a command name (measured with real cmd: vertical tab, form feed
+# and no-break space start pwsh after call, if, do or a line start; \xff does not)
+CMD_BLANKS = CMD_DELIMITERS + "\x0b\x0c\xa0"
+# The name powershell or pwsh in cmd text, as cmd finds the program: a " or ^ may stand
+# between its letters (p"ws"h and p^wsh start pwsh: measured), any case, .exe or not, after
+# anything that is no letter, digit or _ (a folder, a quote, cmd's delimiters, a ( or @, a
+# vertical tab, a no-break space: whatever cmd reads as the end of the word before) and
+# before anything that is no letter, digit, _ or -. A name that is only printed
+# (echo pwsh ...) matches too: its reading is an extra one, which can only add a denial.
+CMD_PS_NAME = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(r"[\^\"]*".join(n) for n in ("powershell", "pwsh"))
+                         + r")(?:[\^\"]*\.[\^\"]*e[\^\"]*x[\^\"]*e)?(?![A-Za-z0-9_-])")
+# characters of the command lines that cmd text hands to powershell and pwsh which the
+# guard reads (see cmd_programs), in one call, each counted before it is read: past it
+# the rest is not read (rule 8 asks). Those readings come after every other one, the
+# faithful readings included, so they never spend the budget of another reading, and
+# have a budget of their own; the scripts they hand on are read against budgets of their
+# own as well ("cmd_phase", see phase_key).
+MAX_CMD_HANDED = MAX_RESPLIT
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word ($x
 # included: the guard reads a variable as the same word in both)
@@ -1458,7 +1476,8 @@ def faithful(text, ps, known):
     as Windows PowerShell 5.1 read it (see split, shell). Each is a reading of its own,
     made after every other (see run_later), never in place of one: the text that split
     reads as before stays read so, and cmd text, which split also reads in PowerShell
-    syntax, is never read so."""
+    syntax, is never read so. The powershell and pwsh command lines cmd hands on are read
+    after these readings (see run_cmd_handed)."""
     out = []
     if not (FAITHFUL_PS if ps else FAITHFUL_BASH).search(text):
         return out  # read so already
@@ -2672,6 +2691,146 @@ def first_read(word, args):
     return first_switch(word, args) or (args if word in ("eval",) + EVALUATORS else [])
 
 
+def phase_key(key):
+    """The key of CALL under which a budget is counted: its own, or, in the reading of the
+    command lines cmd hands to powershell and pwsh (see run_cmd_handed), one of that reading,
+    so that it spends nothing any reading before it counts."""
+    return "cmd_" + key if CALL.get("cmd_phase") else key
+
+
+def windows_words(line):
+    """The words a Windows program reads from its command line line: blanks outside double
+    quotes separate them; a double quote opens or closes a quoted part and goes, two inside
+    one are one quote, and a backslash escapes one (2n backslashes before a quote are n, and
+    2n + 1 are n and the quote itself); a single quote, a parenthesis and a comma are plain
+    characters. Linear in the length of line."""
+    words, cur, quoted, j = [], None, False, 0  # cur: the pieces of the word being read, or None
+    while j < len(line):
+        c = line[j]
+        if c == "\\":
+            k = j
+            while line[k:k + 1] == "\\":
+                k += 1
+            cur = [] if cur is None else cur
+            if line[k:k + 1] == '"':
+                cur.append("\\" * ((k - j) // 2))
+                if (k - j) % 2:
+                    cur.append('"')
+                j = k + 1 if (k - j) % 2 else k
+                continue
+            cur.append(line[j:k])
+            j = k
+        elif c == '"':
+            cur = [] if cur is None else cur
+            if quoted and line[j + 1:j + 2] == '"':
+                cur.append('"')
+                j += 2
+                continue
+            quoted = not quoted
+            j += 1
+        elif c in " \t" and not quoted:
+            if cur is not None:
+                words.append("".join(cur))
+            cur = None
+            j += 1
+        else:
+            cur = [] if cur is None else cur
+            cur.append(c)
+            j += 1
+    if cur is not None:
+        words.append("".join(cur))
+    return words
+
+
+def cmd_lines(text):
+    """cmd text as cmd cuts it into commands: [(line, closes)], each line with every ^ outside
+    double quotes dropped and the character after it kept as it is (a ^ that ends the text
+    goes; a ^ before a line end drops it as well and keeps the character after it), and closes the positions in line of each ) outside double quotes and not escaped.
+    cmd ends a command at &, | and a line end outside double quotes and not escaped; a double
+    quote does not reach past a line end. One pass over text."""
+    out, line, closes, size, quoted, j = [], [], [], 0, False, 0
+    while True:
+        c = text[j:j + 1]
+        if c == "^" and not quoted:
+            # ^ before a line end continues the line: both go, and the next character is
+            # kept as it is (a CR before the line end goes too)
+            after = j + 2 + (text[j + 1:j + 3] == "\r\n")
+            j = after if text[after - 1:after] == "\n" else j + 1
+            kept = text[j:j + 1]
+            line.append(kept)
+            size += len(kept)
+            j += 1
+            continue
+        if c == "" or (c in "&|\n" and not quoted):
+            out.append(("".join(line), closes))
+            if c == "":
+                return out
+            line, closes, size, quoted = [], [], 0, False
+        else:
+            if c == '"':
+                quoted = not quoted
+            elif c == ")" and not quoted:
+                closes.append(size)
+            line.append(c)
+            size += 1
+        j += 1
+
+
+def cmd_programs(text):
+    """The powershell and pwsh commands of cmd text, as [(";", words, [], 0)]: the words of
+    each are the program's name and the words it reads from the command line cmd hands it
+    (see windows_words). cmd has no groups and no single quotes: what the guard reads in
+    PowerShell syntax as a group, git push ('--force'), reaches pwsh as written, and pwsh
+    reads it as a group (measured: git gets --force). Each line of the text (see cmd_lines)
+    is read from every place its program name stands (see CMD_PS_NAME), whatever comes
+    before it: cmd's call, start, if, for ... do or cmd /c, a delimiter, a ( or @, or an echo
+    that only prints it. The command line runs from after the name (and a " that closes
+    it, and cmd's delimiters) to the end of the line; when a ) that may close a group of
+    cmd follows the name, the line up to it is read too. Each reading is counted in
+    CALL["cmd_chars"] before it is read: past MAX_CMD_HANDED it is not made, nor any after
+    it, and rule 8 asks."""
+    out = []
+    for line, closes in cmd_lines(text):
+        found, k = CMD_PS_NAME.search(line), 0  # k: the first ) not before the name
+        while found:
+            while k < len(closes) and closes[k] < found.end():
+                k += 1
+            program = name(found.group().replace("^", "").replace('"', ""))
+            start = found.end() + (line[found.end():found.end() + 1] == '"')
+            ends = [len(line)] + ([closes[k]] if k < len(closes) else [])
+            for end in ends:
+                rest = line[start:end]
+                size = len(rest) + 1
+                if CALL.get("cmd_chars", 0) + size > MAX_CMD_HANDED:
+                    CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                    return out
+                CALL["cmd_chars"] = CALL.get("cmd_chars", 0) + size
+                words = [program] + windows_words(rest.lstrip(CMD_BLANKS))
+                if (";", words, [], 0) not in out[-1:]:
+                    out.append((";", words, [], 0))
+            found = CMD_PS_NAME.search(line, found.end())
+    return out
+
+
+def run_cmd_handed(cwd):
+    """Read the powershell and pwsh command lines of the cmd text script_readings left for
+    the end of the call (see cmd_programs), each in the directory it was left with, one
+    level deeper, in PowerShell syntax, with what they leave for later (see run_later). It
+    comes after every other reading of the call, the faithful readings included, and every
+    budget it spends is its own (CALL["cmd_chars"] and the keys of phase_key): every reading
+    and every budget of earlier versions comes first, so it can only add a denial or ask.
+    cmd text found while it runs is read too."""
+    CALL["cmd_phase"] = True
+    waiting = CALL.setdefault("cmd_handed", [])
+    while waiting:
+        text, base, level = waiting.pop(0)
+        if level >= MAX_NESTING:
+            CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
+            continue
+        run(cmd_programs(text), cwd, base, level + 1, True)
+        run_later(cwd, True)
+
+
 def script_readings(word, script, sub, base, level, first=False):
     """The command lists a script handed to word, at nesting level, is read as in the
     directory base, each with whether it is the reading earlier versions made (see first).
@@ -2686,7 +2845,10 @@ def script_readings(word, script, sub, base, level, first=False):
     the script. The text of every reading made is counted in CALL["resplit"]: past
     MAX_RESPLIT a reading is not made and rule 8 asks. first: the script is the one earlier
     versions read (first_read), in the directory they read it in; its first reading, the
-    one they made, is counted and made past MAX_RESPLIT too."""
+    one they made, is counted and made past MAX_RESPLIT too. cmd text is also left, whatever
+    the budgets, for the reading of the powershell and pwsh command lines it hands on (see
+    run_cmd_handed), made after every other; in that reading the count is its own (see
+    phase_key)."""
     joined = " ".join(script)
     # each reading as (kind, what it reads, its text)
     candidates = [("words", tuple(script), joined)] if len(script) > 1 else [("text", script[0], script[0])]
@@ -2700,7 +2862,15 @@ def script_readings(word, script, sub, base, level, first=False):
     made, made_first = CALL.setdefault("made", {}), CALL.setdefault("made_first", {})
     # once the readings of text as its shell reads it have begun, what they hand on is
     # counted apart, so that they take nothing from the budget of the readings before them
-    spent = "faithful_resplit" if CALL.get("faithful_phase") else "resplit"
+    spent = phase_key("faithful_resplit" if CALL.get("faithful_phase") else "resplit")
+    if word == "cmd":
+        # the powershell and pwsh command lines of cmd text, as cmd hands them on, are read
+        # after every other reading of the call (see run_cmd_handed): queued here, whatever
+        # the budgets, each text once in a directory, at the least level it was found
+        queued = CALL.setdefault("cmd_made", {})
+        if queued.get((joined, base), MAX_NESTING + 1) > level:
+            queued[(joined, base)] = level
+            CALL.setdefault("cmd_handed", []).append((joined, base, level))
     out, read_here = [], []  # read_here: the commands of every reading split here
     if sub and word != "cmd":  # PowerShell text: read again at the end, as its tokenizer bounds it
         queued = CALL.setdefault("tokenized_made", {})
@@ -2808,7 +2978,7 @@ def run(commands, cwd, base, level, ps, first=False):
             if found:  # another reading: these tokens are read again
                 # The readings of gh and glab have a budget of their own, so that they take
                 # nothing from the budget the readings of the other commands had before rule 9.
-                budget = "reread_forges" if word in FORGES else "reread"
+                budget = phase_key("reread_forges" if word in FORGES else "reread")
                 CALL[budget] = CALL.get(budget, 0) + len(toks) - start
                 if CALL[budget] > MAX_REREAD:
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
@@ -2934,18 +3104,20 @@ def run_later(cwd, faithful_too=False):
     the other two are empty, and last those of CALL["faithful"] (text read as its shell reads
     it, see faithful), each taken only while the other three are empty and only when
     faithful_too (main asks for them once the tokenizer reading of the command is made):
-    every reading earlier versions made, and its budget, comes first."""
+    every reading earlier versions made, and its budget, comes first. In the reading of the
+    command lines cmd hands to powershell and pwsh, which comes after all of them (see
+    run_cmd_handed), what is read here is counted apart (see phase_key)."""
     later, last = CALL.setdefault("later", []), CALL.setdefault("last", [])
     tokenized, waiting = CALL.setdefault("tokenized", []), CALL.setdefault("faithful", [])
     while later or last or tokenized or (waiting and faithful_too):
         if not (later or last or tokenized):
             text, base, level, ps = waiting.pop(0)
             CALL["faithful_phase"] = True
-            spent = CALL.get("faithful_chars", 0) + len(text)
+            spent = CALL.get(phase_key("faithful_chars"), 0) + len(text)
             if spent > MAX_FAITHFUL:
                 CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
                 continue
-            CALL["faithful_chars"] = spent
+            CALL[phase_key("faithful_chars")] = spent
             # the readings made already: the reading of every version, and the tokenizer reading
             known = [split(drop_heredocs(text, ps), ps)] + \
                 ([split(text, True, tokenizer=True)] if ps and PS_TOKENIZED.search(text) else [])
@@ -2954,7 +3126,8 @@ def run_later(cwd, faithful_too=False):
             continue
         if not (later or last):
             text, base, level = tokenized.pop(0)
-            spent = "faithful_tokenized" if CALL.get("faithful_phase") else "tokenized_chars"  # see script_readings
+            # see script_readings
+            spent = phase_key("faithful_tokenized" if CALL.get("faithful_phase") else "tokenized_chars")
             if CALL.get(spent, 0) + len(text) > MAX_TOKENIZED:
                 CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
                 continue
@@ -3004,6 +3177,9 @@ def main():
             for read in faithful(command, ps, [commands] + ([again] if again is not None else [])):
                 run(read, cwd, cwd, 0, ps)
                 run_later(cwd, True)
+            # the powershell and pwsh command lines of cmd text, as cmd hands them on, after
+            # every other reading and with budgets of their own: they can only add a denial
+            run_cmd_handed(cwd)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
 
