@@ -882,6 +882,30 @@ Smaller ones, from the same caution:
   project (`cmd /c rd /s /q "C:\work\my proj\build"` from `C:\work\my proj` is read as
   a deletion of `C:\work\my` too); and a forbidden word inside quotes is read as a word of
   the command (`cmd /c git commit -m "docs: explain --no-verify"` is denied by rule 4).
+- With the PowerShell tool, a script handed to `pwsh` or `powershell` is read as Windows
+  PowerShell 5.1 hands it to them, without its double quotes, as well as pwsh 7 hands it,
+  with them ("Text read as its shell reads it"). Text in double quotes there is read as
+  words of the script, as 5.1 runs it, also where the tool is pwsh 7, which keeps it text:
+  `pwsh -c 'git commit -m "never use --no-verify"'` is denied by rule 4, and
+  `pwsh -c 'gh pr create --title t --body "Removed the old step; cat .env is gone"'` by
+  rule 7.
+- A backtick before `0`, `a`, `b`, `e`, `f`, `n`, `r`, `t` or `v` is a control character to
+  PowerShell, but the reading of earlier versions drops a backtick outside quotes and keeps
+  the letter: ``rm -`rf /`` (a `-`, a carriage return and `f`) is denied by rule 5. Since 5.1
+  hands such a word without its double quotes to `pwsh` or `powershell`, the same happens
+  inside double quotes in a script handed to them: ``pwsh -c 'rm "-`rf" /'`` and
+  ``powershell -c 'cat ".e`nv"'`` are denied, ``pwsh -c 'git "st`ash" drop'`` and
+  ``pwsh -c 'gh pr "me`rge" 1'`` are asked. ``iex 'rm "-`rf" /'`` is allowed.
+- A script that the reading of earlier versions hands on is read as PowerShell reads it
+  too, as that reading has it, which is not always the script PowerShell gets. That reading
+  takes a doubled quote inside single quotes for nothing (it already denied
+  `iex '''git push -f'''`, which only prints a text), so `iex '$x = ''git push -f'''`,
+  which only assigns one, reaches it as `$x = git push -f`, whose right side is read as a
+  command, and is denied by rule 3; so is the same script handed to `pwsh` or `powershell`.
+  It also keeps the backtick of a quote escaped inside double quotes, which read again
+  escapes the quote, so the quoted text is split into words:
+  ``iex "git commit -m `"x --no-verify`""`` is denied by rule 4. The command of the tool
+  itself, `$x = 'git push -f'`, is allowed.
 - `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
   the script, where bash prints the traps of the signals named and runs nothing.
 - A `cd` to a directory longer than 4 096 characters, counted as the guard joins it to the
