@@ -92,9 +92,11 @@ failures has not been verified by running them.
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
   under "Scripts read again"): before that bound, `pwsh` with thousands of `-wd` before a
   long script took from 12 to 49 seconds, all of it spent before the limit above was
-  reached. With both, the slowest command of 100 000 characters measured takes under two
-  seconds (1.7, a script inside `pwsh -c` inside `pwsh -c`, read as two versions), where
-  without them one took over 30 seconds, past the timeout of the hook.
+  reached. With both, the slowest command of 100 000 characters measured takes about three
+  seconds (2.9 as a hook process, four levels of `pwsh -c` around a script of `$(` and
+  `${a}` units, read as two versions; a script inside `pwsh -c` inside `pwsh -c` takes 1.4),
+  where without them one took over 30 seconds, past the timeout of the hook. These are the
+  worst cases of a sample, not a bound: a slower machine takes longer.
 - **More PowerShell script text read as its tokenizer bounds it than the guard reads in one
   call** (`MAX_TOKENIZED`, 300 000 characters). A script handed to `powershell`, `pwsh` or
   `Invoke-Expression` that holds a typographic quote or a `${` is read once more, at the
