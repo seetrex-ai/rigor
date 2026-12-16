@@ -2725,7 +2725,13 @@ def cmd_programs(text):
     git push @('--force'), reaches powershell as written. cmd ends a command at &, | and a
     line end outside double quotes, reads ^x as x outside them, and skips a @ or ( that
     begins a command; redirections are left in the words (an extra reading, which can only
-    add a denial)."""
+    add a denial). A line is read from every word that names powershell or pwsh, not only
+    from its first: cmd's call, start, if, for ... do and cmd /c hand on the rest of the line
+    as written (measured: git gets --force), and a word that is only printed (echo pwsh ...)
+    is read too, an extra reading that can only add a denial. The text of a reading from a
+    word other than the first is counted in the budget of script_readings: past MAX_RESPLIT
+    it is not made and rule 8 asks."""
+    spent = "faithful_resplit" if CALL.get("faithful_phase") else "resplit"  # see script_readings
     out, line, quoted, j = [], [], False, 0
     while True:
         c = text[j:j + 1]
@@ -2735,8 +2741,16 @@ def cmd_programs(text):
             continue
         if c == "" or c in "&|\n" and not quoted:
             words = windows_words("".join(line).lstrip(" \t@("))
-            if words and name(words[0]) in ("powershell", "pwsh"):
-                out.append((";", words, [], 0))
+            for i, word in enumerate(words):
+                if name(word) not in ("powershell", "pwsh"):
+                    continue
+                if i:  # a reading earlier versions did not make: counted, and bounded
+                    size = len(" ".join(words[i:])) + 1
+                    if CALL.get(spent, 0) + size > MAX_RESPLIT:
+                        CALL["unanalysed"] = TOO_MANY_SCRIPTS
+                        break
+                    CALL[spent] = CALL.get(spent, 0) + size
+                out.append((";", words[i:], [], 0))
             if c == "":
                 return out
             line, quoted = [], False

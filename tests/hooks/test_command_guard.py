@@ -3897,10 +3897,55 @@ class FaithfulReading(Guard):
         self.allow("cmd /c \"pwsh -c git push origin main\"", "cmd /c \"pwsh -c Write-Output ('a')\"",
                    "cmd /c \"echo ^(powershell^)\"", tool="PowerShell")
         read = command_guard.cmd_programs
+        # ^& is a plain & that echo prints: the pwsh after it is read as well, an extra reading
         self.assertEqual(read("echo a ^& pwsh -c x & powershell -c \"a & b\" ('c') | more"),
-                         [(";", ["powershell", "-c", "a & b", "('c')"], [], 0)])
+                         [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "a & b", "('c')"], [], 0)])
+        self.assertEqual(read("pwsh -c a ^& b"), [(";", ["pwsh", "-c", "a", "&", "b"], [], 0)])
         self.assertEqual(command_guard.windows_words('a "b c"d \\"e \\\\"f g" "" h""i'),
                          ["a", "b cd", '"e', "\\f g", "", "hi"])
+
+    def test_powershell_handed_on_by_cmd_after_its_prefixes(self):
+        # cmd's call, start, if, for ... do and cmd /c hand on the rest of the line as written
+        # (measured with call, start /b, if, for and cmd /c: git gets --force); the guard reads
+        # a line from every word that names powershell or pwsh
+        body = "pwsh -c git push ('--force') origin main"
+        for p in ("call ", "start ", "start /b ", "if 1==1 ", "for %a in (1) do ", "cmd /c "):
+            for c in ('cmd /c "%s%s"' % (p, body), 'cmd /c "%s%s"' % (p, body.replace("pwsh", "powershell"))):
+                self.deny(3, c, tool="PowerShell")
+                self.deny(3, c)
+        self.deny(5, "cmd /c \"call powershell -c Remove-Item -Recurse -Force ('C:\\')\"", tool="PowerShell")
+        self.allow("cmd /c \"call pwsh -c git push origin main\"", "cmd /c \"start /b pwsh -c Write-Output ('a')\"",
+                   "cmd /c \"echo pwsh is installed\"", "cmd /c \"where pwsh\"", tool="PowerShell")
+        self.allow("cmd /c \"call pwsh -c git push origin main\"")
+        read = command_guard.cmd_programs
+        self.assertEqual(read("call pwsh -c x & if 1==1 powershell -c y"),
+                         [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "y"], [], 0)])
+
+    def test_the_readings_after_cmd_prefixes_have_a_budget(self):
+        # a line with many powershell or pwsh words is read from each within MAX_RESPLIT: past
+        # it rule 8 asks (earlier versions allowed it), and the reading from the first word
+        # of a line, which earlier versions made, is still made: a denial there wins
+        many = 'cmd /c "' + "call pwsh " * 400
+        for tool in ("PowerShell", "Bash"):
+            rc, out = self.call_entry(many + '"', tool=tool)
+            self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)
+            self.deny(3, many + "& pwsh -c git push ('--force') origin main\"", tool=tool)
+        # the count itself: each reading from a word other than the first is counted; the one
+        # that would pass the budget is not made, nor any after it
+        from unittest import mock
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        with mock.patch.object(command_guard, "MAX_RESPLIT", 20):
+            read = command_guard.cmd_programs("call pwsh a & call pwsh b c d e f g h & pwsh i")
+        self.assertEqual(read, [(";", ["pwsh", "a"], [], 0), (";", ["pwsh", "i"], [], 0)])
+        self.assertEqual(command_guard.CALL["resplit"], 7)
+        self.assertEqual(command_guard.CALL["unanalysed"], command_guard.TOO_MANY_SCRIPTS)
+        # once the readings as their shell reads them have begun, the count is theirs, as in
+        # script_readings
+        command_guard.CALL.clear()
+        command_guard.CALL.update(faithful_phase=True, resplit=command_guard.MAX_RESPLIT)
+        self.assertEqual(command_guard.cmd_programs("call pwsh a"), [(";", ["pwsh", "a"], [], 0)])
+        self.assertEqual(command_guard.CALL["faithful_resplit"], 7)
 
     def test_here_string_in_a_literal_group(self):
         # a here-string inside a literal group is read as a string (measured on pwsh 7.7.1 and
