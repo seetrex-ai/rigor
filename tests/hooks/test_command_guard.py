@@ -3914,6 +3914,288 @@ class FaithfulReading(Guard):
                    tool="PowerShell")
 
 
+class CmdHandsPowerShell(Guard):
+    """The command lines cmd text hands to powershell and pwsh, read as cmd hands them on:
+    cmd has no groups and no single quotes, so pwsh gets git push ('--force') as written and
+    reads the group (measured with real cmd, pwsh 7 and Windows PowerShell 5.1)."""
+
+    BODY = "pwsh -c git push ('--force') origin main"
+    PREFIXES = ("", "call ", "start /b ", "if 1==1 ", "for %a in (1) do ", "cmd /c ", "call,", "(@", "\x0b", "\x0c",
+                "\xa0")
+    NAMES = ("pwsh", "powershell", "p^wsh", "PWSH.exe", '"C:\\My Tools\\pwsh.exe"')
+    # what pwsh is given to run, typed after -c, with the rule its git or deletion breaks
+    SCRIPTS = tuple((c, 3) for c in FaithfulReading.H) + tuple(
+        (form.format(script), rule) for form in FaithfulReading.F
+        for script, rule in (("git push -f origin main", 3), ("Remove-Item -Recurse -Force C:\\", 5))) + (
+        ("git push @('--force') origin main", 3), ("git push ('--force') origin main", 3),
+        ("git push $('--force') origin main", 3), ('git push @("--force","origin") main', 3),
+        ("git push ( '--fo' + \"rce\" ) origin main", 3), ("Remove-Item @('C:\\') -Recurse -Force", 5),
+        ("Remove-Item ('C:\\') -Recurse -Force", 5), ("Remove-Item -Recurse -Force @('build','.git')", 5),
+        ("Remove-Item -Recurse -Force ('.git')", 5), ("Get-Content ('.env')", 7),
+        ('git push \\"--force\\" origin main', 3), ('git push "\\"--force\\"" origin main', 3))
+
+    @staticmethod
+    def wrapped(text, tool):
+        """cmd /c with text as its one argument, in single quotes of the syntax of the tool."""
+        return "cmd /c '" + text.replace("'", "''" if tool == "PowerShell" else "'\\''") + "'"
+
+    def rank(self, command, tool):
+        """0 allowed, 1 asked, 2 denied, in the default permission mode."""
+        return ("", "ask", "deny").index(self.answer(command, tool=tool)[0])
+
+    def test_powershell_handed_on_by_cmd(self):
+        for c in ('cmd /c "%s"' % self.BODY, "cmd /c \"powershell -c git push @('--force') origin main\"",
+                  "cmd /c \"echo x & pwsh.exe -c git push ('--fo'+'rce') origin main\"",
+                  "cmd /c \"@(pwsh -c git push $('--force') origin main)\"",
+                  "cmd /c \"call pwsh -c git push --force origin main\""):
+            self.deny(3, c, tool="PowerShell")
+            self.deny(3, c)
+        self.deny(5, "cmd /c powershell -c Remove-Item -Recurse -Force ('C:\\')", tool="PowerShell")
+        self.deny(5, "cmd /c \"powershell -c Remove-Item -Recurse -Force ('C:\\')\"")
+        self.ask("cmd /c \"pwsh -c git reset ('--hard')\"", "cmd /c \"call pwsh -c git reset ('--hard')\"",
+                 tool="PowerShell")
+        self.ask_forge(GH_MERGE, "cmd /c \"pwsh -c gh pr ('merge') 1\"", "cmd /c \"if 1==1 pwsh -c gh pr @('merge') 1\"")
+
+    def test_powershell_handed_on_by_cmd_after_its_prefixes_and_delimiters(self):
+        # cmd's call, start, if, for ... do and cmd /c hand on the rest of the line as written,
+        # and cmd ends a word at , ; = tab, vertical tab, form feed, a no-break space and a (
+        # or @ that begins a command (measured: pwsh starts, and git gets --force)
+        forms = ("call {}", "start {}", "start /b {}", "if 1==1 {}", "for %a in (1) do {}", "cmd /c {}",
+                 "call,{}", "call;{}", "call={}", "call\t{}", "call ,;{}", "if 1==1 ({})", "for %a in (1) do ({})",
+                 "for %a in (1) do @{}", "(@{})", "echo a&,;{}", "\x0b{}", "\x0c{}", "\xa0{}", "call\x0b{}",
+                 "if 1==1\xa0{}", "for %a in (1) do\x0c{}")
+        for program in ("pwsh", "powershell"):
+            for f in forms:
+                c = 'cmd /c "%s"' % f.format(self.BODY.replace("pwsh", program))
+                self.deny(3, c, tool="PowerShell")
+                self.deny(3, c)
+        # a ) escaped inside a group of cmd stays in the line; unescaped, it ends cmd's group,
+        # and the line up to it is read too
+        self.deny(3, "cmd /c \"if 1==1 (pwsh -c git push @('--force'^) origin main)\"",
+                  "cmd /c \"for %a in (1) do (@pwsh -c git push ('--force') origin main)\"", tool="PowerShell")
+
+    def test_scenario_cmd_switches_nesting_and_carets(self):
+        for c in ("cmd /k \"%s\"" % self.BODY, "cmd /r \"%s\"" % self.BODY, "cmd //c \"%s\"" % self.BODY,
+                  "cmd /d /c \"%s\"" % self.BODY, "cmd /c \"cmd /c %s\"" % self.BODY):
+            self.deny(3, c)
+        for c in ("cmd /k \"%s\"" % self.BODY, "cmd /c \"cmd /c %s\"" % self.BODY):
+            self.deny(3, c, tool="PowerShell")
+        # the text cmd gets, as written (in single quotes, so that neither shell changes it)
+        for text in ('cmd /c ""call pwsh -c git push (\'--force\') origin main""',
+                     "p^wsh -c git push ('--force') origin main", "call,p^wsh -c git push ('--force') origin main",
+                     "^p^o^w^e^r^s^h^e^l^l -c git push ('--force') origin main",
+                     '"p^wsh" -c git push (\'--force\') origin main', 'p"ws"h -c git push (\'--force\') origin main',
+                     '"C:\\My Tools\\pwsh.exe" -c git push (\'--force\') origin main',
+                     "C:/tools/PowerShell.EXE -c git push ('--force') origin main",
+                     "pwsh -c git push ('--for^\nce') origin main", "pwsh -c git push --for^\r\nce origin main"):
+            for tool in ("Bash", "PowerShell"):
+                self.deny(3, self.wrapped(text, tool), tool=tool)
+        # bash hands cmd its words, and cmd hands them on
+        self.deny(3, "cmd /c pwsh -c \"git push ('--force') origin main\"",
+                  "cmd /c call pwsh -c \"git push ('--force') origin main\"")
+
+    def test_powershell_handed_on_by_cmd_in_ordinary_commands(self):
+        allowed = ("cmd /c \"pwsh -c git push origin main\"", "cmd /c \"call pwsh -c git push origin main\"",
+                   "cmd /c \"pwsh -c Write-Output ('a')\"", "cmd /c \"start /b pwsh -c Write-Output ('a')\"",
+                   "cmd /c \"echo pwsh is installed\"", "cmd /c \"where pwsh\"", "cmd /c \"echo see(pwsh.md)\"",
+                   "cmd /c \"echo ^(powershell^)\"", "cmd /c \"call,pwsh -c git push origin main\"",
+                   "cmd /c \"for %a in (1) do (@pwsh -c git status)\"", "cmd /c \"echo a,b;c\"",
+                   "cmd /c \"powershell -NoProfile -File build.ps1 & pwsh -c Get-ChildItem ('src')\"",
+                   "cmd /c \"echo mypwsh -c git push ('--force') & echo pwshx -c git push ('--force')\"")
+        self.allow(*allowed, tool="PowerShell")
+        self.allow(*allowed)
+
+    def test_false_denial_a_printed_name(self):
+        """KNOWN_GAPS: a powershell or pwsh name that cmd only prints (echo pwsh ...) is read as
+        the program it names, and what follows it as its command line.
+        EXPIRES IF: the guard reads which words of cmd text are a command."""
+        for tool in ("Bash", "PowerShell"):
+            self.deny(3, "cmd /c \"echo pwsh -c git push ('--force') origin main\"",
+                      "cmd /c \"echo see powershell -c git push --force origin main\"", tool=tool)
+
+    def test_intent_cmd_hands_powershell_no_weaker_than_typed(self):
+        # Decision: a powershell or pwsh command line that cmd hands on, behind any of cmd's
+        # prefixes and under any spelling of the name, gets no weaker decision than the same
+        # command line typed in PowerShell. Typed: the words pwsh gets from cmd's command line
+        # (it drops the double quotes: windows_words, which test_intent_cmd_conformance holds
+        # to what was measured), typed after -c in PowerShell
+        typed, denied = {}, 0
+        for script, rule in self.SCRIPTS:
+            line = " ".join(command_guard.windows_words(script))
+            for program in ("pwsh", "powershell"):
+                typed[(script, program)] = self.rank("%s -c %s" % (program, line), "PowerShell")
+            denied += typed[(script, "pwsh")] == 2
+            if '\\"' in script:  # \" is a quote on the command line only: pwsh reads it as one
+                for tool in ("Bash", "PowerShell"):
+                    self.assertEqual(self.rank(self.wrapped("call pwsh -c " + script, tool), tool), 2, script)
+            elif '"' not in script:  # typed PowerShell denies them
+                self.assertEqual(typed[(script, "pwsh")], 2, script)
+        self.assertGreater(denied, len(self.SCRIPTS) * 3 // 4)
+        checked = 0
+        for i, (script, _) in enumerate(self.SCRIPTS):
+            for j, prefix in enumerate(self.PREFIXES):
+                spelled = self.NAMES[(i + j) % len(self.NAMES)]
+                program = "powershell" if "owershell" in spelled else "pwsh"
+                for tool in ("Bash", "PowerShell"):
+                    c = self.wrapped("%s%s -c %s" % (prefix, spelled, script), tool)
+                    self.assertGreaterEqual(self.rank(c, tool), typed[(script, program)], (tool, c))
+                    checked += 1
+        # every spelling of the name behind every prefix, for two of the scripts
+        for script, _ in self.SCRIPTS[:1] + self.SCRIPTS[-12:-11]:
+            for prefix in self.PREFIXES:
+                for spelled in self.NAMES:
+                    program = "powershell" if "owershell" in spelled else "pwsh"
+                    for tool in ("Bash", "PowerShell"):
+                        c = self.wrapped("%s%s -c %s" % (prefix, spelled, script), tool)
+                        self.assertGreaterEqual(self.rank(c, tool), typed[(script, program)], (tool, c))
+                        checked += 1
+        self.assertGreater(checked, 1000)
+
+    def test_intent_the_cmd_reading_comes_after_every_other_reading(self):
+        # Decision: the command lines cmd hands to powershell and pwsh are read after every
+        # other reading of the call, the faithful ones included, and spend none of their budgets
+        from unittest import mock
+        events, split, programs = [], command_guard.split, command_guard.cmd_programs
+
+        def spy_split(cmd, ps=False, tokenizer=False, shell=None):
+            events.append(("split", cmd, ps, tokenizer, shell))
+            return split(cmd, ps, tokenizer, shell)
+
+        def spy_programs(text):
+            events.append(("cmd", text))
+            return programs(text)
+
+        command = ('sudo -u git status; bash -c "echo \\"x\\" \\$(pwsh -c \\"Write-Output \u2018a\u2019\\")"; '
+                   "cmd /c \"pwsh -c sudo -u git status; Write-Output \\\"y\\\" ('\u2018a\u2019') & "
+                   "call powershell -c git push ('--force') origin main\"")
+        keys = ("resplit", "tokenized_chars", "faithful_resplit", "faithful_tokenized", "faithful_chars", "reread",
+                "reread_forges")
+        with mock.patch.object(command_guard, "split", side_effect=spy_split), \
+                mock.patch.object(command_guard, "cmd_programs", side_effect=spy_programs):
+            with mock.patch.object(command_guard, "run_cmd_handed"):
+                rc, out = self.call_entry(command)
+                before_keys = {key: command_guard.CALL.get(key, 0) for key in keys}
+            self.assertEqual(out, "")  # without it: allowed
+            before = list(events)
+            events.clear()
+            rc, out = self.call_entry(command)
+            after_keys = {key: command_guard.CALL.get(key, 0) for key in keys}
+            cmd_keys = {key: value for key, value in command_guard.CALL.items() if key.startswith("cmd_")}
+        self.assertIn("rule 3", out)
+        self.assertNotIn(("cmd", ), [event[:1] for event in before])
+        first = next(i for i, event in enumerate(events) if event[0] == "cmd")
+        self.assertEqual(events[:first], before)  # every other reading comes first, unchanged
+        self.assertTrue([event for event in before if event[0] == "split" and event[4]])  # the faithful ones too
+        self.assertEqual(after_keys, before_keys)
+        self.assertTrue(before_keys["resplit"] and before_keys["reread"] and before_keys["faithful_chars"])
+        for key in ("cmd_chars", "cmd_faithful_resplit", "cmd_reread", "cmd_faithful_chars"):
+            self.assertTrue(cmd_keys.get(key), (key, cmd_keys))
+        # what the reading of the command lines spends is all under keys of its own
+        self.assertFalse(set(after_keys) & set(cmd_keys))
+
+    def test_intent_the_cmd_reading_never_weakens_a_decision(self):
+        # Decision: the reading of the command lines cmd hands on comes last and spends only
+        # budgets of its own: a command another reading denies is still denied when that
+        # reading runs out of budget (round 3, C-1)
+        long_echo = 'cmd /c "echo ' + "pwsh a " * (75000 // 7) + '"'
+        for tool in ("Bash", "PowerShell"):
+            self.deny(3, 'cmd /c "echo ' + "pwsh " * 3000 + '"; cmd /c git push --for^ce origin main', tool=tool)
+            self.deny(5, long_echo + "; eval 'eval rm -rf \"x /\"'", tool=tool)
+            rc, out = self.call_entry(long_echo, tool=tool)
+            self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)  # past its own budget: rule 8 asks
+
+    def test_intent_the_cmd_reading_has_budgets_of_its_own(self):
+        # Decision: the command lines cmd hands on are counted, before they are read, against
+        # MAX_CMD_HANDED: past it rule 8 asks, and a denial found still wins; the budgets of
+        # the readings before it do not bound it
+        from unittest import mock
+        self.assertEqual(command_guard.MAX_CMD_HANDED, command_guard.MAX_RESPLIT)
+        many = 'cmd /c "call pwsh -c git status & pwsh -c Write-Output ' + "a" * 100 + '"'
+        self.assertEqual(self.call_entry(many)[1], "")
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 60):
+            for tool in ("Bash", "PowerShell"):
+                rc, out = self.call_entry(many, tool=tool)
+                self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)
+                rc, out = self.call_entry(many + "; git push --force origin main", tool=tool)
+                self.assertIn("rule 3", out)
+                # what is read before the budget runs out is judged
+                rc, out = self.call_entry(many.replace("git status", "git push ('--force') origin main"), tool=tool)
+                self.assertIn("rule 3", out)
+        # the count itself: each reading is counted before it is read, and the one that would
+        # pass the budget is not made, nor any after it
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 19):
+            read = command_guard.cmd_programs("call pwsh a & call pwsh b c d e f g h & pwsh i")
+        self.assertEqual(read, [(";", ["pwsh", "a"], [], 0)])
+        self.assertEqual(command_guard.CALL["cmd_chars"], 4)
+        self.assertEqual(command_guard.CALL["unanalysed"], command_guard.TOO_MANY_SCRIPTS)
+        # earlier readings that spend MAX_RESPLIT to its end leave the reading of the command
+        # lines cmd hands on whole
+        command = ("eval 'echo " + "b " * 200 + "'; cmd /c 'echo " + "c " * 200 + "'; "
+                   "cmd /c \"call pwsh -c git push ('--force') origin main\"")
+        rc, out = self.call_entry(command)
+        self.assertIn("rule 3", out)
+        spent = command_guard.CALL["resplit"]
+        with mock.patch.object(command_guard, "MAX_RESPLIT", spent):
+            rc, out = self.call_entry(command)
+            self.assertEqual(command_guard.CALL["resplit"], spent)
+            self.assertNotIn("unanalysed", command_guard.CALL)
+        self.assertIn("rule 3", out)
+
+    # Real cmd (code page 850) with real pwsh 7 and Windows PowerShell 5.1, a program that
+    # prints its arguments standing for git (measured once): the cmd text, and the words the
+    # program got
+    CMD_CONFORMANCE = [
+        ("{}{} -NoProfile -c argv push ('--force') origin main", ["push", "--force", "origin", "main"]),
+        ("{}{} -NoProfile -c argv push @('--force') origin main", ["push", "--force", "origin", "main"]),
+        ('{}{} -NoProfile -c argv push "--for`ce" origin main', ["push", "--force", "origin", "main"]),
+        ("{}{} -NoProfile -c argv push '--for\"ce' origin main", ["push", "--force", "origin", "main"]),
+    ]
+    # cmd text that started pwsh with the one argument a (measured, the same way)
+    CMD_STARTS = tuple(context.format(c) for c in ("\x0b", "\x0c", "\xa0", "\t", ",", ";", "=")
+                       for context in ("{}pwsh a", "call{}pwsh a", "echo x&{}pwsh a", "if 1==1{}pwsh a",
+                                       "for %a in (1) do{}pwsh a") if (c, context) != ("=", "if 1==1{}pwsh a")) + \
+        ('p"ws"h a', "p^wsh a", "^p^w^s^h a", "pwsh,a", '"pwsh" a', "if 1==1 (pwsh a)", "call,pwsh a", "(@pwsh a)",
+         "start /b pwsh a", "cmd /c pwsh a")
+
+    def test_intent_cmd_conformance(self):
+        # Decision: cmd text is read as cmd hands the command line to powershell and pwsh, and
+        # that line as they split it into words (measured)
+        for text, words in self.CMD_CONFORMANCE:
+            for program in ("pwsh", "powershell"):
+                for prefix in ("", "call ", "if 1==1 "):
+                    line = text.format(prefix, program)
+                    found = command_guard.cmd_programs(line)
+                    self.assertEqual(found[0][1][0], program, line)
+                    script = command_guard.powershell_script(found[0][1][1:])[0]
+                    for shell in ("pwsh", "powershell"):
+                        self.assertEqual(command_guard.split(" ".join(script), True, shell=shell)[-1][1],
+                                         ["argv"] + words, (shell, line))
+        for line in self.CMD_STARTS:
+            self.assertIn((";", ["pwsh", "a"], [], 0), command_guard.cmd_programs(line), line)
+        self.assertEqual(command_guard.windows_words('a "b c"d \\"e \\\\"f g" "" h""i'),
+                         ["a", "b cd", '"e', "\\f g", "", "hi"])
+        read = command_guard.cmd_programs
+        self.assertEqual(read("echo a ^& pwsh -c x & powershell -c \"a & b\" ('c') | more"),
+                         [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "a & b", "('c')"], [], 0),
+                          (";", ["powershell", "-c", "a & b", "('c'"], [], 0)])
+        self.assertEqual(read("pwsh -c a ^& b"), [(";", ["pwsh", "-c", "a", "&", "b"], [], 0)])
+        self.assertEqual(read("echo a,b;c=d & where.exe mypwsh"), [])
+
+    def test_analysis_of_cmd_text_is_fast_on_99000_hostile_characters(self):
+        # the hook as it runs, interpreter start included, on the costliest cmd text measured
+        units = (("", "pwsh "), ("", "call,pwsh -c @('a')^) "), ("", "p^wsh \"\" "), ("", "pwsh -c x&"),
+                 ("pwsh pwsh pwsh -c ", "\"a\" ('b') ‘c’ $(d) "), ("pwsh pwsh -c ", "@("))
+        for head, unit in units:
+            for tool in ("Bash", "PowerShell"):
+                command = 'cmd /c "' + head + (unit * (99000 // len(unit) + 1))[:99000 - 10 - len(head)] + '"'
+                started = time.perf_counter()
+                rc, out = self.shell(command, tool=tool)
+                self.assertEqual(rc, 0)
+                self.assertLess(time.perf_counter() - started, TIMEOUT, (tool, unit))
+
+
 class DenialLog(unittest.TestCase):
     FIELDS = {"ts", "session_id", "agent_id", "tool_name", "cwd", "decision", "rule", "reason", "command",
               "truncated"}
