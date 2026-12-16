@@ -3588,6 +3588,11 @@ class FaithfulReading(Guard):
         ("git push x$('--force') y", ["x--force", "y"], ["x--force", "y"]),
         ("git push x$('a')'b' y", ["xab", "y"], ["xab", "y"]),
         ("git push x$('a','b') y", ["xa b", "y"], ["xa b", "y"]),
+        # the body of a @" here-string has its backtick escapes read too
+        ('git push @"\n--for`ce\n"@ x', ["--force", "x"], ["--force", "x"]),
+        ('git push @"\nm`erge\n"@ x', ["m\x1brge", "x"], ["merge", "x"]),
+        ('git push @"\n--fo`u{72}ce\n"@ x', ["--force", "x"], ["--fou{72}ce", "x"]),
+        ('git push @"\n--for``ce\n"@ x', ["--for`ce", "x"], ["--for`ce", "x"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3762,6 +3767,13 @@ class FaithfulReading(Guard):
         # a program named with .exe that no other list holds
         self.assertEqual(command_guard.split("rm.exe -rf '\"/\"'", shell="powershell")[0][1], ["rm.exe", "-rf", "/"])
         self.deny(5, "rm.exe -rf '\"/\"'", tool="PowerShell")
+
+    def test_here_string_escapes(self):
+        # the body of a @" here-string reads its backtick escapes as a double-quoted string does
+        self.deny(3, 'git push @"\n--for`ce\n"@ origin main', 'git push @"\n--fo`u{72}ce\n"@ origin main',
+                  tool="PowerShell")
+        self.ask_forge(GH_MERGE, 'gh pr @"\nm`erge\n"@ 1', tool="PowerShell")  # 5.1 only
+        self.allow('git commit -m @"\nfix: `"x`"\n"@', tool="PowerShell")
 
 
 

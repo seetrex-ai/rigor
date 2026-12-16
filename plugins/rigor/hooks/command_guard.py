@@ -813,7 +813,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     quotes a backslash escapes ", \\, $ and a backtick (the backslash goes, the character
     stays) and a backslash before a line end removes both. "pwsh" (pwsh 7) and "powershell"
     (Windows PowerShell 5.1), with ps and tokenizer: a backtick, outside quotes and inside
-    double quotes, gives the character PS_ESCAPES says
+    double quotes, and in the body of a @" here-string, gives the character PS_ESCAPES says
     (`u{hex} in pwsh 7 only); a quote doubled inside quotes of its kind is one quote; a word
     that begins with a quote ends where that quote closes ('C:\\'-Recurse is C:\\ and
     -Recurse); an = (or +=, -=,
@@ -1113,6 +1113,19 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             return ("\\U%08x" % int(m.group(1), 16)).encode("ascii").decode("unicode_escape"), m.end() - 1
         return ("\x1b" if seven and c == "e" else PS_ESCAPES.get(c, c)), at + 1
 
+    def unescaped(start, stop):
+        """The text from index start to stop with its backtick escapes read (see escaped)."""
+        pieces, j = [], start
+        while True:
+            k = cmd.find("`", j, stop)
+            if k < 0 or k + 1 >= stop:
+                pieces.append(cmd[j:stop])
+                return "".join(pieces)
+            pieces.append(cmd[j:k])
+            char, k = escaped(k)
+            pieces.append(char)
+            j = k + 1
+
     def assigned():
         """Whether the = at i is the operator of an assignment: every word of the command so
         far, and the word being read without the operator that ends it, may be its target.
@@ -1245,8 +1258,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             if close < 0:
                 unclosed.add(kind)
                 cur = (cur or "") + c
-            else:  # the body is one literal argument
-                cur = (cur or "") + cmd[m.end():close]
+            else:  # the body is one literal argument, with its escapes read in a @" here-string
+                cur = (cur or "") + (unescaped(m.end(), close) if versioned and kind == '"' else cmd[m.end():close])
                 i = close + 2
         elif c in ("`" if ps else "\\`") and cmd.startswith(("\n", "\r\n"), i + 1) \
                 and not (c == "`" and stack and stack[-1][0] == "`"):

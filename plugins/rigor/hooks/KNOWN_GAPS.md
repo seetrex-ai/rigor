@@ -345,7 +345,7 @@ How the guard reads a command, for every rule:
   words it is handed): a backtick, outside quotes and inside double quotes, gives the
   character it escapes (``git push "--for`ce"`` is `--force`), or the control character
   of `` `0 `a `b `f `n `r `t `v ``, `` `e `` in pwsh 7 (5.1 reads `e`) and `` `u{hex} `` in
-  pwsh 7 (``"--fo`u{72}ce"``); a quote doubled
+  pwsh 7 (``"--fo`u{72}ce"``), in the body of a `@"` here-string too; a quote doubled
   inside quotes of its kind is one quote; a NUL ends the word (``"--force`0x"`` is
   `--force`); and Windows PowerShell 5.1
   hands a word with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`,
