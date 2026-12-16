@@ -3310,9 +3310,9 @@ class PowerShellTokenizer(Guard):
         from unittest import mock
         calls, real = [], command_guard.split
 
-        def spy(cmd, ps=False, tokenizer=False):
+        def spy(cmd, ps=False, tokenizer=False, *args, **kwargs):
             calls.append((cmd, ps, tokenizer))
-            return real(cmd, ps, tokenizer)
+            return real(cmd, ps, tokenizer, *args, **kwargs)
 
         with mock.patch.object(command_guard, "split", side_effect=spy):
             # denied only by the tokenizer reading of the script handed to pwsh
@@ -3357,6 +3357,104 @@ class PowerShellTokenizer(Guard):
             rc, out = self.call_entry(scripts + "; Write-Output ${a'}; Remove-Item -Recurse -Force C:/; ${b'}",
                                       tool="PowerShell")
             self.assertIn("rule 5", out)
+
+
+
+class FaithfulReading(Guard):
+    """Text read again as its shell reads it: Bash text as bash unescapes double quotes, and
+    PowerShell text as pwsh 7 and as Windows PowerShell 5.1 read it."""
+
+    J = ('bash -c "git push \\"--force\\" origin main"', 'sh -c "git push \\"--force\\" origin main"',
+         'eval "git push \\"--force\\" origin main"', 'bash -c "bash -c \\"git push --force\\""',
+         'bash -c "bash -c \\"git push \\\\\\"--force\\\\\\" origin main\\""',
+         'pwsh -c "git push \\"--force\\" origin main"', 'powershell -c "git push \\"--force\\" origin main"',
+         'cmd /c "git push \\"--force\\" origin main"', 'bash -c "git push \\"--force\\" \\$x"',
+         'bash -c "git push \\`echo\\` \\"--force\\""', 'git push "--for\\\nce" origin main',
+         'git push "--for\\\r\nce" origin main', 'bash -c "git push \\"--for\\\nce\\""')
+
+    def test_bash_double_quote_escapes_deny(self):
+        # inside double quotes bash drops the backslash before " \ $ ` and a backslash before a
+        # line end together with it (measured with Git Bash 5.2.37, \r\n included)
+        self.deny(3, *self.J)
+        self.deny(5, 'bash -c "rm -rf \\"/\\""', 'bash -c "rm -rf \\"\\\\$HOME\\""')
+
+    def test_bash_double_quote_escapes_ask(self):
+        self.ask('bash -c "git reset \\"--hard\\""', 'eval "git reset \\"--hard\\""')
+        self.ask_forge(GH_MERGE, 'bash -c "gh pr \\"merge\\" 1"', 'eval "gh pr \\"merge\\" 1"')
+
+    def test_bash_double_quote_escapes_in_ordinary_commands(self):
+        self.allow('git commit -m "say \\"git push -f\\" never"', 'bash -c "git commit -m \\"fix: x\\""',
+                   'bash -c "echo \\"a b\\""', 'echo "a\\\\b \\$HOME \\`x\\`"', 'bash -c "printf \\"%s\\\\n\\" x"')
+
+    def test_scenario_a_bash_script_with_escaped_quotes(self):
+        script = ('bash -c "set -e; msg=\\"build: done\\"; git add -A; git commit -m \\"\\$msg\\"; '
+                  'echo \\"pushed to \\\\\\"origin\\\\\\"\\""')
+        self.allow(script)
+        self.deny(3, script.replace("git add -A", "git push \\\"--force\\\" origin main"))
+
+    def test_intent_the_faithful_reading_only_adds_a_reading(self):
+        # Decision: the faithful reading is made besides every reading earlier versions made and
+        # the tokenizer reading, never in place of one, and after all of them. cmd text never
+        # gets it.
+        from unittest import mock
+        calls, real = [], command_guard.split
+
+        def spy(cmd, ps=False, tokenizer=False, shell=None):
+            calls.append((cmd, ps, tokenizer, shell))
+            return real(cmd, ps, tokenizer, shell)
+
+        command = 'cmd /c "echo \\"x\\""; bash -c "git push \\"--force\\" origin main"'
+        with mock.patch.object(command_guard, "split", side_effect=spy):
+            with mock.patch.object(command_guard, "faithful", return_value=[]):
+                rc, out = self.call_entry(command)
+            self.assertEqual(out, "")  # without it: allowed
+            before = len(calls)
+            calls.clear()
+            rc, out = self.call_entry(command)
+        self.assertIn("rule 3", out)
+        shelled = [i for i, call in enumerate(calls) if call[3]]
+        self.assertTrue(shelled)
+        self.assertGreaterEqual(shelled[0], before)  # after every other reading
+        self.assertEqual(calls[:before], [call[:3] + (None,) for call in calls[:before]])
+        self.assertFalse([cmd for cmd, _, _, shell in calls if shell and cmd.startswith("echo")])  # no cmd text
+        # with the PowerShell tool, after the tokenizer reading of the command as well
+        command = "iex 'git push \"x\"'; Write-Output ${a'}"
+        calls.clear()
+        with mock.patch.object(command_guard, "split", side_effect=spy):
+            self.call_entry(command, tool="PowerShell")
+        tokenized = [i for i, call in enumerate(calls) if call[0] == command and call[2] and not call[3]]
+        shelled = [i for i, call in enumerate(calls) if call[3]]
+        self.assertTrue(tokenized and shelled)
+        self.assertGreater(shelled[0], tokenized[-1])
+
+    # Bash text with Git Bash 5.2.37, with a program that prints its arguments (measured once)
+    BASH_CONFORMANCE = [
+        ('argv "--for\\\r\nce" "x\\\ny" --for\\\r\nce', ["--force", "xy", "--force"]),
+        ('argv "a\\"b" "c\\\\d" "e\\$f" "g\\`h" "i\\j" "k\\\'l"', ['a"b', "c\\d", "e$f", "g`h", "i\\j", "k\\'l"]),
+    ]
+
+    def test_intent_the_bash_reading_conforms(self):
+        # Decision: Bash text is read as bash hands the words to a program (measured)
+        for text, words in self.BASH_CONFORMANCE:
+            self.assertEqual(command_guard.split(text, shell="bash")[0][1], ["argv"] + words, text)
+        # text in which bash reads nothing otherwise is not read again
+        self.assertEqual(command_guard.faithful("echo 'a b' \"c\" $(d)", False, []), [])
+
+    def test_the_faithful_reading_has_a_budget(self):
+        # scripts read again as their shell reads them past MAX_FAITHFUL: rule 8 asks, and a
+        # denial found still wins; the command itself is not counted
+        from unittest import mock
+        self.assertEqual(command_guard.MAX_FAITHFUL, command_guard.MAX_RESPLIT)
+        scripts = "; ".join(f'bash -c "echo \\"{i}\\" ' + "a" * 40 + '"' for i in range(3))
+        self.assertEqual(self.call_entry(scripts)[1], "")
+        with mock.patch.object(command_guard, "MAX_FAITHFUL", 100):
+            rc, out = self.call_entry(scripts)
+            self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)
+            rc, out = self.call_entry(scripts + "; rm -rf /")
+            self.assertIn("rule 5", out)
+            # the command itself is read so whatever the budget
+            rc, out = self.call_entry('git push "--for\\\nce" ' + "a" * 200)
+            self.assertIn("rule 3", out)
 
 
 class DenialLog(unittest.TestCase):

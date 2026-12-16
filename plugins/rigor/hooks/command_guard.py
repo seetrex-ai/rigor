@@ -173,6 +173,10 @@ PS_HERESTRING_END = re.compile("\n['\u2018-\u201b]@")  # the end of a @' here-st
 PS_HERESTRING_STOPS = re.compile('`[\\s\\S]|\\$\\$|\\$\\{|\\$\\(|\n["\u201c-\u201e]@')
 # PowerShell text that its tokenizer may bound otherwise than split does (see ps_tokenized)
 PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
+# text that its shell may read otherwise than split does (see faithful), for Bash and for
+# PowerShell: text without one of these is read so already
+FAITHFUL_BASH = re.compile(r"\\")
+FAITHFUL_PS = re.compile("[`'\"\u2018-\u201e(=\x00]")
 BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
 REDIRECTION = re.compile(r"[<>]+&?")
 PROCSUB = "/dev/fd/63"  # stands for a <(...) process substitution among the arguments
@@ -200,6 +204,14 @@ MAX_RESPLIT = 3 * MAX_COMMAND
 # (rule 8 asks). Those readings come after every other one, so they never spend the budget
 # of another reading, and have a budget of their own.
 MAX_TOKENIZED = MAX_RESPLIT
+# characters of the scripts read again as their shell reads them (see faithful), in one
+# call, each text once (PowerShell text is read twice, as pwsh 7 and as Windows PowerShell
+# 5.1), the command itself not counted: past it a reading is not made (rule 8
+# asks). Those readings come after every other one, the tokenizer readings included, so
+# they never spend the budget of another reading, and have a budget of their own. The
+# scripts they hand on are read as any other (see script_readings), against budgets of
+# their own as well, of the size of MAX_RESPLIT and MAX_TOKENIZED ("faithful_phase").
+MAX_FAITHFUL = MAX_RESPLIT
 # distinct -WorkingDirectory values of one powershell or pwsh command line in whose every
 # directory its script is judged; past it the last ones are kept and rule 8 asks (pwsh
 # 7.7.1 runs the script in the last one; the guard does not rely on which)
@@ -433,7 +445,10 @@ EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*
 # so far ("reread"), the characters of scripts read so far ("resplit"), the readings
 # made so far ("made", and "made_first" for those earlier versions made: see script_readings),
 # and the PowerShell text left to read as its tokenizer bounds it ("tokenized"), the texts
-# left so far ("tokenized_made") and the characters of those read ("tokenized_chars"); for
+# left so far ("tokenized_made") and the characters of those read ("tokenized_chars"), and
+# the same for the text left to read as its shell reads it ("faithful", "faithful_made",
+# "faithful_chars"), whether those readings have begun ("faithful_phase") and what the
+# readings made since have spent ("faithful_resplit", "faithful_tokenized"); for
 # rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
 # what each word names among ENDPOINTS ("endpoints"), whether the command names a
 # mutation of MUTATIONS ("mutations") and whether each word, as the guard reads it, names
@@ -751,7 +766,7 @@ def drop_heredocs(cmd, ps=False):
     return "\n".join(out)
 
 
-def split(cmd, ps=False, tokenizer=False):
+def split(cmd, ps=False, tokenizer=False, shell=None):
     """Split a command line into simple commands: [(separator, tokens, inputs, depth)].
     ps: PowerShell syntax (the escape character is the backtick and the backslash is an
     ordinary path character; <# ... #> is a comment).
@@ -772,6 +787,10 @@ def split(cmd, ps=False, tokenizer=False):
     or a @" here-string is part of the word, with the quotes of its own code. An unclosed one, which PowerShell does
     not parse, is read as without braces (an empty one, which it does not parse either, gives
     the same word read either way).
+
+    shell: the text is read as that shell reads it (see faithful). "bash": inside double
+    quotes a backslash escapes ", \\, $ and a backtick (the backslash goes, the character
+    stays) and a backslash before a line end removes both.
     """
     quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
@@ -939,6 +958,11 @@ def split(cmd, ps=False, tokenizer=False):
         if quote:
             if quoting.get(c, c) == quote:
                 quote = ""
+            elif shell == "bash" and quote == '"' and c == "\\" and cmd.startswith(("\n", "\r\n"), i + 1):
+                i = cmd.index("\n", i)  # the line continues: the backslash and the line end go (measured: \r\n too)
+            elif shell == "bash" and quote == '"' and c == "\\" and two[1:] in ('"', "\\", "$", "`"):
+                cur += two[1]  # an escaped character: the backslash goes
+                i += 1
             elif quote == '"' and len(two) == 2 and (c == "`" if ps else two in ('\\"', "\\\\")):
                 cur += two  # escaped character inside double quotes: it does not close them
                 i += 1
@@ -1048,6 +1072,24 @@ def ps_tokenized(text):
     if not PS_TOKENIZED.search(text):
         return None
     return split(text, True, tokenizer=True)
+
+
+def faithful(text, ps, known):
+    """The command lists of text as its shell reads it, each one that is not among known
+    (which they join): Bash text (ps false) as bash reads it, PowerShell text as pwsh 7 and
+    as Windows PowerShell 5.1 read it (see split, shell). Each is a reading of its own,
+    made after every other (see run_later), never in place of one: the text that split
+    reads as before stays read so, and cmd text, which split also reads in PowerShell
+    syntax, is never read so."""
+    out = []
+    if not (FAITHFUL_PS if ps else FAITHFUL_BASH).search(text):
+        return out  # read so already
+    for shell in ("pwsh", "powershell") if ps else ("bash",):
+        commands = split(drop_heredocs(text, ps), ps, shell=shell)
+        if commands not in known:
+            known.append(commands)
+            out.append(commands)
+    return out
 
 
 def wrapper_named(token):
@@ -2266,6 +2308,9 @@ def script_readings(word, script, sub, base, level, first=False):
         if unescaped != joined:
             candidates.append(("text", unescaped, unescaped))
     made, made_first = CALL.setdefault("made", {}), CALL.setdefault("made_first", {})
+    # once the readings of text as its shell reads it have begun, what they hand on is
+    # counted apart, so that they take nothing from the budget of the readings before them
+    spent = "faithful_resplit" if CALL.get("faithful_phase") else "resplit"
     out, read_here = [], []  # read_here: the commands of every reading split here
     if sub and word != "cmd":  # PowerShell text: read again at the end, as its tokenizer bounds it
         queued = CALL.setdefault("tokenized_made", {})
@@ -2273,11 +2318,18 @@ def script_readings(word, script, sub, base, level, first=False):
             if queued.get((text, base), MAX_NESTING + 1) > level and PS_TOKENIZED.search(text):
                 queued[(text, base)] = level
                 CALL.setdefault("tokenized", []).append((text, base, level))
+    if word != "cmd":  # read again at the end as its shell reads it (see faithful); never cmd text
+        queued = CALL.setdefault("faithful_made", {})
+        for _, _, text in candidates:
+            if (FAITHFUL_PS if sub else FAITHFUL_BASH).search(text) \
+                    and queued.get((text, base, sub), MAX_NESTING + 1) > level:
+                queued[(text, base, sub)] = level
+                CALL.setdefault("faithful", []).append((text, base, level, sub))
     for i, (kind, read, text) in enumerate(candidates):
         key, kept = (kind, read, base, sub), first and i == 0  # kept: the reading earlier versions made
         if (made_first if kept else made).get(key, MAX_NESTING + 1) <= level:
             continue  # made already, and reaching at least as deep
-        if not kept and CALL.get("resplit", 0) + len(text) > MAX_RESPLIT:
+        if not kept and CALL.get(spent, 0) + len(text) > MAX_RESPLIT:
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
             continue
         commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
@@ -2285,7 +2337,7 @@ def script_readings(word, script, sub, base, level, first=False):
         if kept:
             made_first[key] = level
         if kept or commands not in read_here:
-            CALL["resplit"] = CALL.get("resplit", 0) + len(text)
+            CALL[spent] = CALL.get(spent, 0) + len(text)
             out.append((commands, kept))
         read_here.append(commands)
     return out
@@ -2482,23 +2534,41 @@ def run(commands, cwd, base, level, ps, first=False):
             base = where if how else base
 
 
-def run_later(cwd):
+def run_later(cwd, faithful_too=False):
     """Read the scripts run() left for the end of the call: each as the program that runs it
     reads it (cmd, powershell or pwsh: in PowerShell syntax), in the directory it was left with,
     one level deeper. A script read here may leave another: it is read too. Those of
     CALL["later"] are read first, then those of CALL["last"] (the line as Git Bash hands it
-    over), each taken only while CALL["later"] is empty, and last those of CALL["tokenized"]
+    over), each taken only while CALL["later"] is empty, then those of CALL["tokenized"]
     (PowerShell text read as its tokenizer bounds it, see ps_tokenized), each taken only while
-    the other two are empty: every reading earlier versions made, and its budget, comes first."""
+    the other two are empty, and last those of CALL["faithful"] (text read as its shell reads
+    it, see faithful), each taken only while the other three are empty and only when
+    faithful_too (main asks for them once the tokenizer reading of the command is made):
+    every reading earlier versions made, and its budget, comes first."""
     later, last = CALL.setdefault("later", []), CALL.setdefault("last", [])
-    tokenized = CALL.setdefault("tokenized", [])
-    while later or last or tokenized:
-        if not (later or last):
-            text, base, level = tokenized.pop(0)
-            if CALL.get("tokenized_chars", 0) + len(text) > MAX_TOKENIZED:
+    tokenized, waiting = CALL.setdefault("tokenized", []), CALL.setdefault("faithful", [])
+    while later or last or tokenized or (waiting and faithful_too):
+        if not (later or last or tokenized):
+            text, base, level, ps = waiting.pop(0)
+            CALL["faithful_phase"] = True
+            spent = CALL.get("faithful_chars", 0) + len(text)
+            if spent > MAX_FAITHFUL:
                 CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
                 continue
-            CALL["tokenized_chars"] = CALL.get("tokenized_chars", 0) + len(text)
+            CALL["faithful_chars"] = spent
+            # the readings made already: the reading of every version, and the tokenizer reading
+            known = [split(drop_heredocs(text, ps), ps)] + \
+                ([split(text, True, tokenizer=True)] if ps and PS_TOKENIZED.search(text) else [])
+            for commands in faithful(text, ps, known):
+                run(commands, cwd, base, level + 1, ps)
+            continue
+        if not (later or last):
+            text, base, level = tokenized.pop(0)
+            spent = "faithful_tokenized" if CALL.get("faithful_phase") else "tokenized_chars"  # see script_readings
+            if CALL.get(spent, 0) + len(text) > MAX_TOKENIZED:
+                CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                continue
+            CALL[spent] = CALL.get(spent, 0) + len(text)
             commands = ps_tokenized(text)
             if commands != split(text, True):  # the same commands: read already
                 run(commands, cwd, base, level + 1, True)
@@ -2536,6 +2606,14 @@ def main():
             if again is not None and again != commands:
                 run(again, cwd, cwd, 0, True)
                 run_later(cwd)
+            # the scripts left to read as their shell reads them, and then the command itself,
+            # after every other reading: they can only add a denial (see faithful). The command
+            # is not counted either.
+            CALL["faithful_phase"] = True
+            run_later(cwd, True)
+            for read in faithful(command, ps, [commands] + ([again] if again is not None else [])):
+                run(read, cwd, cwd, 0, ps)
+                run_later(cwd, True)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
 

@@ -327,6 +327,18 @@ How the guard reads a command, for every rule:
   statement of its own (a line `'@'`), an expression that starts a pipeline (`1 | ...`)
   and the `}` that ends a script block are read as commands named by their text, in both
   readings; no rule looks at such a name.
+- **Text read as its shell reads it.** After every other reading of the call, the
+  tokenizer reading included, a text is read once more as its shell reads it, and the
+  rules are applied to that reading too: it can only add a denial or a question. Bash text
+  (the command of the Bash tool and every script handed to a shell or `eval`) is read with
+  the escapes bash reads inside double quotes: a backslash before `"`, `\`, `$` or a
+  backtick goes and the character stays, and a backslash before a line end goes with it
+  (Git Bash 5.2.37 removes a CR LF so too). So `bash -c "git push \"--force\" origin main"`,
+  `eval "git reset \"--hard\""` and `bash -c "bash -c \"git push --force\""` are read as
+  the commands bash runs. cmd's script is never read so. The scripts read so (not the
+  command itself) are counted against a budget of their own of 300 000 characters, and the
+  scripts those readings hand on against budgets of their own of the same size; past them
+  rule 8 asks.
 - **PowerShell words split or hidden.** PowerShell ends a quoted string where its quote
   closes, so a parameter glued to it is a word of its own: `Remove-Item 'C:\'-Recurse -Force`
   hands `Remove-Item` the path `C:\` and `-Recurse`, while the guard reads one word
@@ -459,9 +471,6 @@ How the guard reads a command, for every rule:
     `cmd /c call rd /s /q C:\`); and PowerShell's default parameter values
     (`$PSDefaultParameterValues["Remove-Item:Recurse"]=$true; Remove-Item C:\ -Force`, a
     deletion the guard reads as not recursive).
-- **A script quoted twice is not read.** `bash -c "bash -c \"git push --force\""`: the
-  guard keeps the backslashes of `\"` inside double quotes, so the inner script is not
-  split into words. Nesting with the other kind of quote (`bash -c "bash -c '...'"`) is.
 - **A backtick escape inside PowerShell double quotes.** PowerShell drops a backtick
   before an ordinary character inside double quotes; the guard keeps it, so a word spelled
   with one is read with the backtick: ``git push "--for`ce" origin main`` and
@@ -518,9 +527,10 @@ How the guard reads a command, for every rule:
     there; that case has not been run.
 - **Line continuation.** A backslash at the end of a line joins it to the next one, in the
   middle of a word too (`git pu\` / `sh --force` is denied). Inside double quotes the
-  guard keeps the two characters in the word, where bash removes them: `git push "--for\`
-  / `ce"` is allowed. With the PowerShell tool the continuation is the backtick, and the
-  guard takes it as the end of the word.
+  reading of earlier versions keeps the two characters in the word; the reading of Bash
+  text as bash reads it (see "Text read as its shell reads it") removes
+  them, so `git push "--for\` / `ce"` is denied. With the PowerShell tool the continuation
+  is the backtick, and the guard takes it as the end of the word.
 - **The command line of PowerShell.** `-co` is read as an abbreviation of `-Command`, as
   Windows PowerShell 5.1.26100 takes it. For `pwsh`, an option that is not in the guard's
   list and takes a value hides the command that follows it: the value is read as the
@@ -701,11 +711,11 @@ Merges and approvals that rule 9 lets through:
   `!(...)`), turned on with `shopt -s extglob` or `bash -O extglob`: only `*`, `?` and
   `[...]` are read as patterns, so
   `bash -O extglob -c 'gh api -X PUT repos/o/r/pulls/1/@(merge)'` passes.
-- An endpoint in a script handed on inside double quotes with `\"` around it: the guard
-  keeps the backslashes (see **A script quoted twice is not read** above), so the word
-  holds a quote character and is not read as the path of an act. With the Bash tool,
-  `bash -c "gh api -X PUT \"repos/o/r/pulls/1/merge\""` and
-  `powershell -c "bash -c 'gh api -X PUT \"repos/o/r/pulls/1/m?rge\"'"` pass.
+- An endpoint in a script handed on inside double quotes with `\"` around it, with the
+  PowerShell tool: PowerShell does not read `\"` as an escape, and the guard does not
+  follow how the script then reaches bash, so
+  `bash -c "gh api -X PUT \"repos/o/r/pulls/1/merge\""` passes there. With the Bash tool
+  it is asked: Bash text is also read as bash unescapes double quotes.
 - An interpreter that makes the HTTP call itself (`python`, `node`, and any other
   program): only `gh`, `glab` and the downloaders of rule 6 are read.
 - Other forge tools (`hub`, `tea`, `az repos`).
@@ -906,8 +916,9 @@ Denials removed on purpose so far:
 - **A backslash and a newline inside a path.** The previous version did not join a line
   that ends in a backslash to the next one in the middle of a word, so `rm -rf /\` /
   `tmp/x` and `rm -rf /tmp/x\` / `/y` were denied. The guard now joins the two lines as
-  bash does, reads `/tmp/x` and `/tmp/x/y`, and allows them. Inside double quotes it still
-  keeps the two characters in the word (see "Line continuation").
+  bash does, reads `/tmp/x` and `/tmp/x/y`, and allows them. Inside double quotes the
+  reading of earlier versions still keeps the two characters in the word, and a reading of
+  its own removes them (see "Line continuation").
 
 Differential runs recorded:
 
