@@ -820,7 +820,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     literal group among the words of a command (see literal), ('--hard'), @('a','b'),
     $('--force'), ('--ha'+'rd') or (('x')), is read as its values, each a word of its own
     (a word glued before it ends there; x@ stays a word; glued after x$ its value is part of
-    the word); a NUL ends the word; and in Windows
+    the word), and after & or . it names the command; a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
@@ -934,6 +934,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
 
     unclosed = set()  # here-string quotes known to have no closing marker
     begun = False  # the word was begun by the quote that is open (see shell)
+    called = -1  # the index after & and its blanks: a literal group there names the command
     # every word of the command so far may be the target of an assignment (see shell)
     targets = True
     groups = {}  # the index of the ( of a group: its end and values, or None (see literal)
@@ -1284,9 +1285,9 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         elif c == "|":
             flush("|")
         elif versioned and c == "(" and not redir and glue is None \
-                and (toks or cur not in (None, "$", "@")) \
+                and (toks or cur not in (None, "$", "@") or called == i - len(cur or "")) \
                 and (group := literal(i, "$" if (cur or "").endswith("$") else "@" if cur == "@" else "(")) is not None:
-            # a literal group among the words of a command: its values are
+            # a literal group among the words of a command, or named by & or .: its values are
             # words of their own; glued to a word by $, x$('a'), its value is part of the word
             if cur and cur.endswith("$") and cur != "$":
                 cur = cur[:-1] + as_text(group[1])
@@ -1294,6 +1295,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 words = [group[1]] if isinstance(group[1], str) else [as_text(v) for v in group[1]]
                 cur = None if cur in ("$", "@") else cur
                 end()
+                if toks == ["."] and words:  # . ('git') runs git, as & ('git') does
+                    toks[0] = words.pop(0)
                 for word in words:
                     cur = word
                     end()
@@ -1307,6 +1310,10 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             leave()
         elif c in ";\n&":
             flush(";")
+            if versioned and c == "&":
+                called = i + 1
+                while cmd[called:called + 1] in (" ", "\t"):
+                    called += 1
         elif c in "<>":
             if cur is not None and not (cur.isdigit() or cur == "&"):
                 end()

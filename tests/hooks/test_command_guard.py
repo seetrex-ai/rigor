@@ -3733,6 +3733,21 @@ class FaithfulReading(Guard):
         self.allow("git commit -m @(\n'fix: x'\n)", "Remove-Item -Recurse -Force @(\n  'build'\n  'dist'\n)",
                    "git log ([string]'--oneline')", tool="PowerShell")
 
+    def test_literal_group_named_by_the_call_operator(self):
+        # & and . run the command a literal group names (measured on pwsh 7.7.1 and 5.1.26100)
+        for c in ("& ('git') push -f origin main", "& ('gi'+'t') push -f origin main", ". ('git') push -f origin main",
+                  "&('git') push -f origin main", "& @('git') push -f origin main", "& $('git') push -f origin main",
+                  "& ( 'git' )push -f origin main", "$x = & ('git') push -f origin main",
+                  "if ($a) { & ('git') push -f origin main }"):
+            self.deny(3, c, "iex " + self.quoted(c), tool="PowerShell")
+        self.ask_forge(GH_MERGE, "& ('gh') pr merge 1", ". ('gh') pr merge 1", tool="PowerShell")
+        self.ask("& ('git') reset --hard", tool="PowerShell")
+        self.allow("& ('git') status", ". ('./build.ps1')", tool="PowerShell")
+        # without & or . a group cannot name a command (a parse error): read as before
+        for shell in ("pwsh", "powershell"):
+            self.assertEqual(command_guard.split("('git') push -f", shell=shell),
+                             command_guard.split("('git') push -f", True, True))
+
 
 
 class DenialLog(unittest.TestCase):

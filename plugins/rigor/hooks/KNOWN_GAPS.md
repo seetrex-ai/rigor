@@ -372,7 +372,8 @@ How the guard reads a command, for every rule:
   `git reset ('--ha'+'rd')`, `git push @(\n'--force'\n) origin main`,
   `git push ([string]'--force') origin main` and `Remove-Item -Recurse -Force @('build','.git')`
   are read as the commands PowerShell runs. Glued after a word and a `$`, its value is part
-  of the word (`x$('--force')` is the one word `x--force`). Groups nested more than 32 deep
+  of the word (`x$('--force')` is the one word `x--force`); named by `&` or `.`, it is the
+  command (`& ('git') push -f origin main`). Groups nested more than 32 deep
   (`MAX_GROUPS`) are not read, and rule 8 asks. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
