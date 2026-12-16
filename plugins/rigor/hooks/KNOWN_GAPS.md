@@ -348,8 +348,14 @@ How the guard reads a command, for every rule:
   program drops the quote (`'--for"ce'` reaches `git` as `--force`; `""` inside double
   quotes too). A word that begins with a quote ends where that quote closes, as PowerShell
   ends it: `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse`
-  (a quote inside a word does not end it: `build'x'-y` is one word). cmd's script is never
-  read so. The scripts read so (not the
+  (a quote inside a word does not end it: `build'x'-y` is one word). An assignment whose
+  target is words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`,
+  `$env:X`), with `=`, `+=`, `-=`, `*=`, `/=`, `%=` or `??=`, ends there, and its right side is
+  read as a command: `$x = git push -f origin main` is denied (`??=` is read in both
+  versions, though 5.1 does not parse it). A target that begins otherwise, such as one with
+  an attribute (`[ValidateNotNull()]$x = ...`, read as one word that does not begin so) or
+  a target in parentheses, is not recognised, and the right side is read as before. cmd's
+  script is never read so. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
   rule 8 asks.
@@ -824,8 +830,10 @@ Smaller ones, from the same caution:
   parameter the guard does not know, or an abbreviation that could be two (`-p`), leaves it
   unsure too. `cd -`, a bare `cd`, `pushd -n` and a change of directory inside a script
   block (`& { Set-Location .. }`, `ForEach-Object { ... }`), which persists in PowerShell,
-  are not followed. Nor, outside the arguments of a command, are a change of directory
-  behind a dot or an assignment (`. cd ..`, `$null = cd ..`), the functions `cd..` and `cd\`
+  are not followed. A change of directory on the right side of an assignment (`$null = cd
+  ..`) is followed by the reading of PowerShell text as PowerShell reads it (see "Text read
+  as its shell reads it"). Nor, outside the arguments of a command, are a change of directory
+  behind a dot (`. cd ..`), the functions `cd..` and `cd\`
   of PowerShell, which move to the parent and to the root, one given its path by the
   pipeline (`'..' | Set-Location`), a path with its provider prefix
   (`Set-Location FileSystem::C:\Windows`), and a `Push-Location` or `pushd` without a path

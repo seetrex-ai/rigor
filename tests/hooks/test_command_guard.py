@@ -3535,6 +3535,12 @@ class FaithfulReading(Guard):
         ("git push \u2018a\u2019\u201cb\u201dc", ["a", "b", "c"], ["a", "b", "c"]),
         ("git push 'a'-b", ["a", "-b"], ["a", "-b"]),
         ("git push a'b'-c", ["ab-c"], ["ab-c"]),
+        ("$x = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
+        ("$x=git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
+        ("[string] $x = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
+        ("$env:X = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
+        ("$x, $y = git push -f origin main", ["-f", "origin", "main"], ["-f", "origin", "main"]),
+        ("$x ??= git push -f", ["-f"], None),  # a parse error in 5.1
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3564,6 +3570,44 @@ class FaithfulReading(Guard):
         self.allow("Remove-Item -Recurse -Force build'x'-y", "Remove-Item 'build'-Recurse -Force",
                    "Get-Content 'README.md'-Raw", "git commit -m 'fix: x'", "Write-Output 'a'.Length",
                    tool="PowerShell")
+    # the forms of an assignment whose right side PowerShell runs as a command (measured on pwsh
+    # 7.7.1 and 5.1.26100; ??= is pwsh 7 only, a parse error in 5.1, and read in both)
+    F = ("$x = {}", "$x={}", "$x += {}", "[string]$x = {}", "[string] $x = {}", "$x, $y = {}", "$a[0] = {}",
+         "$o.y = {}", "${{x}} = {}", "$global:x = {}", "$x = $y = {}", "$env:X = {}", "$x ??= {}", "$x -= {}",
+         "if ($x = {}) {{ 1 }}")
+
+    def test_right_side_of_an_assignment_deny(self):
+        for form in self.F:
+            for c, rule in ((form.format("git push -f origin main"), 3),
+                            (form.format("Remove-Item -Recurse -Force C:\\"), 5)):
+                self.deny(rule, c, "iex " + self.quoted(c), "pwsh -c " + self.quoted(c), tool="PowerShell")
+                self.deny(rule, f"pwsh -c '{c}'", f"powershell -c '{c}'")
+        # a change of directory on the right side is followed
+        self.deny(5, "$null = cd ..; Remove-Item -Recurse -Force proj", "$r = Set-Location ..; Remove-Item -Recurse -Force proj",
+                  tool="PowerShell")
+
+    def test_right_side_of_an_assignment_ask(self):
+        for form in self.F:
+            self.ask_forge(GH_MERGE, form.format("gh pr merge 1"), tool="PowerShell")
+            self.ask(form.format("git reset --hard"), tool="PowerShell")
+
+    def test_right_side_of_an_assignment_in_ordinary_commands(self):
+        self.allow("$b = git rev-parse HEAD; git push origin $b", "$x = 'git push -f'", "$h = @{a = 1}",
+                   "$x -f 'a=b'", "$x = git status", "for ($i = 0; $i -lt 3; $i++) { git status }",
+                   "git commit -m a=b", "git -c core.editor=true commit", "$env:PATH += ';C:\\tools'",
+                   "Remove-Item -Recurse -Force build; $n = 0", tool="PowerShell")
+
+    def test_intent_the_right_side_of_an_assignment_is_a_command(self):
+        # Decision: after words that may all be the target of an assignment, the assignment
+        # operator ends the command, and what follows is a command of its own
+        for shell in ("pwsh", "powershell"):
+            self.assertEqual(command_guard.split("$x += git push -f", shell=shell),
+                             [(";", ["$x"], [], 0), (";", ["git", "push", "-f"], [], 0)])
+            self.assertEqual(command_guard.split("[int] $x, $y=git push", shell=shell)[-1][1], ["git", "push"])
+            # = after a word that is no target is part of the word
+            self.assertEqual(command_guard.split("git commit -m a=b", shell=shell),
+                             [(";", ["git", "commit", "-m", "a=b"], [], 0)])
+            self.assertEqual(command_guard.split("x $a = git", shell=shell), [(";", ["x", "$a", "=", "git"], [], 0)])
 
 
 class DenialLog(unittest.TestCase):

@@ -807,7 +807,9 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     (Windows PowerShell 5.1), with ps and tokenizer: a backtick, outside quotes and inside
     double quotes, gives the character PS_ESCAPES says (`u{hex} in pwsh 7 only); a quote
     doubled inside quotes of its kind is one quote; a word that begins with a quote ends
-    where that quote closes ('C:\\'-Recurse is C:\\ and -Recurse); a NUL ends the word; and in Windows
+    where that quote closes ('C:\\'-Recurse is C:\\ and -Recurse); an = (or +=, -=, *=, /=, %=,
+    ??=) after words that may all be the target of an assignment ($x, [int]$x, $a, $b) ends
+    the command, and the right side is a command of its own; a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
@@ -921,6 +923,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
 
     unclosed = set()  # here-string quotes known to have no closing marker
     begun = False  # the word was begun by the quote that is open (see shell)
+    # every word of the command so far may be the target of an assignment (see shell)
+    targets = True
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
     # dropped), or None.
@@ -937,8 +941,23 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             return ("\\U%08x" % int(m.group(1), 16)).encode("ascii").decode("unicode_escape"), m.end() - 1
         return ("\x1b" if seven and c == "e" else PS_ESCAPES.get(c, c)), at + 1
 
+    def assigned():
+        """Whether the = at i is the operator of an assignment: every word of the command so
+        far, and the word being read without the operator that ends it, may be its target.
+        That word is then read without the operator."""
+        nonlocal cur
+        word = cur or ""
+        for operator in ("??", "+", "-", "*", "/", "%"):
+            if word.endswith(operator):
+                word = word[:-len(operator)]
+                break
+        if not (targets and (toks or word) and (word in ("", ",") or word.startswith(("$", "[")))):
+            return False
+        cur = word or None
+        return True
+
     def end():
-        nonlocal cur, redir, glue, toks, ins, sep
+        nonlocal cur, redir, glue, toks, ins, sep, targets
         if versioned and cur:
             cur = cur.partition("\x00")[0]  # a NUL ends the word a program is handed
             if not seven and '"' in cur:
@@ -952,41 +971,43 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 glue[-1] += cur
         elif cur is not None and redir != ">":
             if cur == "{" and toks and not redir:  # a block starts a new command: f() { ...; }
-                toks, ins, sep = [], [], ";"
+                toks, ins, sep, targets = [], [], ";", True
             if not (toks or ins):
                 out.append((sep, toks, ins, len(stack)))
             (ins if redir else toks).append(cur)
+            if not redir and cur != "{":
+                targets = targets and (cur == "," or cur.startswith(("$", "[")))
         if cur is not None:
             cur, redir, glue = None, "", None
 
     def flush(following):
-        nonlocal toks, ins, sep, redir
+        nonlocal toks, ins, sep, redir, targets
         end()
         redir = ""
         if toks or ins:
-            toks, ins, sep = [], [], following
+            toks, ins, sep, targets = [], [], following, True
         elif following == "|":
             sep = following
 
     def enter(kind, mark):
-        nonlocal toks, ins, sep
+        nonlocal toks, ins, sep, targets
         target = None  # where the token that holds this substitution goes: see glue
         if kind == "$(":
             target = glue if glue is not None else [] if redir == ">" else ins if redir else toks
         end()
         if toks or ins:  # substitution in the middle of a command, which resumes afterwards
-            stack.append((mark, sep, toks, ins, target, len(out)))
-            toks, ins, sep = [], [], kind
+            stack.append((mark, sep, toks, ins, target, len(out), targets))
+            toks, ins, sep, targets = [], [], kind, True
         else:
-            stack.append((mark, None, None, None, target, len(out)))
+            stack.append((mark, None, None, None, target, len(out), True))
 
     def leave():
-        nonlocal toks, ins, sep, cur, glue
+        nonlocal toks, ins, sep, cur, glue, targets
         flush(";")
         if stack:
-            _, outer_sep, outer_toks, outer_ins, target, first = stack.pop()
+            _, outer_sep, outer_toks, outer_ins, target, first, outer_targets = stack.pop()
             if outer_toks is not None:
-                sep, toks, ins = outer_sep, outer_toks, outer_ins
+                sep, toks, ins, targets = outer_sep, outer_toks, outer_ins, outer_targets
             else:
                 sep = ";"
             if target is not None:
@@ -1078,6 +1099,8 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             else:
                 cur = (cur or "") + "$"
                 enter("$(", "`")
+        elif versioned and c == "=" and not redir and glue is None and assigned():
+            flush(";")  # the right side of an assignment: a command of its own
         elif c in " \t\r":
             end()
         elif c == "#" and cur is None:
