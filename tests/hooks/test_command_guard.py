@@ -3629,8 +3629,9 @@ class FaithfulReading(Guard):
     # 7.7.1 and 5.1.26100; ??= is pwsh 7 only, a parse error in 5.1, and read in both)
     F = ("$x = {}", "$x={}", "$x += {}", "[string]$x = {}", "[string] $x = {}", "$x, $y = {}", "$a[0] = {}",
          "$o.y = {}", "${{x}} = {}", "$global:x = {}", "$x = $y = {}", "$env:X = {}", "$x ??= {}", "$x -= {}",
-         "if ($x = {}) {{ 1 }}", "$a[$i + 1] = {}",
-         "$x[ 0 ] = {}", "$x.Items[$i - 1] = {}", "$h[ $k ] += {}")
+         "if ($x = {}) {{ 1 }}", "$x *= {}", "$x /= {}", "$x %= {}", "$x , $y = {}", "$a[$i + 1] = {}",
+         "$x[ 0 ] = {}", "$x.Items[$i - 1] = {}", "$h[ $k ] += {}", "Invoke-Command {{ $x = {} }}",
+         "if ($a) {{ $b = {} }}")
 
     def test_right_side_of_an_assignment_deny(self):
         for form in self.F:
@@ -3785,6 +3786,11 @@ class FaithfulReading(Guard):
         self.ask_forge(GH_MERGE, 'gh pr @"\nm`erge\n"@ 1', tool="PowerShell")  # 5.1 only
         self.allow('git commit -m @"\nfix: `"x`"\n"@', tool="PowerShell")
 
+    def test_assignment_controls(self):
+        # what is no assignment stays a word (measured: Write-Output prints =, git, push, -f)
+        self.allow("Write-Output ($x) = git push -f origin main", "Write-Output ('a') = git push -f origin main",
+                   "Write-Output (1) = git push -f origin main", "git push x$('--force') origin main",
+                   tool="PowerShell")
 
 
 class DenialLog(unittest.TestCase):
