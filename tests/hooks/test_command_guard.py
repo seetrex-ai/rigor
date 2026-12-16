@@ -3455,6 +3455,21 @@ class FaithfulReading(Guard):
             # the command itself is read so whatever the budget
             rc, out = self.call_entry('git push "--for\\\nce" ' + "a" * 200)
             self.assertIn("rule 3", out)
+
+    def test_the_readings_after_the_faithful_one_have_budgets_of_their_own(self):
+        # what the faithful readings hand on is counted apart: the budgets of the readings
+        # made before them are spent as they are without the faithful readings
+        from unittest import mock
+        command = 'bash -c "echo \\"x\\" && pwsh -c \\"Write-Output \u2018a\u2019\\""'
+        keys = ("resplit", "tokenized_chars", "faithful_resplit", "faithful_tokenized")
+        with mock.patch.object(command_guard, "faithful", return_value=[]):
+            self.call_entry(command)
+            before = {key: command_guard.CALL.get(key, 0) for key in keys}
+        self.call_entry(command)
+        after = {key: command_guard.CALL.get(key, 0) for key in keys}
+        self.assertEqual((after["resplit"], after["tokenized_chars"]), (before["resplit"], before["tokenized_chars"]))
+        self.assertTrue(before["resplit"] and before["tokenized_chars"])
+        self.assertTrue(after["faithful_resplit"] and after["faithful_tokenized"])
     H = ('git push "--for`ce" origin main', 'git push "--fo`u{72}ce" origin main', 'git push --`u{66}orce origin main',
          'git push "--force`0x" origin main', 'git push --force`0x origin main', "git push origin main '--for\"ce'",
          'git push origin main "--for`"ce"', 'git push origin main "--for""ce"')
@@ -3485,6 +3500,9 @@ class FaithfulReading(Guard):
         self.ask('git reset "--har`d"', "git reset --har`d", tool="PowerShell")
 
     def test_powershell_escapes_in_ordinary_commands(self):
+        # a NUL ends the word a program is handed: the word before it stays (the only mark of
+        # the faithful reading in this text)
+        self.deny(3, "git push --force\x00x origin main", "git push origin main --force\x00", tool="PowerShell")
         self.allow('git commit -m "line`nnext"', 'Write-Output "a`tb `"q`" `$HOME"', "Write-Output '--for\"ce'",
                    'git log --format="%h`t%s"', 'git commit -m "it""s done"', "git commit -m 'it''s done'",
                    'Remove-Item -Recurse -Force "build`0x"', tool="PowerShell")
@@ -3583,6 +3601,7 @@ class FaithfulReading(Guard):
         ("git push (@('--for')+'ce') x", ["--for", "ce", "x"], ["--for", "ce", "x"]),
         ("git push ($('a';'b')+'c') x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
         ("git push (@('a','b')+@('c')) x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
+        ("git push (@('x')+@('--force','y'))", ["x", "--force", "y"], ["x", "--force", "y"]),
         ("git push ('a'+('b','c')) x", ["ab c", "x"], ["ab c", "x"]),
         ("git push ('a','b'+'c') x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
         ("git push ('--force' # c\n) x", ["--force", "x"], ["--force", "x"]),
@@ -3862,6 +3881,26 @@ class FaithfulReading(Guard):
                    "/usr/bin/git push '--force','x' origin main", "git.exe push '--force','x' origin main",
                    "Remove-Item -Recurse -Force 'build','dist'", "Write-Output 'a','b'", "$x , $y = 1, 2",
                    "git log --format=%h,%s", tool="PowerShell")
+
+    def test_powershell_handed_on_by_cmd(self):
+        # cmd has no groups: it hands powershell and pwsh a group as written, which they read
+        # as a group (measured: git gets --force); the guard reads cmd's text so too
+        for c in ("cmd /c \"powershell -c git push @('--force') origin main\"",
+                  "cmd /c \"pwsh -c git push ('--force') origin main\"",
+                  "cmd /c \"echo x & pwsh.exe -c git push ('--fo'+'rce') origin main\"",
+                  "cmd /c \"@(pwsh -c git push $('--force') origin main)\""):
+            self.deny(3, c, tool="PowerShell")
+            self.deny(3, c)
+        self.deny(5, "cmd /c powershell -c Remove-Item -Recurse -Force ('C:\\')", tool="PowerShell")
+        self.deny(5, "cmd /c \"powershell -c Remove-Item -Recurse -Force ('C:\\')\"")
+        self.ask("cmd /c \"pwsh -c git reset ('--hard')\"", tool="PowerShell")
+        self.allow("cmd /c \"pwsh -c git push origin main\"", "cmd /c \"pwsh -c Write-Output ('a')\"",
+                   "cmd /c \"echo ^(powershell^)\"", tool="PowerShell")
+        read = command_guard.cmd_programs
+        self.assertEqual(read("echo a ^& pwsh -c x & powershell -c \"a & b\" ('c') | more"),
+                         [(";", ["powershell", "-c", "a & b", "('c')"], [], 0)])
+        self.assertEqual(command_guard.windows_words('a "b c"d \\"e \\\\"f g" "" h""i'),
+                         ["a", "b cd", '"e', "\\f g", "", "hi"])
 
     def test_here_string_in_a_literal_group(self):
         # a here-string inside a literal group is read as a string (measured on pwsh 7.7.1 and
