@@ -3593,6 +3593,9 @@ class FaithfulReading(Guard):
         ('git push @"\nm`erge\n"@ x', ["m\x1brge", "x"], ["merge", "x"]),
         ('git push @"\n--fo`u{72}ce\n"@ x', ["--force", "x"], ["--fou{72}ce", "x"]),
         ('git push @"\n--for``ce\n"@ x', ["--for`ce", "x"], ["--for`ce", "x"]),
+        # a word begun by a quote and glued to a comma goes on (pwsh 7 hands its source text)
+        ("git push '--force','x' y", None, ["--force,x", "y"]),
+        ("git push '--force',x y", None, ["--force,x", "y"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3767,6 +3770,13 @@ class FaithfulReading(Guard):
         # a program named with .exe that no other list holds
         self.assertEqual(command_guard.split("rm.exe -rf '\"/\"'", shell="powershell")[0][1], ["rm.exe", "-rf", "/"])
         self.deny(5, "rm.exe -rf '\"/\"'", tool="PowerShell")
+
+    def test_word_begun_by_a_quote_and_glued_to_a_comma(self):
+        # '--force','x' is one word to a program (5.1: --force,x); with a blank after the comma
+        # 5.1 hands --force and x apart (measured)
+        self.allow("git push '--force','x' origin main", "git push \"--force\",'x' origin main",
+                   "git push '--force',x origin main", tool="PowerShell")
+        self.deny(3, "git push '--force', 'x' origin main", "git push '--force' ,'x' origin main", tool="PowerShell")
 
     def test_here_string_escapes(self):
         # the body of a @" here-string reads its backtick escapes as a double-quoted string does

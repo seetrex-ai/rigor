@@ -355,7 +355,9 @@ How the guard reads a command, for every rule:
   and so does `env git push origin main '--for"ce'`; `""` inside double quotes too). A word
   that begins with a quote ends where that quote closes, as PowerShell ends it:
   `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse` (a quote
-  inside a word does not end it: `build'x'-y` is one word). An assignment whose target is
+  inside a word does not end it: `build'x'-y` is one word), unless a comma and a word
+  follow the quote: `'--force','x'` is one word to a program (`--force,x` in 5.1; with a
+  blank after the comma, 5.1 hands `--force` and `x` apart). An assignment whose target is
   words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`, `$a[$i + 1]`,
   `$env:X`), with `=`, `+=`, `-=`, `*=`, `/=`, `%=` or `??=`, ends there, and its right side is
   read as a command: `$x = git push -f origin main` is denied (`??=` is read in both
@@ -383,9 +385,11 @@ How the guard reads a command, for every rule:
   command words the guard does not read: an operator other than `+` and `,`
   (``git reset ("--{0}" -f 'hard')``), a variable, a number or a command inside it, or a
   cast to a type the guard does not name (`[System.Collections.Generic.List[string]]`).
-  Nor does it read a comma list without parentheses given to a native program, which pwsh 7
-  hands on as one word and 5.1 as `a,b` (`git push '--force','x'`). Such forms pass every
-  rule (for the targets of a deletion, see below). Rule 9
+  Such forms pass every rule. A comma list without parentheses is read as one word: right
+  for a native program, which pwsh 7 hands it as one word and 5.1 as `a,b`
+  (`git push '--force','x'` pushes nothing with `--force`), but a cmdlet gets an array:
+  `Remove-Item -Recurse -Force 'build','.git'` deletes `.git` and passes rule 5 (see the
+  targets of a deletion, below). Rule 9
   reads such an expression in a `gh api` or `glab api` call only as a sign that the call
   may hold any option, which makes the query of a GraphQL call unreadable (see "Merging or
   approving a pull request is asked, not denied").
@@ -634,7 +638,8 @@ Bash:
 
 PowerShell:
 
-- `Remove-Item -Recurse -Force build,.git`: comma lists of targets.
+- `Remove-Item -Recurse -Force build,.git`, `Remove-Item -Recurse -Force 'build','.git'`:
+  comma lists of targets.
 - `Remove-Item -Recurse -Force (Get-Location)`: a target in a group that is not literal
   (`('.git')` and `@('.git')` are read; see "Text read as its shell reads it").
 - `Remove-Item -Recurse -Force -LiteralPath:<abs>`: a value glued to its parameter.

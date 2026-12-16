@@ -816,7 +816,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     double quotes, and in the body of a @" here-string, gives the character PS_ESCAPES says
     (`u{hex} in pwsh 7 only); a quote doubled inside quotes of its kind is one quote; a word
     that begins with a quote ends where that quote closes ('C:\\'-Recurse is C:\\ and
-    -Recurse); an = (or +=, -=,
+    -Recurse), unless a comma and a word follow it ('a','b' is one word); an = (or +=, -=,
     *=, /=, %=, ??=) after words that may all be the target of an assignment ($x, [int]$x,
     $a, $b, $a[$i + 1]) ends the command, and the right side is a command of its own; a
     literal group among the words of a command (see literal), ('--hard'), @('a','b'),
@@ -1210,9 +1210,11 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 i += 1
             elif quoting.get(c, c) == quote:
                 quote = ""
-                if begun:  # the word ends with the string that began it
+                # the word ends with the string that began it, unless a comma and a word follow
+                # it: 'a','b' and 'a',b are one word (to a program; measured)
+                if begun and not (cmd[i + 1:i + 2] == "," and cmd[i + 2:i + 3] not in ("", " ", "\t", "\r", "\n")):
                     end()
-                    begun = False
+                begun = False
             elif versioned and quote == '"' and c == "`" and i + 1 < len(cmd):
                 text, i = escaped(i)
                 cur += text
