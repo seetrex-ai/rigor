@@ -308,6 +308,7 @@ PS_LOCATION = (("-path", True), ("-literalpath", True), ("-pspath", True), ("-lp
 PS_DASHES = "\u2013\u2014\u2015"
 CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 CMD_POWERSHELL = re.compile(r"(?i)p(?:owershell|wsh)")  # cmd text that may start powershell or pwsh
+CMD_GLUE = re.compile(r"[,;=(@]+")  # what ends a word for cmd, glued to the next: call,pwsh (@pwsh
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word ($x
 # included: the guard reads a variable as the same word in both)
@@ -2725,7 +2726,8 @@ def cmd_programs(text):
     git push @('--force'), reaches powershell as written. cmd ends a command at &, | and a
     line end outside double quotes, reads ^x as x outside them, and skips a @ or ( that
     begins a command; redirections are left in the words (an extra reading, which can only
-    add a denial). A line is read from every word that names powershell or pwsh, not only
+    add a denial). A line is read from every word that names powershell or pwsh, also after
+    cmd's delimiters , ; = or a ( or @ glued before it (call,pwsh, do (@pwsh), not only
     from its first: cmd's call, start, if, for ... do and cmd /c hand on the rest of the line
     as written (measured: git gets --force), and a word that is only printed (echo pwsh ...)
     is read too, an extra reading that can only add a denial. The text of a reading from a
@@ -2742,15 +2744,25 @@ def cmd_programs(text):
         if c == "" or c in "&|\n" and not quoted:
             words = windows_words("".join(line).lstrip(" \t@("))
             for i, word in enumerate(words):
-                if name(word) not in ("powershell", "pwsh"):
-                    continue
-                if i:  # a reading earlier versions did not make: counted, and bounded
-                    size = len(" ".join(words[i:])) + 1
+                glued = name(word) not in ("powershell", "pwsh")
+                if glued:
+                    # cmd's delimiters , ; = and a ( or @ that begins a command end a word
+                    # for cmd but not for windows_words: call,pwsh and do (@pwsh run pwsh
+                    # (measured). The pieces from the first that names it on are words.
+                    pieces = CMD_GLUE.split(word)
+                    k = next((k for k, p in enumerate(pieces) if name(p) in ("powershell", "pwsh")), None)
+                    if k is None:
+                        continue
+                    reading = [p for p in pieces[k:] if p] + words[i + 1:]
+                else:
+                    reading = words[i:]
+                if i or glued:  # a reading earlier versions did not make: counted, and bounded
+                    size = len(" ".join(reading)) + 1
                     if CALL.get(spent, 0) + size > MAX_RESPLIT:
                         CALL["unanalysed"] = TOO_MANY_SCRIPTS
                         break
                     CALL[spent] = CALL.get(spent, 0) + size
-                out.append((";", words[i:], [], 0))
+                out.append((";", reading, [], 0))
             if c == "":
                 return out
             line, quoted = [], False

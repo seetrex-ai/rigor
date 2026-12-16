@@ -3921,6 +3921,45 @@ class FaithfulReading(Guard):
         self.assertEqual(read("call pwsh -c x & if 1==1 powershell -c y"),
                          [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "y"], [], 0)])
 
+    def test_powershell_handed_on_by_cmd_after_glued_delimiters(self):
+        # cmd's delimiters , ; = (and a blank) after call, and a ( or @ that begins a command,
+        # end a word for cmd: call,pwsh and do @pwsh run pwsh (measured: git gets --force);
+        # the guard reads the line from the word glued to them. Inside a cmd group a
+        # PowerShell group closes cmd's group unless its ) is escaped (^)): the unescaped
+        # forms are refused by cmd (measured) and denied as an extra reading
+        force = "git push @('--force') origin main"
+        forms = ("call,{} -c git push --force origin main", "call,{} -c " + force, "call;{} -c " + force,
+                 "call={} -c " + force, "call\t{} -c " + force, "call ,;{} -c " + force,
+                 "if 1==1 ({} -c " + force + ")", "for %a in (1) do ({} -c " + force + ")",
+                 "for %a in (1) do @{} -c " + force, "for %a in (1) do (@{} -c git push --force origin main)",
+                 "if 1==1 ({} -c git push @('--force'^) origin main)",
+                 "for %a in (1) do (@{} -c git push @('--force'^) origin main)",
+                 "echo a&,;{} -c " + force)
+        for program in ("pwsh", "powershell"):
+            for f in forms:
+                c = 'cmd /c "%s"' % f.format(program)
+                self.deny(3, c, tool="PowerShell")
+                self.deny(3, c)
+        self.allow("cmd /c \"call,pwsh -c git push origin main\"", "cmd /c \"call;powershell -c git status\"",
+                   "cmd /c \"echo a,b;c\"", "cmd /c \"for %a in (1) do (@pwsh -c git status)\"",
+                   "cmd /c \"echo see(pwsh.md)\"", tool="PowerShell")
+        self.allow("cmd /c \"call,pwsh -c git push origin main\"", "cmd /c \"echo a,b;c\"")
+        read = command_guard.cmd_programs
+        self.assertEqual(read("call,;pwsh -c x & for %a in (1) do (@powershell -c y)"),
+                         [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "y)"], [], 0)])
+        self.assertEqual(read("echo a,b;c=d"), [])
+        self.assertEqual(read("call,pwsh; -c x"), [(";", ["pwsh", "-c", "x"], [], 0)])
+        # a reading from a glued word earlier versions did not make, the first of a line
+        # included: counted in the budget of the readings after cmd's prefixes
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        self.assertEqual(read(",pwsh a"), [(";", ["pwsh", "a"], [], 0)])
+        self.assertEqual(command_guard.CALL["resplit"], 7)
+        # a @ or ( that begins a line is skipped as before: its first word is not counted
+        command_guard.CALL.clear()
+        self.assertEqual(read("@(pwsh a"), [(";", ["pwsh", "a"], [], 0)])
+        self.assertNotIn("resplit", command_guard.CALL)
+
     def test_the_readings_after_cmd_prefixes_have_a_budget(self):
         # a line with many powershell or pwsh words is read from each within MAX_RESPLIT: past
         # it rule 8 asks (earlier versions allowed it), and the reading from the first word
