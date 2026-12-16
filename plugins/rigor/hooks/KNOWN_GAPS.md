@@ -398,7 +398,10 @@ How the guard reads a command, for every rule:
   written, and is denied), from every word of a line that names `powershell` or `pwsh`,
   since cmd's `call`, `start`, `if`, `for ... do` and `cmd /c` hand on the rest of the line
   as written (measured with `call`, `start /b`, `if`, `for ... do` and `cmd /c`: `git` gets
-  `--force`). A
+  `--force`), also a word glued after cmd's delimiters `,` `;` `=` or after a `(` or `@`
+  that begins a command, which end a word for cmd (`call,pwsh`, `call ,;pwsh`, `do @pwsh`,
+  `do (@pwsh`, `if 1==1 (pwsh`: measured with real cmd, `git` gets `--force`, inside a cmd
+  group when the `)` of a PowerShell group is escaped as `^)`). A
   literal group among the words of a command, in `( )`, `@( )` or `$( )`, gives the command
   its values, each a word of its own: strings (a double-quoted one without `$`) and literal
   groups, each maybe behind a cast (`[string]` joins an array with spaces) or a unary comma,
@@ -987,6 +990,12 @@ Smaller ones, from the same caution:
 - In cmd text, a line is read from every word that names `powershell` or `pwsh`, also one
   that cmd only prints or passes as an argument: `cmd /c "echo pwsh -c git push ('--force')
   origin main"` is denied by rule 3, where `echo` prints the line and nothing is pushed.
+  So is a word glued after `,` `;` `=` `(` or `@` that cmd does not run as a command, and
+  a line cmd or the program refuses: inside a cmd group an unescaped `)` of a PowerShell
+  group closes cmd's group, and `cmd /c "if 1==1 (pwsh -c git push @('--force') origin
+  main)"` is refused by cmd (measured: `origin` was unexpected), and in
+  `cmd /c "call,pwsh,-c git push @('--force') origin main"` pwsh gets no `-c` and fails
+  (measured); both are denied by rule 3 and push nothing.
 - `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
   the script, where bash prints the traps of the signals named and runs nothing.
 - A `cd` to a directory longer than 4 096 characters, counted as the guard joins it to the
