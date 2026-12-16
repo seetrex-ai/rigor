@@ -3609,6 +3609,25 @@ class FaithfulReading(Guard):
         ('git push (@"\n--for`ce\n"@) x', ["--force", "x"], ["--force", "x"]),
         ("git push (@'\r\n--force\r\n'@) x", ["--force", "x"], ["--force", "x"]),
         ("git push @'\r\n--force\r\n'@ x", ["--force", "x"], ["--force", "x"]),
+        # commas: pwsh 7 hands a program their source text, 5.1 the elements apart when a
+        # blank touches the comma, joined by it when none does
+        ("git push a, b", ["a,", "b"], ["a", "b"]),
+        ("git push a ,b", ["a", ",b"], ["a", "b"]),
+        ("git push a , b", ["a", ",", "b"], ["a", "b"]),
+        ("git push a,b", ["a,b"], ["a,b"]),
+        ("git push ,'b'", None, ["b"]),
+        ("git push origin main ,'--force'", None, ["origin", "main", "--force"]),
+    ]
+    # PowerShell's own commands get an array: its elements, with or without blanks around the
+    # comma, as measured with a function on pwsh 7.7.1 and 5.1.26100 (both versions alike)
+    ARRAYS = [
+        ("Write-Output '.git','x'", [".git", "x"]),
+        ("Write-Output .git,x", [".git", "x"]),
+        ("Write-Output build ,'C:\\'", ["build", "C:\\"]),
+        ("Write-Output a , b", ["a", "b"]),
+        ("Write-Output a, b", ["a", "b"]),
+        ("Write-Output a ,b", ["a", "b"]),
+        ("Write-Output -x a,b c", ["-x", "a", "b", "c"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3618,6 +3637,9 @@ class FaithfulReading(Guard):
                 if words is not None:
                     self.assertEqual(command_guard.split(text, shell=shell)[-1][1], ["git", "push"] + words,
                                      (shell, text))
+        for text, words in self.ARRAYS:
+            for shell in ("pwsh", "powershell"):
+                self.assertEqual(command_guard.split(text, shell=shell)[-1][1], ["Write-Output"] + words, (shell, text))
     def test_word_begun_by_a_quote_deny(self):
         # PowerShell ends a word that a quote began where that quote closes: 'C:\'-Recurse is
         # the path C:\ and the switch -Recurse (measured on pwsh 7.7.1 and 5.1.26100)
@@ -3796,12 +3818,50 @@ class FaithfulReading(Guard):
         self.assertEqual(command_guard.split("rm.exe -rf '\"/\"'", shell="powershell")[0][1], ["rm.exe", "-rf", "/"])
         self.deny(5, "rm.exe -rf '\"/\"'", tool="PowerShell")
 
+    def test_windows_powershell_drops_the_double_quotes_for_any_program(self):
+        # 5.1 hands a word with its double quotes to every program, not only to the ones the
+        # guard has rules for: a command word that is no alias, function, keyword or Verb-Noun
+        # command of PowerShell, nor a script, is taken for a program (head, less and tail run
+        # the Git for Windows programs and read .env: measured)
+        for c in ("head '.e\"nv'", "less '.e\"nv'", "tail -n 5 '.e\"nv'", "xxd '.e\"nv'",
+                  "/usr/bin/head '.e\"nv'", "{ head '.e\"nv' }"):
+            self.deny(7, c, tool="PowerShell")
+        for c in ("/usr/bin/git push origin main '--for\"ce'", "Git push origin main '--for\"ce'",
+                  "{ git push origin main '--for\"ce' }", "Invoke-Command { git push origin main '--for\"ce' }"):
+            self.deny(3, c, tool="PowerShell")
+        # PowerShell's own commands get the word as it is: .e"nv names no file
+        self.allow("Get-Content '.e\"nv'", "gc '.e\"nv'", "cat '.e\"nv'", "type '.e\"nv'", "more '.e\"nv'",
+                   "Select-String x '.e\"nv'", "Write-Output '--for\"ce'", "./show.ps1 '.e\"nv'",
+                   "foreach ($f in '.e\"nv') { Write-Output $f }", tool="PowerShell")
+        read = command_guard.split
+        self.assertEqual(read("head '.e\"nv'", shell="powershell")[0][1], ["head", ".env"])
+        self.assertEqual(read("Get-Content '.e\"nv'", shell="powershell")[0][1], ["Get-Content", '.e"nv'])
+        self.assertEqual(read("head '.e\"nv'", shell="pwsh")[0][1], ["head", '.e"nv'])
+
     def test_word_begun_by_a_quote_and_glued_to_a_comma(self):
         # '--force','x' is one word to a program (5.1: --force,x); with a blank after the comma
         # 5.1 hands --force and x apart (measured)
         self.allow("git push '--force','x' origin main", "git push \"--force\",'x' origin main",
                    "git push '--force',x origin main", tool="PowerShell")
         self.deny(3, "git push '--force', 'x' origin main", "git push '--force' ,'x' origin main", tool="PowerShell")
+
+    def test_comma_lists(self):
+        # PowerShell's own commands get the elements of a comma list as an array; 5.1 hands a
+        # program the elements apart when a blank touches the comma (measured)
+        for c in ("Remove-Item -Recurse -Force '.git','x'", "Remove-Item -Recurse -Force .git,x",
+                  "Remove-Item -Recurse -Force build ,'C:\\'", "Remove-Item -Recurse -Force build, C:\\",
+                  "Remove-Item -Recurse -Force build , '.git'", "Remove-Item -Recurse -Force 'x',('.git')",
+                  "Remove-Item -Recurse -Force ,'.git'", "rm -Recurse -Force 'x','.git'",
+                  "Invoke-Command { Remove-Item -Recurse -Force '.git','x' }"):
+            self.deny(5, c, "iex " + self.quoted(c), tool="PowerShell")
+        self.deny(7, "Get-Content 'x','.env'", "gc x,.env", tool="PowerShell")
+        self.deny(3, "git push origin main ,'--force'", "git push origin main, --force", "git push origin main , -f",
+                  tool="PowerShell")
+        # a program keeps a word glued to a comma whole: git, by any spelling of its name
+        self.allow("git push '--force','x' origin main", "Git push '--force','x' origin main",
+                   "/usr/bin/git push '--force','x' origin main", "git.exe push '--force','x' origin main",
+                   "Remove-Item -Recurse -Force 'build','dist'", "Write-Output 'a','b'", "$x , $y = 1, 2",
+                   "git log --format=%h,%s", tool="PowerShell")
 
     def test_here_string_in_a_literal_group(self):
         # a here-string inside a literal group is read as a string (measured on pwsh 7.7.1 and

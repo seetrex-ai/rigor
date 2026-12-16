@@ -181,7 +181,7 @@ PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
 # text that its shell may read otherwise than split does (see faithful), for Bash and for
 # PowerShell: text without one of these is read so already
 FAITHFUL_BASH = re.compile(r"\\")
-FAITHFUL_PS = re.compile("[`'\"\u2018-\u201e(=\x00]")
+FAITHFUL_PS = re.compile("[`'\"\u2018-\u201e(=,\x00]")
 BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
 # What a backtick makes of the character after it, in PowerShell, outside quotes and inside
 # double quotes alike: these stand for a control character, any other for itself; `e is the
@@ -190,12 +190,40 @@ BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and 
 # 5.1.26100)
 PS_ESCAPES = {"0": "\x00", "a": "\x07", "b": "\x08", "f": "\x0c", "n": "\n", "r": "\r", "t": "\t", "v": "\x0b"}
 PS_UNICODE = re.compile(r"u\{([0-9A-Fa-f]{1,6})\}")
-# The programs to which Windows PowerShell 5.1 hands a word with its double quotes in it,
-# where the program drops them ('--for"ce' reaches git as --force): a name that ends in .exe,
-# these, and the wrappers that are programs (env git, nohup git: the wrapper drops them, and
-# hands git the word without them). A function or cmdlet keeps them; pwsh 7 hands them escaped.
+# The programs the guard knows by name: a name that ends in .exe, these, and the wrappers that
+# are programs. PowerShell hands a program a word glued to a comma whole ('--force','x' is one
+# word to git), where its own commands get an array (see split).
 NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS \
     + tuple(w for w in WRAPPERS if w not in OWN_WORDS)
+# PowerShell's own commands: the aliases of Windows PowerShell 5.1 and pwsh 7, the functions
+# of 5.1 whose name is no Verb-Noun (and the drives, C:), its keywords, and the verbs of its
+# Verb-Noun commands (measured with Get-Alias, Get-ChildItem function: and Get-Verb on
+# 5.1.26100 and pwsh 7.7.1). Any other command word, and one written with a folder, is taken
+# for a program, to which 5.1 hands a word with its double quotes in it, where the program
+# drops them ('--for"ce' reaches git as --force, '.e"nv' reaches head as .env); one of these
+# keeps them, as does a script (.ps1); pwsh 7 hands them escaped.
+PS_ALIASES = frozenset("""
+    % ? ac asnp cat cd cfs chdir clc clear clhy cli clp cls clv cnsn compare copy cp cpi cpp curl cvpa dbp del
+    diff dir dnsn ebp echo epal epcsv epsn erase etsn exsn fc fhx fl foreach ft fw gal gbp gc gci gcm gcs gdr gerr
+    ghy gi gjb gl gm gmo gp gps gpv group gsn gsnp gsv gu gv gwmi h history icm iex ihy ii ipal ipcsv ipmo ipsn irm
+    ise iwmi iwr kill lp ls man md measure mi mount move mp mv nal ndr ni nmo npssc nsn nv ogv oh popd ps pushd pwd
+    r rbp rcjb rcsn rd rdr ren ri rjb rm rmdir rmo rni rnp rp rsn rsnp rujb rv rvpa rwmi sajb sal saps sasv sbp sc
+    select set shcm si sl sleep sls sort sp spjb spps spsv start sujb sv swmi tee trcm type wget where wjb write
+    cd.. cd\\ cd~ help importsystemmodules mkdir more oss pause prompt tabexpansion2
+    begin break catch class configuration continue data do dynamicparam else elseif end enum exit filter finally
+    for function hidden if in inlinescript parallel param process return sequence static switch throw trap try
+    until using var while workflow
+    """.split())
+PS_VERBS = frozenset("""
+    add approve assert backup block build checkpoint clear close compare complete compress confirm connect convert
+    convertfrom convertto copy debug deny deploy disable disconnect dismount edit enable enter exit expand export
+    find format get grant group hide import initialize install invoke join limit lock measure merge mount move new
+    open optimize out ping pop protect publish push read receive redo register remove rename repair request reset
+    resize resolve restart restore resume revoke save search select send set show skip split start step stop
+    submit suspend switch sync test trace unblock undo uninstall unlock unprotect unpublish unregister update use
+    wait watch write
+    """.split())
+PS_VERB_NOUN = re.compile(r"([a-z]+)-[a-z]")
 # a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
 PS_CAST = re.compile(r"\[([A-Za-z_][\w.]*)(?:\[\])?\][ \t]*")
 REDIRECTION = re.compile(r"[<>]+&?")
@@ -1134,7 +1162,23 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     # dropped), or None.
     glue = None
 
-    natives = {}  # whether a command word names a program of NATIVES (see end)
+    # for each command word, whether it is a program (see ps_program) and one of NATIVES (see
+    # end): each command word once, so that a long one costs linear time
+    programs, natives = {}, {}
+
+    def command_word():
+        """The word that names the command being read: the first one not a {, or None."""
+        for word in toks:
+            if word != "{":
+                return word
+        return None
+
+    def native():
+        """Whether the command being read is a program of NATIVES (see NATIVES)."""
+        word = command_word()
+        if word not in natives:
+            natives[word] = word is not None and (word.lower().endswith(".exe") or name(word) in NATIVES)
+        return natives[word]
 
     def escaped(at):
         """The text the backtick at index at and what it escapes stand for, as the version
@@ -1179,10 +1223,10 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         if versioned and cur:
             cur = cur.partition("\x00")[0]  # a NUL ends the word a program is handed
             if not seven and '"' in cur:
-                first = toks[0] if toks else cur
-                if first not in natives:  # each command word once: a long one costs linear time
-                    natives[first] = first.lower().endswith(".exe") or name(first) in NATIVES
-                if natives[first]:
+                first = command_word() or cur
+                if first not in programs:
+                    programs[first] = ps_program(first)
+                if programs[first]:
                     cur = cur.replace('"', "")
         if cur is not None and glue is not None:
             if glue:
@@ -1375,6 +1419,14 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             cur, redir = None, "<" if m.group() == "<" else ">"  # the next token is the target
             i = m.end()
             continue
+        elif versioned and c == "," and toks and not targets and not redir and glue is None \
+                and command_word() is not None and (not native() or not seven and (
+                    cur is None or cmd[i + 1:i + 2] in ("", " ", "\t", "\r", "\n"))):
+            # a comma list: PowerShell's own commands, and any command the guard does not know
+            # for a program, get each element as a word (Remove-Item a,'.git'); 5.1 hands a
+            # program the elements apart when a blank touches the comma (a, b), and pwsh 7 their
+            # source text (measured)
+            end()
         else:
             if versioned and c == "[" and targets and cur and cur.startswith(("$", "[")):
                 bracket += 1
@@ -1484,6 +1536,18 @@ def name(token):
     word = re.split(r"[\\/]", token)[-1].lower()
     word = word[:-4] if word.endswith(".exe") else word
     return "python" if re.fullmatch(r"python[\d.]*", word) else word
+
+
+def ps_program(word):
+    """Whether Windows PowerShell 5.1 runs the command word as a program: it is none of
+    PowerShell's own commands that PS_ALIASES and PS_VERBS name, nor a script."""
+    word = word.lower()
+    if word in PS_ALIASES or re.fullmatch(r"[a-z]:", word) or word.endswith(".ps1"):
+        return False
+    if "/" in word or "\\" in word:
+        return True
+    verb = PS_VERB_NOUN.match(word)
+    return not (verb and verb.group(1) in PS_VERBS)
 
 
 def norm(path):
