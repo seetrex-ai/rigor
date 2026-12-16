@@ -3555,6 +3555,39 @@ class FaithfulReading(Guard):
         ("git push ( '--fo' + \"rce\" ) x", ["--force", "x"], ["--force", "x"]),
         ('git push @( "--force" , "x" ) y', ["--force", "x", "y"], ["--force", "x", "y"]),
         ("git push x ('a') y", ["x", "a", "y"], ["x", "a", "y"]),
+        # groups over several lines, with statements, casts, unary commas and comments
+        ("git push @(\n'--force'\n) x", ["--force", "x"], ["--force", "x"]),
+        ("git push (\n'--force') x", ["--force", "x"], ["--force", "x"]),
+        ("git push ('--force'\r\n) x", ["--force", "x"], ["--force", "x"]),
+        ("git push ('--for' +\n'ce') x", ["--force", "x"], ["--force", "x"]),
+        ("git push ('a',\n'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push @('--force';) x", ["--force", "x"], ["--force", "x"]),
+        ("git push @(;'a';;'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push $('a'\n;\n'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push @('a'\n'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push @('a'\n,'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push ([string]'--force') x", ["--force", "x"], ["--force", "x"]),
+        ("git push ( [System.String] '--force' ) x", ["--force", "x"], ["--force", "x"]),
+        ("git push ([string]@('a','b')) x", ["a b", "x"], ["a b", "x"]),
+        ("git push ('--for'+[string]'ce') x", ["--force", "x"], ["--force", "x"]),
+        ("git push [string]'--force' x", ["[string]--force", "x"], ["[string]--force", "x"]),
+        ("git push @(,'--force') x", ["--force", "x"], ["--force", "x"]),
+        ("git push (,\n'a','b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push ('a',,'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push ('--for'+@('ce')) x", ["--force", "x"], ["--force", "x"]),
+        ("git push ('--for'+@('ce','y')) x", ["--force y", "x"], ["--force y", "x"]),
+        ("git push (@('a')+'b') x", ["a", "b", "x"], ["a", "b", "x"]),
+        ("git push ($('--for')+'ce') x", ["--force", "x"], ["--force", "x"]),  # $( ) of one value is that value
+        ("git push (@('--for')+'ce') x", ["--for", "ce", "x"], ["--for", "ce", "x"]),
+        ("git push ($('a';'b')+'c') x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
+        ("git push (@('a','b')+@('c')) x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
+        ("git push ('a'+('b','c')) x", ["ab c", "x"], ["ab c", "x"]),
+        ("git push ('a','b'+'c') x", ["a", "b", "c", "x"], ["a", "b", "c", "x"]),
+        ("git push ('--force' # c\n) x", ["--force", "x"], ["--force", "x"]),
+        ("git push @('--force' <# c #>) x", ["--force", "x"], ["--force", "x"]),
+        ("git push x$('--force') y", ["x--force", "y"], ["x--force", "y"]),
+        ("git push x$('a')'b' y", ["xab", "y"], ["xab", "y"]),
+        ("git push x$('a','b') y", ["xa b", "y"], ["xa b", "y"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3588,7 +3621,7 @@ class FaithfulReading(Guard):
     # 7.7.1 and 5.1.26100; ??= is pwsh 7 only, a parse error in 5.1, and read in both)
     F = ("$x = {}", "$x={}", "$x += {}", "[string]$x = {}", "[string] $x = {}", "$x, $y = {}", "$a[0] = {}",
          "$o.y = {}", "${{x}} = {}", "$global:x = {}", "$x = $y = {}", "$env:X = {}", "$x ??= {}", "$x -= {}",
-         "if ($x = {}) {{ 1 }}")
+         "if ($x = {}) {{ 1 }}",)
 
     def test_right_side_of_an_assignment_deny(self):
         for form in self.F:
@@ -3667,6 +3700,39 @@ class FaithfulReading(Guard):
             self.assertEqual(read("git push ('-f')", shell=shell)[0][1], ["git", "push", "-f"])
             self.assertEqual(read("('-f') x", shell=shell), read("('-f') x", True, True))  # no command: as before
             self.assertEqual(read("git push (\"-{0}\" -f 'f')", shell=shell), read("git push (\"-{0}\" -f 'f')", True, True))
+
+    def test_literal_groups_nested_deeply(self):
+        # pwsh 7 and 5.1 hand git the word of a literal group nested 20 deep (measured): the
+        # guard reads MAX_GROUPS levels, and past them rule 8 asks, never silent
+        deepest = command_guard.MAX_GROUPS
+        for opener in ("@(", "$(", "("):
+            def nest(k):
+                return "git push " + opener * k + "'--force'" + ")" * k + " origin main"
+            self.deny(3, nest(3), nest(deepest), tool="PowerShell")
+            self.unanalysed(command_guard.TOO_DEEP_GROUPS, nest(deepest + 1), tool="PowerShell")
+            self.unanalysed(command_guard.TOO_DEEP_GROUPS, nest(deepest + 4), tool="PowerShell")
+        self.ask("git reset ((('--hard')))", "git reset @(@(@('--hard')))", tool="PowerShell")
+
+    def test_literal_groups_over_lines_deny(self):
+        # a literal group may hold line ends (after its opening, after an operator, before its
+        # closing), statements (in @( ) and $( )), casts, unary commas and comments (measured on
+        # pwsh 7.7.1 and 5.1.26100)
+        for c in ("git push @(\n'--force'\n) origin main", "git push (\n'--force') origin main",
+                  "git push ('--force'\n) origin main", "git push ('--for' +\n'ce') origin main",
+                  "git push @('--force';) origin main", "git push ([string]'--force') origin main",
+                  "git push @(,'--force') origin main", "git push $(\r\n'--force'\r\n) origin main",
+                  "git push ('--force' # why\n) origin main", "git push ('--for'+@('ce')) origin main",
+                  "git push (@('--force')+'x') origin main", "git push ('x',('--for'+'ce')) origin main"):
+            self.deny(3, c, "iex " + self.quoted(c), tool="PowerShell")
+        self.deny(5, "Remove-Item -Recurse -Force @(\n  '.git'\n)", "Remove-Item -Recurse -Force @('build'\n'.git')",
+                  tool="PowerShell")
+        self.ask("git reset @(\n'--hard'\n)", tool="PowerShell")
+        self.ask_forge(GH_MERGE, "gh pr @(\n'merge'\n) 1", tool="PowerShell")
+
+    def test_literal_groups_over_lines_in_ordinary_commands(self):
+        self.allow("git commit -m @(\n'fix: x'\n)", "Remove-Item -Recurse -Force @(\n  'build'\n  'dist'\n)",
+                   "git log ([string]'--oneline')", tool="PowerShell")
+
 
 
 class DenialLog(unittest.TestCase):

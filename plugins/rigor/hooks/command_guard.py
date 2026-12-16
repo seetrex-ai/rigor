@@ -18,7 +18,8 @@ Rules (numbers appear in every reason):
      MAX_REREAD covers, scripts handed to shells, eval, cmd or PowerShell that leave
      more text to read than MAX_RESPLIT covers, an encoded command handed to PowerShell
      (-EncodedCommand), a PowerShell deletion given its parameters by splatting
-     (Remove-Item @p), or the analysis itself failed): the person is asked to confirm,
+     (Remove-Item @p), PowerShell groups nested deeper than MAX_GROUPS, or the analysis
+     itself failed): the person is asked to confirm,
      as for rule 2.
   9. merging or approving a pull request or a merge request, or turning on its
      auto-merge: gh pr merge, gh pr review --approve, glab mr merge / accept / approve,
@@ -126,7 +127,7 @@ DRIVE_RELATIVE = "a drive-relative path, which programs resolve differently"
 DRIVE_ADVICE = ("Write the full path (C:/...) inside the project or a temp directory, or quote a path "
                 "written with backslashes, or ask the user to run it.")
 # literal PowerShell groups inside one another that the guard reads as their values (see split)
-MAX_GROUPS = 16
+MAX_GROUPS = 32
 HOME_FORMS = ("~", "$home", "${home}", "%userprofile%", "$env:userprofile", "$userprofile", "$env:home")
 # the directory the command runs in, as a deletion target: judged as "." is
 CWD_FORMS = ("$pwd", "$pwd.path", "$env:pwd", "%cd%")
@@ -181,7 +182,7 @@ PS_TOKENIZED = re.compile("[\u2018-\u201e]|\\$\\{")
 # PowerShell: text without one of these is read so already
 FAITHFUL_BASH = re.compile(r"\\")
 FAITHFUL_PS = re.compile("[`'\"\u2018-\u201e(=\x00]")
-BRACE_STOPS = re.compile("[`}]")
+BRACE_STOPS = re.compile("[`}]")  # in a braced variable ${...}: the escape and the end
 # What a backtick makes of the character after it, in PowerShell, outside quotes and inside
 # double quotes alike: these stand for a control character, any other for itself; `e is the
 # escape character in pwsh 7 only (Windows PowerShell 5.1 reads e), and so is `u{hex}, a
@@ -192,7 +193,9 @@ PS_UNICODE = re.compile(r"u\{([0-9A-Fa-f]{1,6})\}")
 # The programs to which Windows PowerShell 5.1 hands a word with its double quotes in it,
 # where the program drops them ('--for"ce' reaches git as --force): a name that ends in .exe,
 # and these (a function or cmdlet keeps them; pwsh 7 hands them escaped)
-NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS  # in a braced variable ${...}: the escape and the end
+NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS
+# a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
+PS_CAST = re.compile(r"\[([A-Za-z_][\w.]*)(?:\[\])?\][ \t]*")
 REDIRECTION = re.compile(r"[<>]+&?")
 PROCSUB = "/dev/fd/63"  # stands for a <(...) process substitution among the arguments
 MAX_COMMAND = 100_000  # longer commands are not analysed (rule 8 asks): the hook must stay fast
@@ -340,6 +343,7 @@ TOO_LONG = f"it is longer than {MAX_COMMAND} characters"
 TOO_DEEP = f"it nests more than {MAX_NESTING} shells"
 TOO_MANY = "the options of its wrappers leave too many readings"
 TOO_MANY_SCRIPTS = "the scripts it hands to eval, cmd or PowerShell can be read in too many ways"
+TOO_DEEP_GROUPS = f"it nests PowerShell groups more than {MAX_GROUPS} deep"
 ENCODED = "it hands PowerShell an encoded command"
 SPLATTED = "it gives a deletion its parameters by splatting"
 FAILED = "the guard failed while reading it"
@@ -807,14 +811,16 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     quotes a backslash escapes ", \\, $ and a backtick (the backslash goes, the character
     stays) and a backslash before a line end removes both. "pwsh" (pwsh 7) and "powershell"
     (Windows PowerShell 5.1), with ps and tokenizer: a backtick, outside quotes and inside
-    double quotes, gives the character PS_ESCAPES says (`u{hex} in pwsh 7 only); a quote
-    doubled inside quotes of its kind is one quote; a word that begins with a quote ends
-    where that quote closes ('C:\\'-Recurse is C:\\ and -Recurse); an = (or +=, -=, *=, /=, %=,
-    ??=) after words that may all be the target of an assignment ($x, [int]$x, $a, $b) ends
-    the command, and the right side is a command of its own; a literal group among the words
-    of a command, ('--hard'), @('a','b'), $('--force'), ('--ha'+'rd') or (('x')), is read as
-    its values, each a word of its own (a word glued before it ends there; x@ stays a word);
-    a NUL ends the word; and in Windows
+    double quotes, gives the character PS_ESCAPES says
+    (`u{hex} in pwsh 7 only); a quote doubled inside quotes of its kind is one quote; a word
+    that begins with a quote ends where that quote closes ('C:\\'-Recurse is C:\\ and
+    -Recurse); an = (or +=, -=,
+    *=, /=, %=, ??=) after words that may all be the target of an assignment ($x, [int]$x,
+    $a, $b) ends the command, and the right side is a command of its own; a
+    literal group among the words of a command (see literal), ('--hard'), @('a','b'),
+    $('--force'), ('--ha'+'rd') or (('x')), is read as its values, each a word of its own
+    (a word glued before it ends there; x@ stays a word; glued after x$ its value is part of
+    the word); a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
     """
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
@@ -932,71 +938,160 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     targets = True
     groups = {}  # the index of the ( of a group: its end and values, or None (see literal)
 
-    def literal(at, depth=0):
-        """The index of the ) that ends the group whose ( is at index at, and its values,
-        when it is literal; None when it is not. A literal group holds strings (a double-
-        quoted one without $), and literal groups, joined by commas (each a value; a group
-        among them is one value, its values joined by spaces) or by + (one value, of strings
-        only), or one of them alone (its values). Each group is read once (linear time)."""
+    # the first line end, and the first #>, at or after any index of a range: (start, found),
+    # found being len(cmd) when there is none (see blank)
+    ahead = {"\n": (-1, -1), "#>": (-1, -1)}
+
+    def find_ahead(j, mark):
+        """The index of the first mark at or after j, or len(cmd): a range already searched is
+        not searched again, so that comments in many groups cost linear time."""
+        start, found = ahead[mark]
+        if start <= j <= found:
+            return found
+        k = cmd.find(mark, j)
+        ahead[mark] = (j, len(cmd) if k < 0 else k)
+        return ahead[mark][1]
+
+    def blank(j, lines):
+        """The index after the blanks and comments at index j, and its line ends when lines."""
+        while j < len(cmd):
+            c = cmd[j]
+            if c in " \t\r" or (lines and c == "\n"):
+                j += 1
+            elif c == "#":
+                j = find_ahead(j, "\n")
+            elif cmd.startswith("<#", j) and find_ahead(j + 2, "#>") < len(cmd):
+                j = find_ahead(j + 2, "#>") + 2
+            else:
+                break
+        return j
+
+    def as_text(value):
+        """A value as a program is handed it: the items of an array joined by spaces."""
+        return value if isinstance(value, str) else " ".join(as_text(v) for v in value)
+
+    def literal(at, kind, depth=1):
+        """The index of the ) that ends the group whose ( is at index at, and its value (a
+        string, or a list for an array), when it is literal; None when it is not. kind is the
+        character before the ( that makes it a subexpression, "@" or "$", or "(": a ( group
+        holds one expression, over several lines only after its (, after an operator and
+        before its ); @( ) and $( ) hold statements, ended by ; or a line end. An expression
+        is strings (a double-quoted one without $) and literal groups, each maybe behind a
+        cast ([string] joins an array) or a unary comma, joined by commas (an array; a comma
+        binds tighter than +) and by + (a string, an array when the first one is). Comments
+        are blanks. Each group is read once (linear time); past MAX_GROUPS levels rule 8 asks."""
         if at in groups:
             return groups[at]
         groups[at] = None
         if depth > MAX_GROUPS:
+            CALL["unanalysed"] = TOO_DEEP_GROUPS  # the analysis of the rest goes on: a denial still wins
             return None
-        items, joins, j = [], "", at + 1
-        while True:
-            while cmd[j:j + 1] in (" ", "\t"):
-                j += 1
-            if cmd[j:j + 1] == ")" and not items and not joins:
-                groups[at] = (j, [])  # @() and $(): no value
+        j = blank(at + 1, True)
+        if kind == "(":
+            if cmd[j:j + 1] == ")":
+                groups[at] = (j, [])
                 return groups[at]
-            part = atom(j, depth)
+            part = expression(j, depth)
+            if part is None:
+                return None
+            j = blank(part[0], True)
+            value = part[1]
+        else:
+            value = []
+            while cmd[j:j + 1] != ")":
+                if cmd[j:j + 1] == ";":
+                    j = blank(j + 1, True)
+                    continue
+                part = expression(j, depth)
+                if part is None:
+                    return None
+                value += part[1] if isinstance(part[1], list) else [part[1]]
+                j = blank(part[0], False)
+                if cmd[j:j + 1] not in (")", ";", "\n"):
+                    return None
+                j = blank(j, True)
+            if kind == "$" and len(value) == 1:
+                value = value[0]  # a subexpression of one value is that value
+        if cmd[j:j + 1] != ")":
+            return None
+        groups[at] = (j, value)
+        return groups[at]
+
+    def expression(j, depth):
+        """The index after the expression at index j, and its value, or None: comma lists
+        joined by +."""
+        part = commas(j, depth)
+        if part is None:
+            return None
+        j, value = part
+        joined = list(value) if isinstance(value, list) else None  # an array: its items
+        pieces = None if joined is not None else [value]  # a string: its pieces
+        while True:
+            k = blank(j, False)
+            if cmd[k:k + 1] != "+":
+                break
+            part = commas(blank(k + 1, True), depth)
+            if part is None:
+                return None
+            j, right = part
+            if joined is not None:
+                joined += right if isinstance(right, list) else [right]
+            else:
+                pieces.append(as_text(right))
+        return j, joined if joined is not None else "".join(pieces)
+
+    def commas(j, depth):
+        """The index after the comma list at index j, and its value (one operand alone is
+        its own value), or None."""
+        items = []
+        while True:
+            unary = False
+            while cmd[j:j + 1] == ",":
+                unary, j = True, blank(j + 1, True)
+            part = operand(j, depth)
             if part is None:
                 return None
             j, value = part
-            items.append(value)
-            while cmd[j:j + 1] in (" ", "\t"):
-                j += 1
-            if cmd[j:j + 1] == ")":
+            items.append([as_text(value)] if unary else value)  # ,x: an array of one item
+            k = blank(j, False)
+            if cmd[k:k + 1] != ",":
                 break
-            if cmd[j:j + 1] not in (",", "+") or (joins and joins != cmd[j]):
-                return None  # anything else, and commas mixed with +, is not read
-            joins, j = cmd[j], j + 1
-        if joins == "+":
-            if any(isinstance(v, list) for v in items):
-                return None
-            values = ["".join(items)]
-        elif joins:
-            values = [" ".join(v) if isinstance(v, list) else v for v in items]
-        else:
-            values = items[0] if isinstance(items[0], list) else items
-        groups[at] = (j, values)
-        return groups[at]
+            j = blank(k + 1, True)
+        return j, items if len(items) > 1 else items[0]
 
-    def atom(j, depth):
-        """The index after the string or literal group at index j, and its value (a list for
-        a group), or None."""
+    def operand(j, depth):
+        """The index after the string or literal group at index j, behind its casts, and its
+        value, or None."""
+        joins = False
+        while (m := PS_CAST.match(cmd, j)):
+            joins = joins or m.group(1).lower() in ("string", "system.string")
+            j = m.end()
         c = quoting.get(cmd[j:j + 1], cmd[j:j + 1])
         if c in ("@", "$") and cmd[j + 1:j + 2] == "(" or c == "(":
             k = j + 1 if c != "(" else j
-            group = literal(k, depth + 1)
-            return None if group is None else (group[0] + 1, group[1])
+            group = literal(k, c, depth + 1)
+            if group is None:
+                return None
+            return group[0] + 1, as_text(group[1]) if joins else group[1]
         if c not in ("'", '"'):
             return None
-        value, k = "", j + 1
+        pieces, k = [], j + 1
         while k < len(cmd):
             d = quoting.get(cmd[k], cmd[k])
             if d == c and quoting.get(cmd[k + 1:k + 2], cmd[k + 1:k + 2]) == c:
-                value, k = value + c, k + 2  # a doubled quote is one quote
+                pieces.append(c)  # a doubled quote is one quote
+                k += 2
             elif d == c:
-                return k + 1, value
+                return k + 1, "".join(pieces)
             elif c == '"' and d == "$":
                 return None  # an expandable string: not literal
             elif c == '"' and d == "`" and k + 1 < len(cmd):
-                text, k = escaped(k)
-                value, k = value + text, k + 1
+                char, k = escaped(k)
+                pieces.append(char)
+                k += 1
             else:
-                value, k = value + cmd[k], k + 1
+                pieces.append(cmd[k])
+                k += 1
         return None
     # The token continues the one that held a command substitution, $(pwd)/x: the list
     # that token went to (empty when it was the target of an output redirection, which is
@@ -1188,14 +1283,20 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             cur = (cur or "") + c
         elif c == "|":
             flush("|")
-        elif versioned and c == "(" and not redir and glue is None and (toks or cur not in (None, "$", "@")) \
-                and not (cur and cur.endswith("$") and cur != "$") and (group := literal(i)) is not None:
-            # a literal group among the words of a command: its values are words of their own
-            cur = None if cur in ("$", "@") else cur
-            end()
-            for value in group[1]:
-                cur = value
+        elif versioned and c == "(" and not redir and glue is None \
+                and (toks or cur not in (None, "$", "@")) \
+                and (group := literal(i, "$" if (cur or "").endswith("$") else "@" if cur == "@" else "(")) is not None:
+            # a literal group among the words of a command: its values are
+            # words of their own; glued to a word by $, x$('a'), its value is part of the word
+            if cur and cur.endswith("$") and cur != "$":
+                cur = cur[:-1] + as_text(group[1])
+            else:
+                words = [group[1]] if isinstance(group[1], str) else [as_text(v) for v in group[1]]
+                cur = None if cur in ("$", "@") else cur
                 end()
+                for word in words:
+                    cur = word
+                    end()
             i = group[0]
         elif c == "(":
             kind = "$(" if cur and cur.endswith("$") else "<(" if redir == "<" and cur is None else "("

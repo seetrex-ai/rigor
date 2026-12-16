@@ -95,10 +95,14 @@ failures has not been verified by running them.
   `del` or another remover read in PowerShell syntax): the targets are in a variable the
   guard does not read. The rest of the command is analysed, and a denial found in it still
   wins.
+- **PowerShell groups nested more than 32 deep** (`MAX_GROUPS`) in a literal group among the
+  words of a command (`git push @(@(@(...'--force'...))) origin main`): the reading that
+  gives such a group its values stops at that depth (see "Text read as its shell reads
+  it"). The rest of the command is analysed, and a denial found in it still wins.
 - **The analysis failed**: any error of the guard while it parsed the command or applied
   the rules.
 
-In the seven cases the guard answers with rule 8 and the same convention as the question of
+In the eight cases the guard answers with rule 8 and the same convention as the question of
 rule 2 (below): `ask` in the modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`,
 `deny` in `bypassPermissions`, with a missing mode or with one the guard does not know. A
 denial found before the analysis stopped still wins, and the question of rule 8 comes
@@ -341,36 +345,45 @@ How the guard reads a command, for every rule:
   words it is handed): a backtick, outside quotes and inside double quotes, gives the
   character it escapes (``git push "--for`ce"`` is `--force`), or the control character
   of `` `0 `a `b `f `n `r `t `v ``, `` `e `` in pwsh 7 (5.1 reads `e`) and `` `u{hex} `` in
-  pwsh 7 (``"--fo`u{72}ce"``); a quote doubled inside quotes of its kind is one quote; a NUL
-  ends the word (``"--force`0x"`` is `--force`); and Windows PowerShell 5.1 hands a word
-  with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`, `pwsh`,
-  `powershell`, the shells, `python`, `node`, `perl`, `ruby`, any `.exe`) so that the
-  program drops the quote (`'--for"ce'` reaches `git` as `--force`; `""` inside double
-  quotes too). A word that begins with a quote ends where that quote closes, as PowerShell
-  ends it: `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse`
-  (a quote inside a word does not end it: `build'x'-y` is one word). An assignment whose
-  target is words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`,
+  pwsh 7 (``"--fo`u{72}ce"``); a quote doubled
+  inside quotes of its kind is one quote; a NUL ends the word (``"--force`0x"`` is
+  `--force`); and Windows PowerShell 5.1
+  hands a word with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`,
+  `pwsh`, `powershell`, the shells, `python`, `node`, `perl`, `ruby`, any `.exe`) so that the
+  program drops the quote (`git push origin main '--for"ce'` reaches `git` as `--force`;
+  `""` inside double quotes too). A word
+  that begins with a quote ends where that quote closes, as PowerShell ends it:
+  `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse` (a quote
+  inside a word does not end it: `build'x'-y` is one word). An assignment whose target is
+  words that begin with `$` or `[` (`$x`, `$x, $y`, `[string]$x`, `$a[0]`,
   `$env:X`), with `=`, `+=`, `-=`, `*=`, `/=`, `%=` or `??=`, ends there, and its right side is
   read as a command: `$x = git push -f origin main` is denied (`??=` is read in both
   versions, though 5.1 does not parse it). A target that begins otherwise, such as one with
   an attribute (`[ValidateNotNull()]$x = ...`, read as one word that does not begin so) or
-  a target in parentheses, is not recognised, and the right side is read as before. cmd's
-  script is never read so. A literal group among the words of a command, strings (a
-  double-quoted one without `$`) and literal groups joined by commas or by `+`, or one alone,
-  in `( )`, `@( )` or `$( )`, gives the command its values, each a word of its own:
-  `git push @('--force') origin main`, `git reset ('--ha'+'rd')` and
-  `Remove-Item -Recurse -Force @('build','.git')` are read as the commands PowerShell runs. The scripts read so (not the
+  a target in parentheses or with blanks inside its brackets (`$a[$i + 1] = ...`), is not
+  recognised, and the right side is read as before. cmd's script is never read so. A
+  literal group among the words of a command, in `( )`, `@( )` or `$( )`, gives the command
+  its values, each a word of its own: strings (a double-quoted one without `$`) and literal
+  groups, each maybe behind a cast (`[string]` joins an array with spaces) or a unary comma,
+  joined by commas (an array) and by `+` (a string, or an array when the first value is
+  one; a comma binds tighter than `+`), with comments and line ends where PowerShell takes
+  them (after the opening, after an operator, before the closing), and, in `@( )` and
+  `$( )`, statements ended by `;` or a line end. `git push @('--force') origin main`,
+  `git reset ('--ha'+'rd')`, `git push @(\n'--force'\n) origin main`,
+  `git push ([string]'--force') origin main` and `Remove-Item -Recurse -Force @('build','.git')`
+  are read as the commands PowerShell runs. Glued after a word and a `$`, its value is part
+  of the word (`x$('--force')` is the one word `x--force`). Groups nested more than 32 deep
+  (`MAX_GROUPS`) are not read, and rule 8 asks. The scripts read so (not the
   command itself) are counted against a budget of their own of 300 000 characters, and the
   scripts those readings hand on against budgets of their own of the same size; past them
   rule 8 asks.
 - **PowerShell words hidden in an expression.** A group that is not literal gives the
   command words the guard does not read: an operator other than `+` and `,`
-  (``git reset ("--{0}" -f 'hard')``), a variable or a command inside it, or commas mixed
-  with `+` (`('--ha','x'+'rd')`), and a group glued after a word and a `$`
-  (`x$('--force')`, one word `x--force` to PowerShell). Nor does it read a comma list
-  without parentheses given to a native program, which pwsh 7 hands on as one word and 5.1
-  as `a,b` (`git push '--force','x'`). Such forms pass every rule (for the targets of a
-  deletion, see below). Rule 9
+  (``git reset ("--{0}" -f 'hard')``), a variable, a number or a command inside it, or a
+  cast to a type the guard does not name (`[System.Collections.Generic.List[string]]`).
+  Nor does it read a comma list without parentheses given to a native program, which pwsh 7
+  hands on as one word and 5.1 as `a,b` (`git push '--force','x'`). Such forms pass every
+  rule (for the targets of a deletion, see below). Rule 9
   reads such an expression in a `gh api` or `glab api` call only as a sign that the call
   may hold any option, which makes the query of a GraphQL call unreadable (see "Merging or
   approving a pull request is asked, not denied").
