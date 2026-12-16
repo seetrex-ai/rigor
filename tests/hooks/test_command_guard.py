@@ -3603,6 +3603,12 @@ class FaithfulReading(Guard):
         ("git push ('--fo'`\n+'rce') x", ["--force", "x"], ["--force", "x"]),
         ("git push @('--force' `\r\n) x", ["--force", "x"], ["--force", "x"]),
         ("git push ( `\n'--force') x", ["--force", "x"], ["--force", "x"]),
+        # a here-string inside a group is a string; its line ends may be \r\n
+        ("git push (@'\n--force\n'@) x", ["--force", "x"], ["--force", "x"]),
+        ("git push @(@'\n--force\n'@,'y') x", ["--force", "y", "x"], ["--force", "y", "x"]),
+        ('git push (@"\n--for`ce\n"@) x', ["--force", "x"], ["--force", "x"]),
+        ("git push (@'\r\n--force\r\n'@) x", ["--force", "x"], ["--force", "x"]),
+        ("git push @'\r\n--force\r\n'@ x", ["--force", "x"], ["--force", "x"]),
     ]
 
     def test_intent_the_powershell_readings_conform(self):
@@ -3796,6 +3802,20 @@ class FaithfulReading(Guard):
         self.allow("git push '--force','x' origin main", "git push \"--force\",'x' origin main",
                    "git push '--force',x origin main", tool="PowerShell")
         self.deny(3, "git push '--force', 'x' origin main", "git push '--force' ,'x' origin main", tool="PowerShell")
+
+    def test_here_string_in_a_literal_group(self):
+        # a here-string inside a literal group is read as a string (measured on pwsh 7.7.1 and
+        # 5.1.26100: git gets --force), from the PowerShell tool and handed on from Bash
+        for c in ("git push (@'\n--force\n'@) origin main", "git push @(@'\n--force\n'@,'x') origin main",
+                  'git push (@"\n--for`ce\n"@) origin main', "& (@'\ngit\n'@) push -f origin main",
+                  "git push (@'\r\n--force\r\n'@) origin main", "git push @'\r\n--force\r\n'@ origin main",
+                  'git push @"\r\n--for`ce\r\n"@ origin main'):
+            self.deny(3, c, "iex " + self.quoted(c), tool="PowerShell")
+            self.deny(3, "pwsh -c " + self.bash_quoted(c), "powershell -c " + self.bash_quoted(c))
+        self.ask_forge(GH_MERGE, "gh pr (@'\nmerge\n'@) 1", tool="PowerShell")
+        self.ask("git reset (@'\n--hard\n'@)", tool="PowerShell")
+        # an expandable one with a variable is no literal: read as before
+        self.allow('git commit -m (@"\nfix: $x\n"@)', "git commit -m (@'\nfix: x\n'@)", tool="PowerShell")
 
     def test_here_string_escapes(self):
         # the body of a @" here-string reads its backtick escapes as a double-quoted string does

@@ -1066,9 +1066,30 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             j = blank(k + 1, True)
         return j, items if len(items) > 1 else items[0]
 
+    def herestring_body(start, close, kind, literal_only=False):
+        """The text of the body of a here-string of kind, from index start to the line end at
+        close, as the version read reads it: without the \r of that line end, with the escapes
+        of a @" here-string read. literal_only: None for a @" one that holds a variable."""
+        stop = close - 1 if cmd[close - 1:close] == "\r" and close > start else close
+        if kind != '"':
+            return cmd[start:stop]
+        k = start
+        while literal_only and (k := cmd.find("$", k, stop)) >= 0:
+            if not escapes_at(start, k):
+                return None
+            k += 1
+        return unescaped(start, stop)
+
+    def escapes_at(start, k):
+        """Whether the character at index k is escaped by a backtick, counting from start."""
+        n = 0
+        while k - n - 1 >= start and cmd[k - n - 1] == "`":
+            n += 1
+        return n % 2 == 1
+
     def operand(j, depth):
-        """The index after the string or literal group at index j, behind its casts, and its
-        value, or None."""
+        """The index after the string, here-string or literal group at index j, behind its
+        casts, and its value, or None."""
         joins = False
         while (m := PS_CAST.match(cmd, j)):
             joins = joins or m.group(1).lower() in ("string", "system.string")
@@ -1080,6 +1101,14 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             if group is None:
                 return None
             return group[0] + 1, as_text(group[1]) if joins else group[1]
+        if c == "@" and (m := PS_HERESTRING.match(cmd, j)) and quoting.get(m.group(1), m.group(1)) not in unclosed:
+            kind = quoting.get(m.group(1), m.group(1))
+            close = herestring_end(m.end() - 1, kind)
+            if close < 0:
+                unclosed.add(kind)
+                return None
+            body = herestring_body(m.end(), close, kind, True)
+            return None if body is None else (close + 3, body)
         if c not in ("'", '"'):
             return None
         pieces, k = [], j + 1
@@ -1264,7 +1293,10 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
                 unclosed.add(kind)
                 cur = (cur or "") + c
             else:  # the body is one literal argument, with its escapes read in a @" here-string
-                cur = (cur or "") + (unescaped(m.end(), close) if versioned and kind == '"' else cmd[m.end():close])
+                if versioned:
+                    cur = (cur or "") + herestring_body(m.end(), close, kind)
+                else:
+                    cur = (cur or "") + cmd[m.end():close]
                 i = close + 2
         elif c in ("`" if ps else "\\`") and cmd.startswith(("\n", "\r\n"), i + 1) \
                 and not (c == "`" and stack and stack[-1][0] == "`"):
