@@ -3456,8 +3456,8 @@ class FaithfulReading(Guard):
             rc, out = self.call_entry('git push "--for\\\nce" ' + "a" * 200)
             self.assertIn("rule 3", out)
     H = ('git push "--for`ce" origin main', 'git push "--fo`u{72}ce" origin main', 'git push --`u{66}orce origin main',
-         'git push "--force`0x" origin main', 'git push --force`0x origin main', "git push '--for\"ce' origin main",
-         'git push "--for`"ce" origin main', 'git push "--for""ce" origin main')
+         'git push "--force`0x" origin main', 'git push --force`0x origin main', "git push origin main '--for\"ce'",
+         'git push origin main "--for`"ce"', 'git push origin main "--for""ce"')
 
     @staticmethod
     def quoted(script):
@@ -3497,7 +3497,9 @@ class FaithfulReading(Guard):
         self.assertEqual(read("git push '--for\"ce'", shell="pwsh")[0][1], ["git", "push", '--for"ce'])
         self.assertEqual(read("git.EXE push '--for\"ce'", shell="powershell")[0][1], ["git.EXE", "push", "--force"])
         self.assertEqual(read("Remove-Item '--for\"ce'", shell="powershell")[0][1], ["Remove-Item", '--for"ce'])
-        self.deny(3, "git push '--for\"ce' origin main", tool="PowerShell")
+        # with the word last: 5.1 writes it unescaped, and a word after it would fall inside its
+        # quote (measured: git push '--for"ce' origin main hands git the one word --force origin main)
+        self.deny(3, "git push origin main '--for\"ce'", tool="PowerShell")
         self.ask_forge(GH_MERGE, "gh pr 'mer\"ge' 1", tool="PowerShell")
 
     def test_intent_both_versions_of_powershell_are_read(self):
@@ -3527,8 +3529,8 @@ class FaithfulReading(Guard):
         ("git push a`nb", ["a\nb"], ["a\nb"]),
         ('git push "--for""ce"', ['--for"ce'], ["--force"]),
         ("git push '--for''ce'", ["--for'ce"], ["--for'ce"]),
-        ('git push "--force`0junk" x', ["--force", "x"], ["--force", "x"]),
-        ("git push --force`0junk x", ["--force", "x"], ["--force", "x"]),
+        ('git push "--force`0junk"', ["--force"], ["--force"]),  # a NUL cuts the whole command line
+        ("git push --force`0junk", ["--force"], ["--force"]),
         ("git push '--for\"ce'", ['--for"ce'], ["--force"]),
         ("git push \u2018a\u2019b", ["a", "b"], ["a", "b"]),
         ("git push \u201ca\u201db", ["a", "b"], ["a", "b"]),

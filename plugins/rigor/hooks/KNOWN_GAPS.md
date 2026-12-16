@@ -73,7 +73,13 @@ failures has not been verified by running them.
   the guard made, which is always made (and counted), so that no denial they gave is
   lost. One script of any length the guard analyses, read in its three ways in one
   directory, stays within the limit (judged in four `-WorkingDirectory` values of `pwsh`, a
-  long one may not, and rule 8 asks); several long scripts in one call may not, such as `eval` inside `eval` of
+  long one may not, and rule 8 asks). The readings of a text as its shell reads it (see
+  "Text read as its shell reads it") count what they hand on against budgets of their own
+  of the same size, and with PowerShell, read as two versions, they spend them sooner: a
+  script handed to `pwsh -c` that its shell reads otherwise than the other readings
+  (``pwsh -c 'Write-Host "a`nb"; ...'``) makes rule 8 ask from about 79 000 characters, and
+  one inside `pwsh -c` inside `pwsh -c` from about 39 000 (0.4.0 analysed both up to
+  100 000; measured). Several long scripts in one call may not stay within the limit either, such as `eval` inside `eval` of
   words that are read again, or `pwsh`, `cmd` and `--%` inside one another, each of whose
   levels hands on more than one script. The values of `-WorkingDirectory` given to one
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
@@ -347,7 +353,8 @@ How the guard reads a command, for every rule:
   of `` `0 `a `b `f `n `r `t `v ``, `` `e `` in pwsh 7 (5.1 reads `e`) and `` `u{hex} `` in
   pwsh 7 (``"--fo`u{72}ce"``), in the body of a `@"` here-string too; a quote doubled
   inside quotes of its kind is one quote; a NUL ends the word (``"--force`0x"`` is
-  `--force`); and Windows PowerShell 5.1
+  `--force`; to a native program both versions cut the whole command line there, and the
+  guard keeps the words after it, which can only add a denial); and Windows PowerShell 5.1
   hands a word with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`,
   `pwsh`, `powershell`, the shells, `python`, `node`, `perl`, `ruby`, the wrappers that are
   programs, such as `env`, `nohup`, `sudo`, `timeout` and `xargs`, any `.exe`) so that the
@@ -926,6 +933,22 @@ Smaller ones, from the same caution:
   escapes the quote, so the quoted text is split into words:
   ``iex "git commit -m `"x --no-verify`""`` is denied by rule 4. The command of the tool
   itself, `$x = 'git push -f'`, is allowed.
+- Windows PowerShell 5.1 writes a native word with an odd number of double quotes on the
+  program's command line without escaping them, and the program then reads the words that
+  follow inside that quote: `git push '--for"ce' origin main` hands `git` the one word
+  `--force origin main`, which pushes nothing. The guard drops the quote and keeps the
+  words apart, and denies it by rule 3 (with the word last, `git push origin main
+  '--for"ce'`, `git` gets `--force`).
+- With the PowerShell tool, `Remove-Item -Recurse -Force "$PWD"/node_modules` is denied by
+  rule 5: a word begun by a quote ends where the quote closes, so PowerShell hands
+  `Remove-Item` the directory itself and `/node_modules` apart, and the guard judges the
+  directory. `Remove-Item` refuses the second word (no parameter takes it) and deletes
+  nothing. Write `"$PWD/node_modules"` or a relative path.
+- A word of a native program cut by a NUL (`` `0 ``): pwsh 7 and 5.1 hand the program the
+  command line only up to the NUL, and the guard keeps the words after the word it cuts
+  (`git push "x`0" --force` is denied, where `git` gets `push x`). To a cmdlet the word
+  stays whole, NUL included, and the guard cuts it all the same (`Remove-Item -Recurse
+  -Force ".git`0x"` is denied, where `Remove-Item` refuses the path).
 - `trap -p 'rm -rf /' EXIT` is denied: the guard drops `-p` and reads the first argument as
   the script, where bash prints the traps of the signals named and runs nothing.
 - A `cd` to a directory longer than 4 096 characters, counted as the guard joins it to the
