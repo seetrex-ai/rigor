@@ -349,9 +349,10 @@ How the guard reads a command, for every rule:
   inside quotes of its kind is one quote; a NUL ends the word (``"--force`0x"`` is
   `--force`); and Windows PowerShell 5.1
   hands a word with a double quote in it to a native program (`git`, `gh`, `glab`, `cmd`,
-  `pwsh`, `powershell`, the shells, `python`, `node`, `perl`, `ruby`, any `.exe`) so that the
-  program drops the quote (`git push origin main '--for"ce'` reaches `git` as `--force`;
-  `""` inside double quotes too). A word
+  `pwsh`, `powershell`, the shells, `python`, `node`, `perl`, `ruby`, the wrappers that are
+  programs, such as `env`, `nohup`, `sudo`, `timeout` and `xargs`, any `.exe`) so that the
+  program drops the quote (`git push origin main '--for"ce'` reaches `git` as `--force`,
+  and so does `env git push origin main '--for"ce'`; `""` inside double quotes too). A word
   that begins with a quote ends where that quote closes, as PowerShell ends it:
   `Remove-Item 'C:\'-Recurse -Force` is the path `C:\` and the switch `-Recurse` (a quote
   inside a word does not end it: `build'x'-y` is one word). An assignment whose target is

@@ -192,8 +192,10 @@ PS_ESCAPES = {"0": "\x00", "a": "\x07", "b": "\x08", "f": "\x0c", "n": "\n", "r"
 PS_UNICODE = re.compile(r"u\{([0-9A-Fa-f]{1,6})\}")
 # The programs to which Windows PowerShell 5.1 hands a word with its double quotes in it,
 # where the program drops them ('--for"ce' reaches git as --force): a name that ends in .exe,
-# and these (a function or cmdlet keeps them; pwsh 7 hands them escaped)
-NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS
+# these, and the wrappers that are programs (env git, nohup git: the wrapper drops them, and
+# hands git the word without them). A function or cmdlet keeps them; pwsh 7 hands them escaped.
+NATIVES = ("git", "gh", "glab", "cmd", "pwsh", "powershell", "python", "node", "perl", "ruby") + SHELLS \
+    + tuple(w for w in WRAPPERS if w not in OWN_WORDS)
 # a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
 PS_CAST = re.compile(r"\[([A-Za-z_][\w.]*)(?:\[\])?\][ \t]*")
 REDIRECTION = re.compile(r"[<>]+&?")

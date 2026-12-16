@@ -3748,6 +3748,20 @@ class FaithfulReading(Guard):
             self.assertEqual(command_guard.split("('git') push -f", shell=shell),
                              command_guard.split("('git') push -f", True, True))
 
+    def test_windows_powershell_drops_the_double_quotes_behind_a_wrapper(self):
+        # 5.1 starts the wrapper, a program, which hands git the word without its quotes
+        # (measured with env, nohup and timeout of Git for Windows)
+        self.deny(3, "env git push origin main '--fo\"r\"ce'", "nohup git push origin main '--for\"ce'",
+                  "timeout 5 git push origin main '--for\"ce'", "sudo git push origin main '--for\"ce'",
+                  "sudo.exe git push origin main '--for\"ce'", tool="PowerShell")
+        self.ask("nohup git reset '--ha\"r\"d'", tool="PowerShell")
+        self.ask_forge(GH_MERGE, "env gh pr '\"merge\"' 1", tool="PowerShell")
+        self.assertEqual(command_guard.split("env git push '--fo\"r\"ce'", shell="powershell")[0][1],
+                         ["env", "git", "push", "--force"])
+        # a program named with .exe that no other list holds
+        self.assertEqual(command_guard.split("rm.exe -rf '\"/\"'", shell="powershell")[0][1], ["rm.exe", "-rf", "/"])
+        self.deny(5, "rm.exe -rf '\"/\"'", tool="PowerShell")
+
 
 
 class DenialLog(unittest.TestCase):
