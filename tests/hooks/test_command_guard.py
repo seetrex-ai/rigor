@@ -3685,7 +3685,7 @@ class FaithfulReading(Guard):
          "$o.y = {}", "${{x}} = {}", "$global:x = {}", "$x = $y = {}", "$env:X = {}", "$x ??= {}", "$x -= {}",
          "if ($x = {}) {{ 1 }}", "$x *= {}", "$x /= {}", "$x %= {}", "$x , $y = {}", "$a[$i + 1] = {}",
          "$x[ 0 ] = {}", "$x.Items[$i - 1] = {}", "$h[ $k ] += {}", "Invoke-Command {{ $x = {} }}",
-         "if ($a) {{ $b = {} }}")
+         "if ($a) {{ $b = {} }}", "[string]$x={}", "[int]$x+={}")
 
     def test_right_side_of_an_assignment_deny(self):
         for form in self.F:
