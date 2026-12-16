@@ -2,6 +2,17 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## Unreleased
+
+**Plugin**
+
+- The command guard reads a text once more as its shell reads it, after every other reading of the call, and applies its rules to that reading too. No reading that earlier versions made is dropped, so this reading can only add a denial or a question. cmd's script is never read so. The forms below were all allowed; they are measured with Git Bash 5.2.37, pwsh 7.7.1 and Windows PowerShell 5.1.26100, with a program that prints the words it is handed.
+- Bash text (the command of the Bash tool and every script handed to a shell or `eval`) is read with the escapes bash reads inside double quotes: a backslash before `"`, `\`, `$` or a backtick goes and the character stays, and a backslash before a line end (CR LF too) goes with it. `bash -c "git push \"--force\" origin main"`, `eval "git reset \"--hard\""`, `bash -c "bash -c \"git push --force\""` and `pwsh -c "git push \"--force\""` run from Bash are now read as the commands bash runs.
+- PowerShell text (the command of the PowerShell tool and every script handed to `powershell`, `pwsh` or `Invoke-Expression`) is read twice, as pwsh 7 and as Windows PowerShell 5.1 read it: a backtick escape, outside quotes and inside double quotes (``git push "--for`ce" origin main``; ``gh pr "m`erge" 1`` in 5.1, where `` `e `` is `e`; ``"--fo`u{72}ce"`` in pwsh 7); a quote doubled inside quotes of its kind; a NUL, which ends the word (``"--force`0x"``); and the double quotes that 5.1 lets a native program drop (`git push '--for"ce'`).
+- With PowerShell, a word that begins with a quote ends where that quote closes (`Remove-Item 'C:\'-Recurse -Force`, `gh pr 'merge'-s 1`); the right side of an assignment is read as a command (`$x = git push -f origin main`, `[string]$x = Remove-Item -Recurse -Force C:\`, `$x += gh pr merge 1`), and `$null = cd ..` is followed as a change of directory; and the values of a literal group are read as words of the command (`git push @('--force') origin main`, `git reset ('--ha'+'rd')`, `Remove-Item -Recurse -Force @('build','.git')`).
+- The scripts read as their shell reads them have a budget of their own of 300 000 characters, and the scripts these readings hand on are counted apart too; past one, rule 8 asks. The forms the guard still does not read (a group that is not literal, such as ``("--{0}" -f 'hard')``; a comma list without parentheses; 5.1 splitting a native word that holds quotes and blanks) are listed in [`KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md).
+- New false denials and questions from these readings, measured against 0.4.0 over about 82 000 commands in every permission mode (none of them got a weaker answer), all with the PowerShell tool and listed in [`KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md), "Known false denial": text in double quotes in a script handed to `pwsh` or `powershell` is read as words, as Windows PowerShell 5.1 hands it on, also where the tool is pwsh 7 (`pwsh -c 'git commit -m "never use --no-verify"'`); there a backtick before a letter that makes a control character is dropped (``pwsh -c 'rm "-`rf" /'``, and ``pwsh -c 'gh pr "me`rge" 1'`` is asked); and a script that the earlier reading hands on in a form PowerShell does not get is read so too (`iex '$x = ''git push -f'''`, ``iex "git commit -m `"x --no-verify`""``).
+
 ## 0.4.0
 
 **License**
