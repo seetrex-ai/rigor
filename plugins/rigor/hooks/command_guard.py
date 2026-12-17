@@ -318,6 +318,18 @@ CMD_BLANKS = CMD_DELIMITERS + "\x0b\x0c\xa0"
 # (echo pwsh ...) matches too: its reading is an extra one, which can only add a denial.
 CMD_PS_NAME = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(r"[\^\"]*".join(n) for n in ("powershell", "pwsh"))
                          + r")(?:[\^\"]*\.[\^\"]*e[\^\"]*x[\^\"]*e)?(?![A-Za-z0-9_-])")
+# a command of cmd that changes its directory (cd, chdir, pushd, popd: cd.. and cd\ too),
+# wherever it stands, with a " between its letters (see CMD_PS_NAME): a word that is only
+# printed (echo cd) matches too, which can only add a denial (see cmd_programs)
+CMD_CD = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(r"\"*".join(n) for n in ("chdir", "pushd", "popd", "cd"))
+                    + r")(?![A-Za-z0-9_])")
+# a redirection of cmd that duplicates a handle (2>&1, >&2, 1>>&2, <&3): cmd takes it out of
+# the command line, and its & ends no command, so that a name glued after it (2>&1pwsh)
+# starts a program (measured: real cmd runs pwsh)
+CMD_HANDLE_DUP = re.compile(r"[0-9]?(?:>>?|<)&[0-9]?")
+# what follows PowerShell's stop-parsing token --%, to the end of its line: the program
+# gets it as written, quotes included
+PS_STOP_PARSED = re.compile(r"(?<![^\s])--%([^\n]*)")
 # characters of the command lines that cmd text hands to powershell and pwsh which the
 # guard reads (see cmd_programs), in one call, each counted before it is read: past it
 # the rest is not read (rule 8 asks). Those readings come after every other one, the
@@ -2745,10 +2757,14 @@ def windows_words(line):
 def cmd_lines(text):
     """cmd text as cmd cuts it into commands: [(line, closes)], each line with every ^ outside
     double quotes dropped and the character after it kept as it is (a ^ that ends the text
-    goes; a ^ before a line end drops it as well and keeps the character after it), and closes the positions in line of each ) outside double quotes and not escaped.
-    cmd ends a command at &, | and a line end outside double quotes and not escaped; a double
-    quote does not reach past a line end. One pass over text."""
-    out, line, closes, size, quoted, j = [], [], [], 0, False, 0
+    goes; a ^ before a line end drops it as well and keeps the character after it), and closes
+    the positions in line of each ) outside double quotes and not escaped. cmd ends a command
+    at &, | and a line end outside double quotes and not escaped, except the & right after a
+    > or < of a redirection that duplicates a handle (2>&1, >&2: see CMD_HANDLE_DUP). A line
+    end inside double quotes ends nothing here, and the double quote goes on past it: cmd /c
+    runs nothing after its first line end, quoted or not (measured), so what is read past it
+    is read in addition, as more of the line before. One pass over text."""
+    out, line, closes, size, quoted, redirect, j = [], [], [], 0, False, False, 0
     while True:
         c = text[j:j + 1]
         if c == "^" and not quoted:
@@ -2759,67 +2775,100 @@ def cmd_lines(text):
             kept = text[j:j + 1]
             line.append(kept)
             size += len(kept)
+            redirect = False
             j += 1
             continue
-        if c == "" or (c in "&|\n" and not quoted):
+        if c == "" or (c in "&|\n" and not quoted and not (c == "&" and redirect)):
             out.append(("".join(line), closes))
             if c == "":
                 return out
-            line, closes, size, quoted = [], [], 0, False
+            line, closes, size, quoted, redirect = [], [], 0, False, False
         else:
             if c == '"':
                 quoted = not quoted
             elif c == ")" and not quoted:
                 closes.append(size)
+            redirect = c in "<>" and not quoted
             line.append(c)
             size += 1
         j += 1
 
 
-def cmd_programs(text):
+def cmd_texts(text):
+    """cmd text as cmd may read it: as it is; with its first and last double quote dropped
+    when it begins with one (cmd /c drops them when the text after the switch begins with a
+    double quote and is not a quoted program name alone: measured, real cmd then leaves a &
+    between two inner quotes inside them); and each of the two with the redirections that
+    duplicate a handle (see CMD_HANDLE_DUP) taken out, as cmd takes them out of the command
+    line. Each once, the text as it is first: every reading of earlier versions of this
+    phase is made before the readings these add."""
+    texts = [text]
+    if text.lstrip(CMD_BLANKS)[:1] == '"':
+        head, _, rest = text.partition('"')
+        inner = rest.rsplit('"', 1)
+        texts.append(head + "".join(inner))
+    for t in list(texts):
+        blanked = CMD_HANDLE_DUP.sub(" ", t)
+        if blanked not in texts:
+            texts.append(blanked)
+    return texts
+
+
+def cmd_programs(text, moved=None):
     """The powershell and pwsh commands of cmd text, as [(";", words, [], 0)]: the words of
     each are the program's name and the words it reads from the command line cmd hands it
     (see windows_words). cmd has no groups and no single quotes: what the guard reads in
     PowerShell syntax as a group, git push ('--force'), reaches pwsh as written, and pwsh
-    reads it as a group (measured: git gets --force). Each line of the text (see cmd_lines)
-    is read from every place its program name stands (see CMD_PS_NAME), whatever comes
-    before it: cmd's call, start, if, for ... do or cmd /c, a delimiter, a ( or @, or an echo
-    that only prints it. The command line runs from after the name (and a " that closes
-    it, and cmd's delimiters) to the end of the line; when a ) that may close a group of
-    cmd follows the name, the line up to it is read too. Each reading is counted in
-    CALL["cmd_chars"] before it is read: past MAX_CMD_HANDED it is not made, nor any after
-    it, and rule 8 asks."""
-    out = []
-    for line, closes in cmd_lines(text):
-        found, k = CMD_PS_NAME.search(line), 0  # k: the first ) not before the name
-        while found:
-            while k < len(closes) and closes[k] < found.end():
-                k += 1
-            program = name(found.group().replace("^", "").replace('"', ""))
-            start = found.end() + (line[found.end():found.end() + 1] == '"')
-            ends = [len(line)] + ([closes[k]] if k < len(closes) else [])
-            for end in ends:
-                rest = line[start:end]
-                size = len(rest) + 1
-                if CALL.get("cmd_chars", 0) + size > MAX_CMD_HANDED:
-                    CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
-                    return out
-                CALL["cmd_chars"] = CALL.get("cmd_chars", 0) + size
-                words = [program] + windows_words(rest.lstrip(CMD_BLANKS))
-                if (";", words, [], 0) not in out[-1:]:
-                    out.append((";", words, [], 0))
-            found = CMD_PS_NAME.search(line, found.end())
+    reads it as a group (measured: git gets --force). Each text of cmd_texts is cut into
+    lines (see cmd_lines), and each line is read from every place its program name stands
+    (see CMD_PS_NAME), whatever comes before it: cmd's call, start, if, for ... do or cmd /c,
+    a delimiter, a ( or @, a redirection, or an echo that only prints it. The command line
+    runs from after the name (and a " that closes it, and cmd's delimiters) to the end of
+    the line; when a ) that may close a group of cmd follows the name, the line up to it is
+    read too. Each reading is counted in CALL["cmd_chars"] before it is read: past
+    MAX_CMD_HANDED it is not made, nor any after it, and rule 8 asks. moved: when a list,
+    the commands that a command of the text which may change cmd's directory comes before
+    (see CMD_CD: in an earlier line, or before the name in the same line) go to it instead,
+    to be read in a directory the guard is unsure of; pwsh starts in the directory cmd is in
+    (measured)."""
+    out, seen = [], set()
+    for variant in cmd_texts(text):
+        after_cd = False  # a command that may change the directory came in an earlier line
+        for line, closes in cmd_lines(variant):
+            cd = CMD_CD.search(line)
+            found, k = CMD_PS_NAME.search(line), 0  # k: the first ) not before the name
+            while found:
+                while k < len(closes) and closes[k] < found.end():
+                    k += 1
+                program = name(found.group().replace("^", "").replace('"', ""))
+                start = found.end() + (line[found.end():found.end() + 1] == '"')
+                ends = [len(line)] + ([closes[k]] if k < len(closes) else [])
+                here = moved is not None and (after_cd or (cd is not None and cd.start() < found.start()))
+                for end in ends:
+                    rest = line[start:end]
+                    size = len(rest) + 1
+                    if CALL.get("cmd_chars", 0) + size > MAX_CMD_HANDED:
+                        CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                        return out
+                    CALL["cmd_chars"] = CALL.get("cmd_chars", 0) + size
+                    words = [program] + windows_words(rest.lstrip(CMD_BLANKS))
+                    if (tuple(words), here) not in seen:
+                        seen.add((tuple(words), here))
+                        (moved if here else out).append((";", words, [], 0))
+                found = CMD_PS_NAME.search(line, found.end())
+            after_cd = after_cd or cd is not None
     return out
 
 
 def run_cmd_handed(cwd):
     """Read the powershell and pwsh command lines of the cmd text script_readings left for
-    the end of the call (see cmd_programs), each in the directory it was left with, one
-    level deeper, in PowerShell syntax, with what they leave for later (see run_later). It
-    comes after every other reading of the call, the faithful readings included, and every
-    budget it spends is its own (CALL["cmd_chars"] and the keys of phase_key): every reading
-    and every budget of earlier versions comes first, so it can only add a denial or ask.
-    cmd text found while it runs is read too."""
+    the end of the call (see cmd_programs), each in the directory it was left with, or in a
+    directory the guard is unsure of (UNSURE) when cmd text before it may change the
+    directory, one level deeper, in PowerShell syntax, with what they leave for later (see
+    run_later). It comes after every other reading of the call, the faithful readings
+    included, and every budget it spends is its own (CALL["cmd_chars"] and the keys of
+    phase_key): every reading and every budget of earlier versions comes first, so it can
+    only add a denial or ask. cmd text found while it runs is read too."""
     CALL["cmd_phase"] = True
     waiting = CALL.setdefault("cmd_handed", [])
     while waiting:
@@ -2827,8 +2876,37 @@ def run_cmd_handed(cwd):
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             continue
-        run(cmd_programs(text), cwd, base, level + 1, True)
+        moved = []
+        run(cmd_programs(text, moved), cwd, base, level + 1, True)
+        if moved:
+            run(moved, cwd, UNSURE, level + 1, True)
         run_later(cwd, True)
+
+
+def leave_cmd_text(text, base, level):
+    """Leave cmd text, found at level in the directory base, for the reading of the
+    powershell and pwsh command lines it hands on (see run_cmd_handed), whatever the
+    budgets: each text once in a directory, at the least level it was found."""
+    queued = CALL.setdefault("cmd_made", {})
+    if queued.get((text, base), MAX_NESTING + 1) > level:
+        queued[(text, base)] = level
+        CALL.setdefault("cmd_handed", []).append((text, base, level))
+
+
+def leave_stop_parsed(text, base, level):
+    """Leave, as cmd text (see leave_cmd_text), what follows each stop-parsing token --% of
+    PowerShell text, to the end of its line, and what follows a /c, /k or /r in it: PowerShell
+    hands it to the program as written, quotes included, where the guard's reading of the
+    words has dropped them (cmd /c --% "pwsh -c "'&'" ; ..." keeps the & between quotes:
+    measured). Any program's: an extra reading, which can only add a denial."""
+    found = PS_STOP_PARSED.search(text)
+    while found:
+        rest = found.group(1)
+        leave_cmd_text(rest.lstrip(CMD_BLANKS), base, level)
+        switch = re.search(r"//?[ckr]", rest, re.I)
+        if switch:
+            leave_cmd_text(rest[switch.end():].lstrip(CMD_BLANKS), base, level)
+        found = PS_STOP_PARSED.search(text, found.end())
 
 
 def script_readings(word, script, sub, base, level, first=False):
@@ -2867,10 +2945,11 @@ def script_readings(word, script, sub, base, level, first=False):
         # the powershell and pwsh command lines of cmd text, as cmd hands them on, are read
         # after every other reading of the call (see run_cmd_handed): queued here, whatever
         # the budgets, each text once in a directory, at the least level it was found
-        queued = CALL.setdefault("cmd_made", {})
-        if queued.get((joined, base), MAX_NESTING + 1) > level:
-            queued[(joined, base)] = level
-            CALL.setdefault("cmd_handed", []).append((joined, base, level))
+        leave_cmd_text(joined, base, level)
+    elif sub and "--%" in joined:
+        # what PowerShell text hands on after its stop-parsing token, as written (see
+        # leave_stop_parsed), read as cmd text in that phase too
+        leave_stop_parsed(joined, base, level)
     out, read_here = [], []  # read_here: the commands of every reading split here
     if sub and word != "cmd":  # PowerShell text: read again at the end, as its tokenizer bounds it
         queued = CALL.setdefault("tokenized_made", {})
@@ -3178,7 +3257,10 @@ def main():
                 run(read, cwd, cwd, 0, ps)
                 run_later(cwd, True)
             # the powershell and pwsh command lines of cmd text, as cmd hands them on, after
-            # every other reading and with budgets of their own: they can only add a denial
+            # every other reading and with budgets of their own: they can only add a denial.
+            # What the command hands on after PowerShell's stop-parsing token is read so too.
+            if ps and "--%" in command:
+                leave_stop_parsed(command, cwd, 0)
             run_cmd_handed(cwd)
         except Exception:  # a denial leaves through sys.exit, which is not one
             CALL["unanalysed"] = FAILED
