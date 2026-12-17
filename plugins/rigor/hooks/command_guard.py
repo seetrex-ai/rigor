@@ -312,12 +312,15 @@ CMD_DELIMITERS = " \t,;="  # what cmd skips between its words
 CMD_BLANKS = CMD_DELIMITERS + "\x0b\x0c\xa0"
 # The name powershell or pwsh in cmd text, as cmd finds the program: a " or ^ may stand
 # between its letters (p"ws"h and p^wsh start pwsh: measured), any case, .exe or not, after
-# anything that is no letter, digit or _ (a folder, a quote, cmd's delimiters, a ( or @, a
-# vertical tab, a no-break space: whatever cmd reads as the end of the word before) and
-# before anything that is no letter, digit, _ or -. A name that is only printed
-# (echo pwsh ...) matches too: its reading is an extra one, which can only add a denial.
-CMD_PS_NAME = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(r"[\^\"]*".join(n) for n in ("powershell", "pwsh"))
-                         + r")(?:[\^\"]*\.[\^\"]*e[\^\"]*x[\^\"]*e)?(?![A-Za-z0-9_-])")
+# anything that is no letter, digit or _ of any script (a folder, a quote, cmd's delimiters,
+# a ( or @, a vertical tab, a no-break space: whatever cmd reads as the end of the word
+# before; \xff, a letter, is not one: measured) and before anything that is no letter,
+# digit, _ of any script, - or ., except a . after .exe (pwsh. is not run: measured; nor was
+# pwsh.exe. with pwsh installed as an app execution alias, but Windows drops the dots that end
+# the name of a file, and another install was not measured: it is read). A name that is only
+# printed (echo pwsh ...) matches too: its reading is an extra one, which can only add a denial.
+CMD_PS_NAME = re.compile(r"(?i)(?<!\w)(?:" + "|".join(r"[\^\"]*".join(n) for n in ("powershell", "pwsh"))
+                         + r")(?:[\^\"]*\.[\^\"]*e[\^\"]*x[\^\"]*e(?![\w-])|(?![\w.-]))")
 # a command of cmd that changes its directory (cd, chdir, pushd, popd: cd.. and cd\ too),
 # wherever it stands, with a " between its letters (see CMD_PS_NAME): a word that is only
 # printed (echo cd) matches too, which can only add a denial (see cmd_programs)
@@ -330,12 +333,18 @@ CMD_HANDLE_DUP = re.compile(r"[0-9]?(?:>>?|<)&[0-9]?")
 # what follows PowerShell's stop-parsing token --%, to the end of its line: the program
 # gets it as written, quotes included
 PS_STOP_PARSED = re.compile(r"(?<![^\s])--%([^\n]*)")
-# characters of the command lines that cmd text hands to powershell and pwsh which the
-# guard reads (see cmd_programs), in one call, each counted before it is read: past it
-# the rest is not read (rule 8 asks). Those readings come after every other one, the
-# faithful readings included, so they never spend the budget of another reading, and
-# have a budget of their own; the scripts they hand on are read against budgets of their
-# own as well ("cmd_phase", see phase_key).
+# the one budget of the reading of the command lines cmd text hands to powershell and pwsh
+# (see run_cmd_handed), in one call: the characters of each cmd text and of each of its
+# variants, counted before it is scanned (see cmd_programs), of each command line read from
+# it, and of every reading made below them (the scripts they hand on, those read again as
+# their tokenizer and their shell read them, and the tokens read again: see phase_key), all
+# in CALL["cmd_spent"]; past it the rest is not read (rule 8 asks). That reading comes after
+# every other one, the faithful readings included, so it never spends the budget of another
+# reading. One budget for the whole reading, of the size each kind of reading had in it on
+# its own before, bounds its work (a sample: the slowest command measured took about half a
+# second in it). cmd text is scanned once for each of its variants (see cmd_texts) and what
+# it hands on is read several ways, so that a long command line cmd hands on may not be read
+# whole, and rule 8 asks.
 MAX_CMD_HANDED = MAX_RESPLIT
 UNREADABLE = None  # stands, among the scripts of a command, for one the guard cannot read
 # a word that, joined to others by single spaces and read again, is the same word ($x
@@ -2705,9 +2714,26 @@ def first_read(word, args):
 
 def phase_key(key):
     """The key of CALL under which a budget is counted: its own, or, in the reading of the
-    command lines cmd hands to powershell and pwsh (see run_cmd_handed), one of that reading,
-    so that it spends nothing any reading before it counts."""
-    return "cmd_" + key if CALL.get("cmd_phase") else key
+    command lines cmd hands to powershell and pwsh (see run_cmd_handed), the one budget of
+    that reading, "cmd_spent", so that it spends nothing any reading before it counts."""
+    return "cmd_spent" if CALL.get("cmd_phase") else key
+
+
+def phase_max(limit):
+    """The limit a budget counted under phase_key is held to: its own, or MAX_CMD_HANDED in
+    the reading of the command lines cmd hands to powershell and pwsh."""
+    return MAX_CMD_HANDED if CALL.get("cmd_phase") else limit
+
+
+def cmd_spend(size):
+    """Count size characters of the reading of the command lines cmd hands to powershell and
+    pwsh in its budget (see MAX_CMD_HANDED), before they are read: False, and rule 8 asks,
+    when they would pass it, and then nothing is counted."""
+    if CALL.get("cmd_spent", 0) + size > MAX_CMD_HANDED:
+        CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+        return False
+    CALL["cmd_spent"] = CALL.get("cmd_spent", 0) + size
+    return True
 
 
 def windows_words(line):
@@ -2794,24 +2820,84 @@ def cmd_lines(text):
         j += 1
 
 
+def cmd_unredirected(text):
+    """text with each redirection cmd takes out of the command line taken out, as cmd takes
+    it, and a space in its place: outside double quotes and not escaped by ^, a > >> or <,
+    with the digit of a handle right before it, and either a & and the digit of the handle it
+    duplicates (2>&1, >&2: see CMD_HANDLE_DUP) or the file it names: cmd's delimiters are
+    skipped, and the name runs to the next of them, a line end, & | < or >, double quotes
+    keeping what they hold and a ^ the character after it (measured: real cmd creates #x for
+    echo A 2>#x,(y) B and prints A ,(y) B; vertical tab, form feed and no-break space end the
+    name, \\xff does not). One pass over text."""
+    out, quoted, j, n = [], False, 0, len(text)
+    while j < n:
+        c = text[j]
+        if c == '"':
+            quoted = not quoted
+        elif c == "^" and not quoted:
+            out.append(text[j:j + 2])
+            j += 2
+            continue
+        elif c in "<>" and not quoted:
+            if out and out[-1] in "0123456789":
+                out.pop()  # the handle it redirects
+            j += 1 + (c == ">" and text[j + 1:j + 2] == ">")
+            if text[j:j + 1] == "&":
+                j += 1 + (text[j + 1:j + 2].isdigit())
+            else:
+                while j < n and text[j] in CMD_BLANKS:
+                    j += 1
+                while j < n and text[j] not in CMD_BLANKS + "\r\n&|<>":
+                    if text[j] == '"':
+                        close = text.find('"', j + 1)
+                        j = n if close < 0 else close + 1
+                    else:
+                        j += 1 + (text[j] == "^")
+            out.append(" ")
+            continue
+        out.append(c)
+        j += 1
+    return "".join(out)
+
+
+def git_bash_quoted(text):
+    """text as Git Bash writes it on the command line of a Windows program, between the
+    double quotes it adds around a word that holds a blank: each double quote as \\", the
+    backslashes right before it doubled. cmd /c drops those outer quotes (see cmd_texts) and
+    hands the rest on as it is, where pwsh reads \\" as a double quote that is a character
+    of the word, not a quote: Git Bash runs cmd //c 'pwsh -c "#" ; git push ...' so that pwsh
+    gets "#" ; git push ... (measured: the push ran) where the text read as written makes
+    # a comment."""
+    return re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', text)
+
+
 def cmd_texts(text):
     """cmd text as cmd may read it: as it is; with its first and last double quote dropped
     when it begins with one (cmd /c drops them when the text after the switch begins with a
     double quote and is not a quoted program name alone: measured, real cmd then leaves a &
-    between two inner quotes inside them); and each of the two with the redirections that
-    duplicate a handle (see CMD_HANDLE_DUP) taken out, as cmd takes them out of the command
-    line. Each once, the text as it is first: every reading of earlier versions of this
-    phase is made before the readings these add."""
-    texts = [text]
+    between two inner quotes inside them); when it holds a double quote, as Git Bash hands
+    it to cmd (see git_bash_quoted); and each of them with the redirections cmd takes out of
+    the command line taken out (see cmd_unredirected). Each once, the text as it is first:
+    every reading of earlier versions of this phase is made before the readings these add.
+    Each is made only when the one before it has been taken: a reader that stops takes no
+    time making the rest."""
+    made = [text]
+    yield text
     if text.lstrip(CMD_BLANKS)[:1] == '"':
         head, _, rest = text.partition('"')
-        inner = rest.rsplit('"', 1)
-        texts.append(head + "".join(inner))
-    for t in list(texts):
-        blanked = CMD_HANDLE_DUP.sub(" ", t)
-        if blanked not in texts:
-            texts.append(blanked)
-    return texts
+        made.append(head + "".join(rest.rsplit('"', 1)))
+        yield made[-1]
+    if '"' in text:
+        quoted = git_bash_quoted(text)
+        if quoted not in made:
+            made.append(quoted)
+            yield quoted
+    if "<" in text or ">" in text:
+        for t in list(made):
+            unredirected = cmd_unredirected(t)
+            if unredirected not in made:
+                made.append(unredirected)
+                yield unredirected
 
 
 def cmd_programs(text, moved=None):
@@ -2825,14 +2911,19 @@ def cmd_programs(text, moved=None):
     a delimiter, a ( or @, a redirection, or an echo that only prints it. The command line
     runs from after the name (and a " that closes it, and cmd's delimiters) to the end of
     the line; when a ) that may close a group of cmd follows the name, the line up to it is
-    read too. Each reading is counted in CALL["cmd_chars"] before it is read: past
-    MAX_CMD_HANDED it is not made, nor any after it, and rule 8 asks. moved: when a list,
-    the commands that a command of the text which may change cmd's directory comes before
+    read too. The text, each of its other variants (twice: made and scanned) and each
+    command line read from it are counted in the budget of this reading before they are
+    scanned or read (see cmd_spend): past it the rest is not read, and rule 8 asks. moved:
+    when a list, the commands that a command of the text which may change cmd's directory comes before
     (see CMD_CD: in an earlier line, or before the name in the same line) go to it instead,
     to be read in a directory the guard is unsure of; pwsh starts in the directory cmd is in
     (measured)."""
     out, seen = [], set()
-    for variant in cmd_texts(text):
+    for i, variant in enumerate(cmd_texts(text)):
+        # what cmd_lines and the searches below read, and for a variant other than the text
+        # itself what cmd_texts read to make it
+        if not cmd_spend((2 if i else 1) * len(variant) + 1):
+            return out
         after_cd = False  # a command that may change the directory came in an earlier line
         for line, closes in cmd_lines(variant):
             cd = CMD_CD.search(line)
@@ -2846,11 +2937,8 @@ def cmd_programs(text, moved=None):
                 here = moved is not None and (after_cd or (cd is not None and cd.start() < found.start()))
                 for end in ends:
                     rest = line[start:end]
-                    size = len(rest) + 1
-                    if CALL.get("cmd_chars", 0) + size > MAX_CMD_HANDED:
-                        CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
+                    if not cmd_spend(len(rest) + 1):
                         return out
-                    CALL["cmd_chars"] = CALL.get("cmd_chars", 0) + size
                     words = [program] + windows_words(rest.lstrip(CMD_BLANKS))
                     if (tuple(words), here) not in seen:
                         seen.add((tuple(words), here))
@@ -2866,9 +2954,9 @@ def run_cmd_handed(cwd):
     directory the guard is unsure of (UNSURE) when cmd text before it may change the
     directory, one level deeper, in PowerShell syntax, with what they leave for later (see
     run_later). It comes after every other reading of the call, the faithful readings
-    included, and every budget it spends is its own (CALL["cmd_chars"] and the keys of
-    phase_key): every reading and every budget of earlier versions comes first, so it can
-    only add a denial or ask. cmd text found while it runs is read too."""
+    included, and all it spends is counted in its one budget (CALL["cmd_spent"], see
+    MAX_CMD_HANDED and phase_key): every reading and every budget of earlier versions comes
+    first, so it can only add a denial or ask. cmd text found while it runs is read too."""
     CALL["cmd_phase"] = True
     waiting = CALL.setdefault("cmd_handed", [])
     while waiting:
@@ -2968,7 +3056,7 @@ def script_readings(word, script, sub, base, level, first=False):
         key, kept = (kind, read, base, sub), first and i == 0  # kept: the reading earlier versions made
         if (made_first if kept else made).get(key, MAX_NESTING + 1) <= level:
             continue  # made already, and reaching at least as deep
-        if not kept and CALL.get(spent, 0) + len(text) > MAX_RESPLIT:
+        if not kept and CALL.get(spent, 0) + len(text) > phase_max(MAX_RESPLIT):
             CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
             continue
         commands = [(";", script, [], 0)] if kind == "words" else split(drop_heredocs(text, sub), sub)
@@ -3059,7 +3147,7 @@ def run(commands, cwd, base, level, ps, first=False):
                 # nothing from the budget the readings of the other commands had before rule 9.
                 budget = phase_key("reread_forges" if word in FORGES else "reread")
                 CALL[budget] = CALL.get(budget, 0) + len(toks) - start
-                if CALL[budget] > MAX_REREAD:
+                if CALL[budget] > phase_max(MAX_REREAD):
                     CALL["unanalysed"] = TOO_MANY  # the analysis of the rest goes on: a denial still wins
                     if word in FORGES:
                         moves.add(("", base))  # as a reading of a command no rule looks at
@@ -3193,7 +3281,7 @@ def run_later(cwd, faithful_too=False):
             text, base, level, ps = waiting.pop(0)
             CALL["faithful_phase"] = True
             spent = CALL.get(phase_key("faithful_chars"), 0) + len(text)
-            if spent > MAX_FAITHFUL:
+            if spent > phase_max(MAX_FAITHFUL):
                 CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
                 continue
             CALL[phase_key("faithful_chars")] = spent
@@ -3207,7 +3295,7 @@ def run_later(cwd, faithful_too=False):
             text, base, level = tokenized.pop(0)
             # see script_readings
             spent = phase_key("faithful_tokenized" if CALL.get("faithful_phase") else "tokenized_chars")
-            if CALL.get(spent, 0) + len(text) > MAX_TOKENIZED:
+            if CALL.get(spent, 0) + len(text) > phase_max(MAX_TOKENIZED):
                 CALL["unanalysed"] = TOO_MANY_SCRIPTS  # the analysis of the rest goes on: a denial still wins
                 continue
             CALL[spent] = CALL.get(spent, 0) + len(text)
