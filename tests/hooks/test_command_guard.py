@@ -4226,8 +4226,9 @@ class CmdHandsPowerShell(Guard):
         # over (//wd as /wd, see git_bash_line) is not made for them: Remove-Item is not read in C:\
         self.allow("cmd /c \"pwsh //wd C:\\ -c Remove-Item -Recurse -Force Users\"", tool="PowerShell")
         self.allow("cmd /c \"pwsh //wd C:\\ -c Remove-Item -Recurse -Force Users\"")
-        self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"", tool="PowerShell")
-        self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"")
+        if os.name == "nt":  # C:\ is a root only where paths are Windows paths
+            self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"", tool="PowerShell")
+            self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"")
 
     def test_cmd_handed_text_at_the_nesting_limit_is_not_read(self):
         # cmd text left at MAX_NESTING is not read: rule 8 asks. script_readings leaves cmd text
