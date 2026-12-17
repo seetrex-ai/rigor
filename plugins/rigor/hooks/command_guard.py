@@ -322,14 +322,10 @@ CMD_BLANKS = CMD_DELIMITERS + "\x0b\x0c\xa0"
 CMD_PS_NAME = re.compile(r"(?i)(?<!\w)(?:" + "|".join(r"[\^\"]*".join(n) for n in ("powershell", "pwsh"))
                          + r")(?:[\^\"]*\.[\^\"]*e[\^\"]*x[\^\"]*e(?![\w-])|(?![\w.-]))")
 # a command of cmd that changes its directory (cd, chdir, pushd, popd: cd.. and cd\ too),
-# wherever it stands, with a " between its letters (see CMD_PS_NAME): a word that is only
+# wherever it stands, also inside double quotes ("cd" .. moves: measured); a " between its
+# letters makes no such command (c"d" .. is not recognized: measured). A word that is only
 # printed (echo cd) matches too, which can only add a denial (see cmd_programs)
-CMD_CD = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:" + "|".join(r"\"*".join(n) for n in ("chdir", "pushd", "popd", "cd"))
-                    + r")(?![A-Za-z0-9_])")
-# a redirection of cmd that duplicates a handle (2>&1, >&2, 1>>&2, <&3): cmd takes it out of
-# the command line, and its & ends no command, so that a name glued after it (2>&1pwsh)
-# starts a program (measured: real cmd runs pwsh)
-CMD_HANDLE_DUP = re.compile(r"[0-9]?(?:>>?|<)&[0-9]?")
+CMD_CD = re.compile(r"(?i)(?<![A-Za-z0-9_])(?:chdir|pushd|popd|cd)(?![A-Za-z0-9_])")
 # what follows PowerShell's stop-parsing token --%, to the end of its line: the program
 # gets it as written, quotes included
 PS_STOP_PARSED = re.compile(r"(?<![^\s])--%([^\n]*)")
@@ -2786,10 +2782,12 @@ def cmd_lines(text):
     goes; a ^ before a line end drops it as well and keeps the character after it), and closes
     the positions in line of each ) outside double quotes and not escaped. cmd ends a command
     at &, | and a line end outside double quotes and not escaped, except the & right after a
-    > or < of a redirection that duplicates a handle (2>&1, >&2: see CMD_HANDLE_DUP). A line
-    end inside double quotes ends nothing here, and the double quote goes on past it: cmd /c
-    runs nothing after its first line end, quoted or not (measured), so what is read past it
-    is read in addition, as more of the line before. One pass over text."""
+    > or < of a redirection that duplicates a handle (2>&1, >&2, 1>>&2, <&3): cmd takes it
+    out of the command line, and a name glued after it (2>&1pwsh) starts a program
+    (measured: real cmd runs pwsh). A line end inside double quotes ends nothing here, and
+    the double quote goes on past it: cmd /c runs nothing after its first line end, quoted or
+    not (measured), so what is read past it is read in addition, as more of the line before.
+    One pass over text."""
     out, line, closes, size, quoted, redirect, j = [], [], [], 0, False, False, 0
     while True:
         c = text[j:j + 1]
@@ -2824,7 +2822,7 @@ def cmd_unredirected(text):
     """text with each redirection cmd takes out of the command line taken out, as cmd takes
     it, and a space in its place: outside double quotes and not escaped by ^, a > >> or <,
     with the digit of a handle right before it, and either a & and the digit of the handle it
-    duplicates (2>&1, >&2: see CMD_HANDLE_DUP) or the file it names: cmd's delimiters are
+    duplicates (2>&1, >&2: see cmd_lines) or the file it names: cmd's delimiters are
     skipped, and the name runs to the next of them, a line end, & | < or >, double quotes
     keeping what they hold and a ^ the character after it (measured: real cmd creates #x for
     echo A 2>#x,(y) B and prints A ,(y) B; vertical tab, form feed and no-break space end the
@@ -2956,11 +2954,14 @@ def run_cmd_handed(cwd):
     run_later). It comes after every other reading of the call, the faithful readings
     included, and all it spends is counted in its one budget (CALL["cmd_spent"], see
     MAX_CMD_HANDED and phase_key): every reading and every budget of earlier versions comes
-    first, so it can only add a denial or ask. cmd text found while it runs is read too."""
+    first, so it can only add a denial or ask. cmd text found while it runs is read too. The
+    command lines a calling program builds for cmd (see cmd_built_lines) are read once no
+    other cmd text is waiting, so that they take nothing from the budget of the texts read
+    before them."""
     CALL["cmd_phase"] = True
-    waiting = CALL.setdefault("cmd_handed", [])
-    while waiting:
-        text, base, level = waiting.pop(0)
+    waiting, last = CALL.setdefault("cmd_handed", []), CALL.setdefault("cmd_handed_last", [])
+    while waiting or last:
+        text, base, level = (waiting or last).pop(0)
         if level >= MAX_NESTING:
             CALL["unanalysed"] = TOO_DEEP  # the analysis of the rest goes on: a denial still wins
             continue
@@ -2971,29 +2972,115 @@ def run_cmd_handed(cwd):
         run_later(cwd, True)
 
 
-def leave_cmd_text(text, base, level):
+def leave_cmd_text(text, base, level, last=False):
     """Leave cmd text, found at level in the directory base, for the reading of the
     powershell and pwsh command lines it hands on (see run_cmd_handed), whatever the
-    budgets: each text once in a directory, at the least level it was found."""
+    budgets: each text once in a directory, at the least level it was found. last: it is
+    read once no other cmd text is waiting."""
     queued = CALL.setdefault("cmd_made", {})
     if queued.get((text, base), MAX_NESTING + 1) > level:
         queued[(text, base)] = level
-        CALL.setdefault("cmd_handed", []).append((text, base, level))
+        CALL.setdefault("cmd_handed_last" if last else "cmd_handed", []).append((text, base, level))
+
+
+def cmd_built_lines(script):
+    """The command lines a calling program builds for cmd from the words script after its
+    switch, other than the words joined by single spaces: cmd reads a & or | inside the
+    double quotes the program puts around a word as part of the word, so that the words
+    joined without them may be cut where cmd does not cut them (cmd //c call pwsh -c
+    "'a & b'; git push ..." hands pwsh the push). Measured with a program that prints its
+    command line, named cmd.exe: Git Bash quotes a word that is empty or holds a space, a
+    tab, a line end or a double quote, writes each double quote in it as \\" and doubles
+    the backslashes right before one and at its end (the rules of the C runtime);
+    PowerShell 7 and Windows PowerShell 5.1 hand cmd.exe its words the legacy way: they drop
+    an empty word, quote a word that holds a blank outside an odd number of double quotes
+    before it, and write its double quotes as they are, PowerShell 7 doubling the
+    backslashes at the end of a quoted word and 5.1 not. Only for more than one word (a
+    single word quoted whole is one that cmd /c takes its outer quotes off: see cmd_texts),
+    and only when the words hold a character whose meaning to cmd a double quote changes
+    (& | < > ^ or a line end): without one, the line cmd hands on is cut, unescaped and
+    unredirected as the words joined by blanks are, and the quotes would only be read into
+    the words of a reading the guard made in error (bash -c "cmd /c \\"pwsh -c ...\\"" read
+    with "pwsh as a word)."""
+    if len(script) < 2 or not re.search(r"[&|<>^\r\n]", "".join(script)):
+        return []
+
+    def runtime(word):
+        if word and not re.search(r'[ \t\r\n"]', word):
+            return word
+        quoted = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', word)
+        return '"' + re.sub(r"(\\+)$", lambda m: m.group(1) * 2, quoted) + '"'
+
+    def legacy(word, doubled):
+        count = 0
+        for c in word:
+            if c == '"':
+                count += 1
+            elif c in PS_BLANKS and count % 2 == 0:
+                return '"' + (re.sub(r"(\\+)$", lambda m: m.group(1) * 2, word) if doubled else word) + '"'
+        return word
+
+    joined, out = " ".join(script), []
+    for line in (" ".join(runtime(w) for w in script),
+                 " ".join(legacy(w, True) for w in script if w),
+                 " ".join(legacy(w, False) for w in script if w)):
+        if line != joined and line not in out:
+            out.append(line)
+    return out
+
+
+def stop_parsed_programs(text):
+    """For each stop-parsing token --% of PowerShell text (see PS_STOP_PARSED), in order,
+    whether the program it is given to is cmd: the first word of the command it stands in,
+    from the last ; | & ( { = or line end before it outside quotes, past PowerShell's call
+    operators & and ., read without its quotes and backticks (see name), or a variable,
+    which may hold cmd (& $c /c --% ...): the guard does not read its value. Single quotes
+    ('' inside them is one) and double quotes (` escapes in them) hold a separator; what
+    follows a token, to the end of its line, is passed as written. One pass over text."""
+    out, start, quote, j = [], 0, "", 0
+    found = PS_STOP_PARSED.search(text)
+    while found:
+        while j < found.start():
+            c = text[j]
+            if quote == "'":
+                quote = "" if c == "'" and text[j + 1:j + 2] != "'" else quote
+                j += 1 + (c == "'" and text[j + 1:j + 2] == "'")
+                continue
+            if c == "`":
+                j += 2
+                continue
+            if quote:
+                quote = "" if c == '"' else quote
+            elif c in "'\"":
+                quote = c
+            elif c in ";|&({=\r\n":
+                start = j + 1
+            j += 1
+        words = text[start:found.start()].split()
+        while words[:1] in (["&"], ["."]):
+            words = words[1:]
+        first = words[0].replace("`", "").strip("'\"") if words else ""
+        out.append(name(first) == "cmd" or first.startswith("$"))
+        j, start, quote = found.end(), found.end(), ""
+        found = PS_STOP_PARSED.search(text, found.end())
+    return out
 
 
 def leave_stop_parsed(text, base, level):
     """Leave, as cmd text (see leave_cmd_text), what follows each stop-parsing token --% of
-    PowerShell text, to the end of its line, and what follows a /c, /k or /r in it: PowerShell
-    hands it to the program as written, quotes included, where the guard's reading of the
-    words has dropped them (cmd /c --% "pwsh -c "'&'" ; ..." keeps the & between quotes:
-    measured). Any program's: an extra reading, which can only add a denial."""
+    PowerShell text given to cmd (see stop_parsed_programs), to the end of its line, and what
+    follows a /c, /k or /r in it: PowerShell hands it to the program as written, quotes
+    included, where the guard's reading of the words has dropped them (cmd /c --% "pwsh -c
+    "'&'" ; ..." keeps the & between quotes: measured). An extra reading, which can only add
+    a denial; given to another program (git commit --% -m "...") it is not read as cmd text."""
     found = PS_STOP_PARSED.search(text)
-    while found:
-        rest = found.group(1)
-        leave_cmd_text(rest.lstrip(CMD_BLANKS), base, level)
-        switch = re.search(r"//?[ckr]", rest, re.I)
-        if switch:
-            leave_cmd_text(rest[switch.end():].lstrip(CMD_BLANKS), base, level)
+    for given in stop_parsed_programs(text):
+        if given:
+            rest = found.group(1)
+            leave_cmd_text(rest.lstrip(CMD_BLANKS), base, level)
+            switch = re.search(r"//?[ckr]", rest, re.I)
+            if switch:
+                leave_cmd_text(rest[switch.end():].lstrip(CMD_BLANKS), base, level)
         found = PS_STOP_PARSED.search(text, found.end())
 
 
@@ -3034,6 +3121,10 @@ def script_readings(word, script, sub, base, level, first=False):
         # after every other reading of the call (see run_cmd_handed): queued here, whatever
         # the budgets, each text once in a directory, at the least level it was found
         leave_cmd_text(joined, base, level)
+        # and as the calling program builds cmd's command line, with its quotes, after
+        # every other cmd text (see cmd_built_lines)
+        for line in cmd_built_lines(script):
+            leave_cmd_text(line, base, level, True)
     elif sub and "--%" in joined:
         # what PowerShell text hands on after its stop-parsing token, as written (see
         # leave_stop_parsed), read as cmd text in that phase too

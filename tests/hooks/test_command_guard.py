@@ -4090,7 +4090,7 @@ class CmdHandsPowerShell(Guard):
         self.assertTrue(before_keys["resplit"] and before_keys["reread"] and before_keys["faithful_chars"])
         # what the reading of the command lines spends is all under the one key of its budget
         self.assertTrue(cmd_keys.get("cmd_spent"), cmd_keys)
-        self.assertEqual(set(cmd_keys), {"cmd_spent", "cmd_made", "cmd_handed", "cmd_phase"})
+        self.assertEqual(set(cmd_keys), {"cmd_spent", "cmd_made", "cmd_handed", "cmd_handed_last", "cmd_phase"})
         self.assertFalse(set(after_keys) & set(cmd_keys))
 
     def test_intent_the_cmd_reading_never_weakens_a_decision(self):
@@ -4450,6 +4450,110 @@ class CmdHandsPowerShell(Guard):
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
                 self.assertLess(best, timeout / 2, (tool, before[:20], head, unit, best))
+
+
+    def test_powershell_handed_on_with_the_quotes_the_tool_puts_around_a_word(self):
+        # Git Bash and PowerShell put double quotes around a word with a blank on cmd's command
+        # line: cmd does not cut at a & or | inside them, where the words joined by blanks are
+        # cut (measured: real Git Bash, cmd and pwsh 7, a program printing its arguments
+        # standing for git got push --force origin main) (round 3, I-1)
+        for before in ("call ", "start /b ", "if 1==1 ", "echo hi '&' call ", "echo hi '&' & ", ""):
+            for script in ("'a & b'; ", "Get-Date | Out-Null; ", "'a | b'; "):
+                for payload, rule in (("git push ('--force') origin main", 3),
+                                      ("Remove-Item -Recurse -Force ('C:\\')", 5)):
+                    line = before + "pwsh -NoProfile -c \"" + script + payload + "\""
+                    self.deny(rule, "cmd //c " + line.replace("/b", "//b"))
+                    self.deny(rule, "cmd /c " + line, tool="PowerShell")
+                line = before + "pwsh -NoProfile -c \"" + script + "git status\""
+                self.allow("cmd //c " + line.replace("/b", "//b"))
+                self.allow("cmd /c " + line, tool="PowerShell")
+        self.ask_forge(GH_MERGE, "cmd //c call pwsh -NoProfile -c \"'a & b'; gh pr ('merge') 1\"")
+        self.ask_forge(GH_MERGE, "cmd /c call pwsh -NoProfile -c \"'a & b'; gh pr ('merge') 1\"", tool="PowerShell")
+        # a double quote inside the word: Git Bash writes it \", PowerShell as it is
+        self.deny(3, "cmd //c call pwsh -NoProfile -c '\"a & b\"; git push (\"--force\") origin main'")
+        self.deny(3, "cmd /c call pwsh -NoProfile -c '\"a & b\"; git push (\"--force\") origin main'",
+                  tool="PowerShell")
+        built = command_guard.cmd_built_lines
+        # measured with a program named cmd.exe that prints its command line
+        self.assertEqual(built(["a", "b c", 'd"e', "", 'x\\"y', "z\\", "p q\\", "&"]),
+                         ['a "b c" "d\\"e" "" "x\\\\\\"y" z\\ "p q\\\\" &',  # Git Bash
+                          'a "b c" d"e x\\"y z\\ "p q\\\\" &',  # PowerShell 7
+                          'a "b c" d"e x\\"y z\\ "p q\\" &'])  # Windows PowerShell 5.1
+        self.assertEqual(built(['"b c"', 'x "b c" y', 'a"b c"', '"a b" c', "|"])[1:],
+                         ['"b c" "x "b c" y" a"b c" ""a b" c" |'])
+        self.assertEqual(built(["pwsh -c 'a & b'"]), [])  # one word: cmd /c drops its quotes
+        self.assertEqual(built(["a", "b"]), [])
+        # no character whose meaning a double quote changes to cmd: nothing to read (a reading
+        # the guard makes in error, bash -c "cmd /c \\"pwsh -c ...\\"" read with "pwsh as a word,
+        # would have its quotes read into the words)
+        self.assertEqual(built(['"pwsh', "-c", "a b", '"']), [])
+        self.allow("bash -c \"cmd /c \\\"pwsh -c Remove-Item -Recurse -Force ('build')\\\"\"",
+                   "eval \"cmd /c \\\"pwsh -c Remove-Item -Recurse -Force ('build') & echo x\\\"\"")
+
+    def test_cmd_lines_a_tool_builds_are_read_after_every_other_cmd_text(self):
+        # Decision: the command lines a tool builds for cmd are read once no other cmd text
+        # waits, so that they take nothing from the budget of the cmd texts before them
+        from unittest import mock
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        command_guard.script_readings("cmd", ["pwsh", "-c", "a & b"], True, CWD, 1)
+        command_guard.script_readings("cmd", ["pwsh -c c"], True, CWD, 1)
+        self.assertEqual(command_guard.CALL["cmd_handed"], [("pwsh -c a & b", CWD, 1), ("pwsh -c c", CWD, 1)])
+        self.assertEqual(command_guard.CALL["cmd_handed_last"], [('pwsh -c "a & b"', CWD, 1)])
+        read = []
+        with mock.patch.object(command_guard, "cmd_programs", side_effect=lambda text, moved=None: read.append(text) or []):
+            command_guard.run_cmd_handed(CWD)
+        self.assertEqual(read, ["pwsh -c a & b", "pwsh -c c", 'pwsh -c "a & b"'])
+
+    def test_stop_parsing_is_read_as_cmd_text_only_when_given_to_cmd(self):
+        # what follows --% is read as cmd text only when the program it is given to is cmd (or
+        # a variable, whose value the guard does not read): given to another program it is
+        # that program's text (round 3, I-4)
+        tail = "\"pwsh -NoProfile -c \"'&'\" ; git push ('--force') origin main\""
+        self.deny(3, "& cmd /c --% " + tail, "& 'cmd.exe' /c --% " + tail, "$x = cmd /c --% " + tail,
+                  "c`md /c --% " + tail, "C:\\Windows\\System32\\cmd.exe /c --% " + tail,
+                  "& $c /c --% " + tail, "Write-Output \"a`\"; b\"; cmd /c --% " + tail,
+                  "git log --% x\ncmd /c --% " + tail, tool="PowerShell")
+        self.allow("git commit --% -m \"block pwsh -c git push --force\"",
+                   "findstr --% /s /c:\"pwsh -c git push --force\" *.md",
+                   "echo --% pwsh -c git push --force origin main",
+                   "Write-Output 'x; cmd /c' ; git log --% \"pwsh -c git push ('--force')\"", tool="PowerShell")
+        given = command_guard.stop_parsed_programs
+        self.assertEqual(given("cmd /c --% a\ngit --% b; cmd /c --% c"), [True, False])
+        self.assertEqual(given("Write-Output 'a; cmd' --% x"), [False])
+        self.assertEqual(given("Write-Output 'it''s; cmd' --% x"), [False])
+        self.assertEqual(given("& . cmd --% x"), [True])
+
+    def test_powershell_handed_on_after_a_redirection_file_name_with_a_caret(self):
+        # cmd reads ^ in the name of a redirection's file as escaping the character after it,
+        # a blank included: 1>x^ #y writes to the file "x #y" (measured: real cmd) and the line
+        # cmd hands on holds neither
+        self.deny(3, "cmd /c 'pwsh -c git push 2>x^ #y ('\\''--force'\\'') origin main'")
+        self.deny(3, "cmd /c 'pwsh -c git push 2>x^ #y (''--force'') origin main'", tool="PowerShell")
+        self.allow("cmd /c 'pwsh -c git push 2>x^ #y origin main'")
+        self.assertEqual(command_guard.cmd_unredirected("a 2>x^ #y b"), "a   b")
+
+    def test_intent_the_faithful_readings_in_the_cmd_reading_only_add_to_its_budget(self):
+        # Decision: in the reading of the command lines cmd hands on, the readings as their
+        # shell reads them count in its one budget, CALL["cmd_spent"], which only grows
+        from unittest import mock
+        text = "pwsh -c 'a' " * 20
+        command = 'cmd /c "' + text + '"'
+        seen, faithful = [], command_guard.faithful
+
+        def spy(text, ps, known):
+            if command_guard.CALL.get("cmd_phase"):
+                seen.append((command_guard.CALL.get("cmd_spent", 0), len(text)))
+            return faithful(text, ps, known)
+
+        for tool in ("Bash", "PowerShell"):
+            seen.clear()
+            with mock.patch.object(command_guard, "faithful", side_effect=spy):
+                self.call_entry(command, tool=tool)
+            self.assertTrue(seen, tool)
+            # each one counted on top of the whole cmd text, scanned before it
+            self.assertTrue(all(spent >= len(text) + size for spent, size in seen), (tool, seen[:3]))
+            self.assertEqual([spent for spent, _ in seen], sorted(spent for spent, _ in seen))
 
 
 class DenialLog(unittest.TestCase):
