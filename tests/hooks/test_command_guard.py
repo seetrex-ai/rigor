@@ -4182,6 +4182,37 @@ class CmdHandsPowerShell(Guard):
                           (";", ["powershell", "-c", "a & b", "('c'"], [], 0)])
         self.assertEqual(read("pwsh -c a ^& b"), [(";", ["pwsh", "-c", "a", "&", "b"], [], 0)])
         self.assertEqual(read("echo a,b;c=d & where.exe mypwsh"), [])
+        # a vertical tab or a no-break space right after the name is skipped as well: pwsh
+        # gets -NoProfile as its first word (measured: real cmd /d /c, real pwsh 7, argv got
+        # push --force origin main)
+        for blank in ("\x0b", "\xa0"):
+            line = "pwsh%s-NoProfile -c argv push ('--force') origin main" % blank
+            self.assertEqual(read(line)[0], (";", ["pwsh", "-NoProfile", "-c", "argv", "push", "('--force')", "origin",
+                                                   "main"], [], 0), repr(line))
+
+    def test_cmd_handed_command_line_is_no_bash_line(self):
+        # cmd hands pwsh //wd as written (no Git Bash in between), and pwsh does not take it
+        # for -wd: it stops with "The argument '//wd' is not recognized as the name of a script
+        # file" and runs nothing (measured: real cmd /d /c, real pwsh 7). The command lines cmd
+        # hands on are read in PowerShell syntax, so the reading of a line as Git Bash hands it
+        # over (//wd as /wd, see git_bash_line) is not made for them: Remove-Item is not read in C:\
+        self.allow("cmd /c \"pwsh //wd C:\\ -c Remove-Item -Recurse -Force Users\"", tool="PowerShell")
+        self.allow("cmd /c \"pwsh //wd C:\\ -c Remove-Item -Recurse -Force Users\"")
+        self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"", tool="PowerShell")
+        self.deny(5, "cmd /c \"pwsh -wd C:\\ -c Remove-Item -Recurse -Force Users\"")
+
+    def test_cmd_handed_text_at_the_nesting_limit_is_not_read(self):
+        # cmd text left at MAX_NESTING is not read: rule 8 asks. script_readings leaves cmd text
+        # only from levels below MAX_NESTING (run and run_later stop there first), so from the
+        # entry this branch is not reached; it holds the limit if a caller ever leaves deeper text
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        for level, read in ((command_guard.MAX_NESTING, False), (command_guard.MAX_NESTING - 1, True)):
+            command_guard.CALL.clear()
+            command_guard.CALL["cmd_handed"] = [("pwsh", CWD, level)]  # pwsh alone: it hands on no script
+            command_guard.run_cmd_handed(CWD)
+            self.assertEqual(command_guard.CALL.get("unanalysed"), None if read else command_guard.TOO_DEEP, level)
+            self.assertEqual("cmd_chars" in command_guard.CALL, read, level)  # counted only when read
 
     def test_analysis_of_cmd_text_is_fast_on_99000_hostile_characters(self):
         # the hook as it runs, interpreter start included, on the costliest cmd text measured
