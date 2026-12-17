@@ -141,8 +141,12 @@ failures has not been verified by running them.
   ratio is larger and the time added small: this reading added 0.34 to 0.44 seconds as a
   hook process, 1.5 to 4.2 times what the guard took before it (0.12 seconds before it, 0.52
   after, for one of 3 000 characters), and 0.6 to 0.9 seconds held to half the CPU (measured
-  in the review). These are the worst cases of a sample, not a bound: a slower or busier
-  machine takes longer.
+  in the review). Many small cmd texts each with a PowerShell group cost more than their
+  characters say, since the budget counts characters and not the texts and lines read: 99 000
+  characters of `cmd /c "pwsh pwsh @(N)";` repeated took 1.10 seconds as a hook process with
+  the Bash tool, 0.27 before this reading (4.1 times; 2.9 to 4.1 times on similar forms, with
+  either tool; measured on a loaded machine in the last review). These are the worst cases of
+  a sample, not a bound: a slower or busier machine takes longer.
 - **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
   `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
   `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
@@ -508,14 +512,25 @@ How the guard reads a command, for every rule:
   expanded; the line another program builds for cmd (Python's `subprocess`, a program given
   cmd's command line whole) is not modeled beyond the forms above; a `--%` given to cmd
   through an alias or a command that is not its first word (`Start-Process`) is not read as
-  cmd text; `cmd /c`'s exception that
+  cmd text, nor one given to cmd named in a form the guard does not take for cmd or a
+  variable (`& ${env:ComSpec} /c --% ...`, `& (gcm cmd) /c --% ...`, `& <#x#> $c /c --% ...`),
+  and the guard takes the text after a `--%` to the end of its line, where pwsh ends it at a
+  `|` or `&&`, so a `--%` given to cmd after an earlier one on the same line is not read
+  either (`whoami --% x | & $env:ComSpec /c --% "pwsh -NoProfile -c "'&'" ; git push
+  ('--force') origin main"` is allowed: measured, the push runs with `--force`); cmd drops
+  every carriage return of its line, inside quotes too, and the guard does not, so a name
+  split by one (`p` CR `wsh`) is not found (measured: cmd runs pwsh; the same holds for any
+  command cmd runs, `git push --for` CR `ce`, outside this reading); `cmd /c`'s exception that
   keeps both outer quotes (exactly two quotes, no special character between them, a program
   name inside) is not modeled, the text is read both ways; a change of directory is not
   followed to its target, so a deletion after it is judged as in a directory the guard does
   not know; the directory that `start /d` gives the program it starts is not followed
   either (the command line of `cmd /c "start /b /d C:\ pwsh -c ..."` is read in the
-  directory cmd is in); how Windows PowerShell 5.1 reads `""` inside double quotes on that
-  line is not measured; and past its own budget (`MAX_CMD_HANDED`, see "Commands the guard
+  directory cmd is in); the line is split by pwsh 7's rules for `powershell` too, while
+  Windows PowerShell 5.1 reads `""` inside double quotes as a quote that also closes them
+  (measured: `powershell -NoProfile -c "Write-Output 'A ""B"" C'"` prints `A "B C` in 5.1,
+  `A "B" C` in pwsh 7), so `cmd /c 'powershell -NoProfile -c "echo "" #"""" ; git push
+  --force origin main ; #"'` is allowed where 5.1 runs the push (the same without cmd); and past its own budget (`MAX_CMD_HANDED`, see "Commands the guard
   does not analyse") the rest is not read and rule 8 asks.
 - **PowerShell words hidden in an expression.** A group that is not literal gives the
   command words the guard does not read: an operator other than `+` and `,`
@@ -1072,6 +1087,12 @@ Smaller ones, from the same caution:
   nested cmd drops them and cuts at a `&` inside them: `cmd /c cmd /c "pwsh -c Remove-Item
   -Recurse -Force ('build') & cd .."` is denied by rule 5 (the guard reads the `cd` as part of
   the pwsh script), where pwsh deletes `build` inside the project and cmd then moves.
+- The words of the line cmd hands to `pwsh -c` are also read as the words of one command, so
+  a `;` glued to a word of a pwsh script handed on by cmd does not end its command:
+  `cmd /c "pwsh -c Remove-Item -Recurse -Force build; cd .."`, `...; Get-ChildItem ..`,
+  `...; git -C .. status` and `cmd /c "pwsh -c Remove-Item -Recurse -Force (Join-Path $PWD
+  build)"` are denied by rule 5, which earlier versions allowed; typed in PowerShell they are
+  allowed.
 - A `,`, `;` or `=` right after a `powershell` or `pwsh` name in cmd text is skipped as one
   of cmd's delimiters, and the rest read as the program's command line; real pwsh 7 gets it
   as part of its first argument, `,-NoProfile`, prints its usage and runs nothing (measured:
