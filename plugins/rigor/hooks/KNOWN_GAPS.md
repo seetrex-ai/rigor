@@ -76,8 +76,8 @@ failures has not been verified by running them.
   long one may not, and rule 8 asks). The readings of a text as its shell reads it (see
   "Text read as its shell reads it") count what they hand on against budgets of their own
   of the same size, and with PowerShell, read as two versions, they spend them sooner. The
-  command lines cmd hands to `powershell` and `pwsh`, read after all of them, have budgets
-  of their own as well (`MAX_CMD_HANDED`, below).
+  command lines cmd hands to `powershell` and `pwsh`, read after all of them, have one
+  budget of their own (`MAX_CMD_HANDED`, below).
   There is no single length from which rule 8 asks: it depends on how the script ends as
   well as on its length, and the answer does not grow with the length. Measured every
   1 000 characters with ``Write-Host "a`nb"; `` repeated as a script that its shell reads
@@ -105,24 +105,34 @@ failures has not been verified by running them.
   end of the call (see "PowerShell quotes and braced variables" below); those readings have
   a budget of their own, so that they never take the budget of the readings above. Past
   it they are not made. The command itself is always read so, and not counted.
-- **More command lines that cmd hands to `powershell` or `pwsh` than the guard reads in one
-  call** (`MAX_CMD_HANDED`, 300 000 characters). These command lines are read after every
-  other reading of the call (see "The command line cmd hands to `powershell` or `pwsh`"
-  below), each counted before it is read, against a budget of their own; the scripts they
-  hand on are counted against budgets of their own too, so that they never take the budget
-  of the readings above. Past it the remaining command lines are not read, rule 8 asks, and
-  a denial found before still wins. Every place the name stands is a reading of its own,
-  up to the end of its cmd command, so cmd text that names `pwsh` many times spends it
-  sooner: `cmd /c "echo pwsh a pwsh a ..."` of 75 000 characters is asked. The slowest cmd
-  text of 99 000 characters measured, with the PowerShell tool, was
-  `cmd /c "pwsh pwsh pwsh pwsh pwsh -c ` followed by ``"a" ('b') ‘c’ $(d) `f, `` repeated: it
-  took 3.9 to 4.2 seconds as a hook process in quiet runs, and up to 6.8 seconds while the
-  machine was busy with other work (other texts of the sample, such as one that begins
-  `cd .. & pwsh pwsh pwsh -c`, reached 5.7 then), more than the slowest command above;
-  about half of it is this reading, spent in the readings of the scripts the command lines
-  hand on (each against a budget of its own of 300 000 characters), not in `MAX_CMD_HANDED`
-  itself: a third of it changed that time by less than the noise. These are the worst cases
-  of a sample, not a bound: a slower machine takes longer.
+- **More work on the command lines that cmd hands to `powershell` or `pwsh` than the guard
+  does in one call** (`MAX_CMD_HANDED`, 300 000 characters). These command lines are read
+  after every other reading of the call (see "The command line cmd hands to `powershell` or
+  `pwsh`" below), against one budget for that whole reading: each cmd text and each of its
+  variants (without its outer quotes, as Git Bash hands it on, without its redirections) is
+  counted before it is scanned, each command line before it is read, and every reading made
+  below them (the scripts they hand on, those read again as their tokenizer and their shell
+  read them, the tokens read again) in the same count, so that it never takes the budget of
+  the readings above. Past it the rest is not read, rule 8 asks, and a denial found before
+  still wins. A long command line handed on by cmd spends it soon, since it is scanned once
+  for each variant and read several ways, so that rule 8 may ask on a legitimate one (a
+  false question): `cmd /c "pwsh -NoProfile -c Write-Output abc; Write-Output abc; ..."` was
+  asked from 50 000 characters with either tool (measured every 1 000 characters; a script
+  of `Get-ChildItem ... | Where-Object { ... } | ForEach-Object { ... }; ` repeated was not
+  asked up to 99 000). Every place the name stands is a reading of its own, up to the end of
+  its cmd command, so cmd text that names `pwsh` many times spends it sooner, and a single
+  name before a long enough line spends it alone. Cost: the slowest cmd texts of 99 000
+  characters measured in the review of this reading (`cmd /c "pwsh pwsh pwsh pwsh pwsh -c `
+  followed by ``"a" ('b') ‘c’ $(d) `f, `` repeated, with `gh pr merge 1; ` before it, or
+  with four `-wd` values, and the same units behind five `pwsh ... --% -c` with the
+  PowerShell tool, which took 13 seconds with a budget for each kind of reading) took 1.4 to
+  3.1 seconds as a hook process in quiet runs, at most 1.1 times what the guard took on them
+  before this reading, and up to 7.2 seconds with the process held to a CPU rate about 2.1 to
+  2.4 times slower, at most 1.13 times. On cmd texts made to spend the whole budget with few
+  characters (3 000 to 12 000 characters of `pwsh` names, `-wd` values or nested `cmd /c`
+  around those units), this reading added up to 0.4 seconds as a hook process (0.13 seconds
+  before it, 0.51 after, for one of 3 000 characters). These are the worst cases of a
+  sample, not a bound: a slower machine takes longer.
 - **An encoded command handed to PowerShell.** `powershell` or `pwsh` given `-e`, `-ec`,
   `-ea`, an abbreviation of `-EncodedCommand` from `-en` on, or an abbreviation of
   `-EncodedArguments` from `-encodeda` on (written `-x`, `/x` or `--x` alike) runs a script
@@ -449,11 +459,18 @@ How the guard reads a command, for every rule:
   splits them (at blanks and tabs outside double quotes), and reads it as that program's
   command line in PowerShell syntax: `cmd /c "pwsh -c git push ('--force') origin main"` and
   `cmd /c "call pwsh -c git push ('--force') origin main"` are denied. The cmd text is also
-  read with its redirections that duplicate a handle taken out, as cmd takes them out
-  (`cmd /c "2>&1pwsh -c git push ('--force') origin main"`), and, when it begins with a
-  double quote, without its first and last double quote, which `cmd /c` drops (a `&` between
-  two inner quotes is then quoted: `cmd /c --% "pwsh -c "'&'" ; git push ('--force') origin
-  main"` with the PowerShell tool); with the PowerShell tool, what follows the stop-parsing
+  read with its redirections taken out, as cmd takes them out of the line, the file a
+  redirection names with it (`cmd /c "2>&1pwsh -c git push ('--force') origin main"`, and
+  `cmd /c "pwsh -c git push 2>#x ('--force') origin main"`, where PowerShell would read `#x`
+  as the start of a comment: measured, real cmd takes `2>#x` out and creates `#x`), and, when
+  it begins with a double quote, without its first and last double quote, which `cmd /c`
+  drops (a `&` between two inner quotes is then quoted: `cmd /c --% "pwsh -c "'&'" ; git
+  push ('--force') origin main"` with the PowerShell tool). When it holds a double quote, it
+  is also read as Git Bash hands it to cmd: Git Bash writes each `"` as `\"` inside the
+  quotes it adds around the word, which `cmd /c` drops, and pwsh reads `\"` as a quote that
+  is a character of the word (`cmd //c 'pwsh -NoProfile -c "#" ; git push ('\''--force'\'')
+  origin main'` runs the push, where the text as written makes `#` a comment: measured with
+  real Git Bash, cmd and pwsh 7). With the PowerShell tool, what follows the stop-parsing
   token `--%` to the end of its line (and what follows a `/c`, `/k` or `/r` in it) is read
   as cmd text too, quotes included, as PowerShell hands it on. When the cmd text before the
   name (an earlier cmd command, or the same one before the name) holds `cd`, `chdir`,
@@ -465,14 +482,16 @@ How the guard reads a command, for every rule:
   "Known false denial"). What stays: cmd's variables (`%x%`, `!x!`) in that line are not
   expanded; without `--%` the line is rebuilt from the guard's words of cmd's script joined
   by blanks, not the exact line Git Bash or PowerShell builds for cmd (where those words
-  lost double quotes that cmd would see, the cut at a `&` may differ); cmd's other
-  redirections (`>file`, `<file`) are not taken out of the line; `cmd /c`'s exception that
+  lost double quotes that cmd would see, the cut at a `&` may differ; the reading as Git Bash
+  hands it on is made with the PowerShell tool too, see "Known false denial"); `cmd /c`'s exception that
   keeps both outer quotes (exactly two quotes, no special character between them, a program
   name inside) is not modeled, the text is read both ways; a change of directory is not
   followed to its target, so a deletion after it is judged as in a directory the guard does
-  not know; how Windows PowerShell 5.1 reads `""` inside double quotes on that line is not
-  measured; and past its own budget (`MAX_CMD_HANDED`, see "Commands the guard does not
-  analyse") the rest is not read and rule 8 asks.
+  not know; the directory that `start /d` gives the program it starts is not followed
+  either (the command line of `cmd /c "start /b /d C:\ pwsh -c ..."` is read in the
+  directory cmd is in); how Windows PowerShell 5.1 reads `""` inside double quotes on that
+  line is not measured; and past its own budget (`MAX_CMD_HANDED`, see "Commands the guard
+  does not analyse") the rest is not read and rule 8 asks.
 - **PowerShell words hidden in an expression.** A group that is not literal gives the
   command words the guard does not read: an operator other than `+` and `,`
   (``git reset ("--{0}" -f 'hard')``), a variable, a number or a command inside it, or a
@@ -1003,16 +1022,25 @@ Smaller ones, from the same caution:
   its command line ("The command line cmd hands to `powershell` or `pwsh`"):
   `cmd /c "echo pwsh -c git push ('--force') origin main"` and
   `cmd /c "echo see powershell -c git push --force origin main"` are denied by rule 3,
-  where cmd prints a line and runs nothing. A name after a letter, a digit or `_`, or
-  before one or a `-`, is not read so (`echo mypwsh ...`, `echo pwshx ...`), and a printed line that the rules
-  do not touch stays allowed (`cmd /c "echo pwsh is installed"`).
+  where cmd prints a line and runs nothing. A name after a letter of any script, a digit
+  or `_`, or before one, a `-` or a `.` (other than the one after `.exe`), is not read so
+  (`echo mypwsh ...`, `echo pwshx ...`, `echo épwsh ...`, `echo pwsh. ...`), and a printed
+  line that the rules do not touch stays allowed (`cmd /c "echo pwsh is installed"`).
 - A `cd`, `chdir`, `pushd` or `popd` anywhere in cmd text before a `powershell` or `pwsh`
   name, also where cmd only prints it, or as part of another word or a path (`echo cd`,
   `echo %cd%`, `C:\cd\tool`), puts that command line in a directory the guard is unsure
   of ("The command line cmd hands to `powershell` or `pwsh`"): a recursive forced deletion
   of a relative path there is denied by rule 5
   (`cmd /c "echo cd & pwsh -c Remove-Item -Recurse -Force ('build')"`), where cmd did not
-  move.
+  move. A real `cd` to a folder inside the project does the same, since the guard does not
+  follow it: `cmd /c "cd build && pwsh -c Remove-Item -Recurse -Force out"` is denied, which
+  earlier versions allowed.
+- cmd text that holds a double quote is also read as Git Bash hands it to cmd, each `"` as
+  `\"` ("The command line cmd hands to `powershell` or `pwsh`"), with the PowerShell tool
+  too, where pwsh 7 and Windows PowerShell 5.1 hand cmd the quotes as they are (measured: a
+  program that prints its arguments, started by cmd from either, got `#`, not `"#"`):
+  `cmd /c 'pwsh -c "#" ; git push (''--force'') origin main'` is denied by rule 3 with the
+  PowerShell tool, where pwsh reads `#` as the start of a comment and runs nothing.
 - A `,`, `;` or `=` right after a `powershell` or `pwsh` name in cmd text is skipped as one
   of cmd's delimiters, and the rest read as the program's command line; real pwsh 7 gets it
   as part of its first argument, `,-NoProfile`, prints its usage and runs nothing (measured:
