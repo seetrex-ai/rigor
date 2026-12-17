@@ -4088,9 +4088,9 @@ class CmdHandsPowerShell(Guard):
         self.assertTrue([event for event in before if event[0] == "split" and event[4]])  # the faithful ones too
         self.assertEqual(after_keys, before_keys)
         self.assertTrue(before_keys["resplit"] and before_keys["reread"] and before_keys["faithful_chars"])
-        for key in ("cmd_chars", "cmd_faithful_resplit", "cmd_reread", "cmd_faithful_chars"):
-            self.assertTrue(cmd_keys.get(key), (key, cmd_keys))
-        # what the reading of the command lines spends is all under keys of its own
+        # what the reading of the command lines spends is all under the one key of its budget
+        self.assertTrue(cmd_keys.get("cmd_spent"), cmd_keys)
+        self.assertEqual(set(cmd_keys), {"cmd_spent", "cmd_made", "cmd_handed", "cmd_phase"})
         self.assertFalse(set(after_keys) & set(cmd_keys))
 
     def test_intent_the_cmd_reading_never_weakens_a_decision(self):
@@ -4104,32 +4104,57 @@ class CmdHandsPowerShell(Guard):
             rc, out = self.call_entry(long_echo, tool=tool)
             self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)  # past its own budget: rule 8 asks
 
-    def test_intent_the_cmd_reading_has_budgets_of_its_own(self):
-        # Decision: the command lines cmd hands on are counted, before they are read, against
-        # MAX_CMD_HANDED: past it rule 8 asks, and a denial found still wins; the budgets of
-        # the readings before it do not bound it
+    def test_intent_the_cmd_reading_has_one_budget_of_its_own(self):
+        # Decision: the whole reading of the command lines cmd hands on (the cmd text and its
+        # variants scanned, the command lines read, every reading made below them) is counted,
+        # before it is made, against one budget, MAX_CMD_HANDED, the size each of the six
+        # budgets that reading had before had on its own (round 2, C-2): past it rule 8 asks,
+        # and a denial found still wins; the budgets of the readings before it do not bound it
         from unittest import mock
         self.assertEqual(command_guard.MAX_CMD_HANDED, command_guard.MAX_RESPLIT)
         many = 'cmd /c "call pwsh -c git status & pwsh -c Write-Output ' + "a" * 100 + '"'
         self.assertEqual(self.call_entry(many)[1], "")
-        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 60):
+        pushed = "cmd /c \"call pwsh -c git push ('--force') origin main\"; " \
+                 "cmd /c \"pwsh -c Write-Output " + "a" * 2000 + '"'
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 1000):
             for tool in ("Bash", "PowerShell"):
                 rc, out = self.call_entry(many, tool=tool)
+                self.assertEqual(out, "")  # within the budget
+                rc, out = self.call_entry(many.replace("a" * 100, "a" * 1000), tool=tool)
                 self.assertIn(command_guard.TOO_MANY_SCRIPTS, out)
-                rc, out = self.call_entry(many + "; git push --force origin main", tool=tool)
+                rc, out = self.call_entry(many.replace("a" * 100, "a" * 1000) + "; git push --force origin main",
+                                          tool=tool)
                 self.assertIn("rule 3", out)
                 # what is read before the budget runs out is judged
-                rc, out = self.call_entry(many.replace("git status", "git push ('--force') origin main"), tool=tool)
+                rc, out = self.call_entry(pushed, tool=tool)
                 self.assertIn("rule 3", out)
-        # the count itself: each reading is counted before it is read, and the one that would
-        # pass the budget is not made, nor any after it
+                self.assertLessEqual(command_guard.CALL["cmd_spent"], 1000)
+        # the count itself: the text (its one variant here) and each command line, each counted
+        # before it is scanned or read; the one that would pass the budget is not read, nor any
+        # after it
         command_guard.CALL.clear()
         self.addCleanup(command_guard.CALL.clear)
-        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 19):
-            read = command_guard.cmd_programs("call pwsh a & call pwsh b c d e f g h & pwsh i")
+        text = "call pwsh a & call pwsh b c d e f g h & pwsh i"
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", len(text) + 1 + len(" a ") + 1 + 15):
+            read = command_guard.cmd_programs(text)
         self.assertEqual(read, [(";", ["pwsh", "a"], [], 0)])
-        self.assertEqual(command_guard.CALL["cmd_chars"], 4)
+        self.assertEqual(command_guard.CALL["cmd_spent"], len(text) + 1 + len(" a ") + 1)
         self.assertEqual(command_guard.CALL["unanalysed"], command_guard.TOO_MANY_SCRIPTS)
+        # a text longer than the budget is not scanned at all, and a variant other than the
+        # text itself is counted twice, made and scanned
+        command_guard.CALL.clear()
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", len(text)), \
+                mock.patch.object(command_guard, "cmd_lines", side_effect=AssertionError):
+            self.assertEqual(command_guard.cmd_programs(text), [])
+        self.assertNotIn("cmd_spent", command_guard.CALL)
+        command_guard.CALL.clear()
+        quoted = '"pwsh a"'
+        with mock.patch.object(command_guard, "MAX_CMD_HANDED", 10 ** 6):
+            command_guard.cmd_programs(quoted)
+        variants = list(command_guard.cmd_texts(quoted))
+        self.assertEqual(variants, [quoted, "pwsh a", '\\"pwsh a\\"'])
+        # each variant, then the command line read from it: ' a"', ' a', ' a\\"'
+        self.assertEqual(command_guard.CALL["cmd_spent"], (8 + 1) + 4 + (2 * 6 + 1) + 3 + (2 * 10 + 1) + 5)
         # earlier readings that spend MAX_RESPLIT to its end leave the reading of the command
         # lines cmd hands on whole
         command = ("eval 'echo " + "b " * 200 + "'; cmd /c 'echo " + "c " * 200 + "'; "
@@ -4179,7 +4204,10 @@ class CmdHandsPowerShell(Guard):
         read = command_guard.cmd_programs
         self.assertEqual(read("echo a ^& pwsh -c x & powershell -c \"a & b\" ('c') | more"),
                          [(";", ["pwsh", "-c", "x"], [], 0), (";", ["powershell", "-c", "a & b", "('c')"], [], 0),
-                          (";", ["powershell", "-c", "a & b", "('c'"], [], 0)])
+                          (";", ["powershell", "-c", "a & b", "('c'"], [], 0),
+                          # as Git Bash hands it to cmd (see git_bash_quoted)
+                          (";", ["powershell", "-c", '"a', "&", 'b"', "('c')"], [], 0),
+                          (";", ["powershell", "-c", '"a', "&", 'b"', "('c'"], [], 0)])
         self.assertEqual(read("pwsh -c a ^& b"), [(";", ["pwsh", "-c", "a", "&", "b"], [], 0)])
         self.assertEqual(read("echo a,b;c=d & where.exe mypwsh"), [])
         # a vertical tab or a no-break space right after the name is skipped as well: pwsh
@@ -4212,7 +4240,7 @@ class CmdHandsPowerShell(Guard):
             command_guard.CALL["cmd_handed"] = [("pwsh", CWD, level)]  # pwsh alone: it hands on no script
             command_guard.run_cmd_handed(CWD)
             self.assertEqual(command_guard.CALL.get("unanalysed"), None if read else command_guard.TOO_DEEP, level)
-            self.assertEqual("cmd_chars" in command_guard.CALL, read, level)  # counted only when read
+            self.assertEqual("cmd_spent" in command_guard.CALL, read, level)  # counted only when read
 
     def test_powershell_handed_on_after_a_redirection_that_duplicates_a_handle(self):
         # cmd takes 2>&1, >&2 or <&3 out of the command line: its & ends no command, and a
@@ -4248,9 +4276,10 @@ class CmdHandsPowerShell(Guard):
         self.deny(3, self.wrapped(text, "Bash"))
         self.allow("cmd /c --% \"pwsh -NoProfile -c \"'&'\" ; git push origin main\"",
                    "cmd /c --% \"pwsh -c git status\"", tool="PowerShell")
-        self.assertEqual(command_guard.cmd_texts('"a "b" c" 2>&1'),
-                         ['"a "b" c" 2>&1', 'a "b" c 2>&1', '"a "b" c"  ', 'a "b" c  '])
-        self.assertEqual(command_guard.cmd_texts("a b"), ["a b"])
+        self.assertEqual(list(command_guard.cmd_texts('"a "b" c" 2>&1')),
+                         ['"a "b" c" 2>&1', 'a "b" c 2>&1', '\\"a \\"b\\" c\\" 2>&1', '"a "b" c"  ', 'a "b" c  ',
+                          '\\"a \\"b\\" c\\"  '])
+        self.assertEqual(list(command_guard.cmd_texts("a b")), ["a b"])
 
     def test_powershell_handed_on_after_cmd_changes_its_directory(self):
         # pwsh starts in the directory cmd is in: after a cd, chdir, pushd or popd of the cmd
@@ -4331,24 +4360,96 @@ class CmdHandsPowerShell(Guard):
                          [(text, CWD, 3), (text, CWD, 1), (text, "C:\\other", 2)])
         self.assertEqual(command_guard.CALL["cmd_made"], {(text, CWD): 1, (text, "C:\\other"): 2})
 
+    def test_powershell_handed_on_by_cmd_from_git_bash(self):
+        # Git Bash writes each " of cmd's text as \\" on cmd's command line, inside the quotes it
+        # adds around the word, which cmd /c drops: pwsh reads \\" as a double quote that is a
+        # character of the word, so "#" is a string and the push runs (measured by the session:
+        # real Git Bash, cmd and pwsh 7, the argument printer got push --force origin main).
+        # Read as written, # starts a comment (round 2, C-1)
+        self.deny(3, "cmd //c 'pwsh -NoProfile -c \"#\" ; git push ('\\''--force'\\'') origin main'",
+                  "cmd /c 'pwsh -NoProfile -c \"#\" ; git push --force origin main'",
+                  "cmd //c 'powershell -c \"#\" ; Remove-Item x; git push ('\\''--force'\\'') origin main'")
+        self.allow("cmd //c 'pwsh -NoProfile -c \"#\" ; git push origin main'",
+                   "cmd //c 'pwsh -NoProfile -c \"git status\"'")
+        self.assertEqual(command_guard.git_bash_quoted('pwsh -c "#" a\\"b \\c'), 'pwsh -c \\"#\\" a\\\\\\"b \\c')
+        self.assertIn((";", ["pwsh", "-c", '"#"', ";", "git"], [], 0), command_guard.cmd_programs('pwsh -c "#" ; git'))
+
+    def test_powershell_handed_on_after_stop_parsing_inside_a_script(self):
+        # PowerShell text that a script hands to pwsh holds --%: what follows it reaches cmd as
+        # written, quotes included, and cmd hands pwsh the & between quotes (see the PowerShell
+        # tool case in test_powershell_handed_on_when_cmd_drops_the_outer_quotes); here the
+        # PowerShell text is a script of the Bash tool, read through script_readings (round 2, I-3)
+        c = "pwsh -c 'cmd /c --% \"pwsh -NoProfile -c \"'\"'\"'&'\"'\"'\" ; git push ('\"'\"'--force'\"'\"') origin main\"'"
+        self.deny(3, c)
+        self.allow(c.replace("('\"'\"'--force'\"'\"') ", ""))
+
+    def test_powershell_handed_on_after_cmd_changes_its_directory_in_the_same_line(self):
+        # a cd before the name in the same line of cmd text, a nested cmd /c's with its & escaped
+        # for the outer one: pwsh starts in the directory the cd leaves (round 2, I-4)
+        for tool in ("Bash", "PowerShell"):
+            self.deny(5, "cmd /c \"cmd /c cd .. ^& pwsh -c Remove-Item -Recurse -Force ('proj')\"", tool=tool)
+            self.allow("cmd /c \"cmd /c echo x ^& pwsh -c Remove-Item -Recurse -Force ('proj')\"", tool=tool)
+
+    def test_powershell_handed_on_after_a_file_redirection(self):
+        # cmd takes a redirection to a file out of the command line, the file name with it, before
+        # it hands the line on: PowerShell would read #x as the start of a comment (measured: real
+        # cmd creates #x for echo A 2>#x,(y) B and prints A ,(y) B) (round 2, I-1)
+        for c in ("cmd //c \"pwsh -c git push 2>#x ('--force') origin main\"",
+                  "cmd //c \"pwsh -c git push 2>>#x ('--force') origin main\"",
+                  "cmd //c \"pwsh -c git push >#x ('--force') origin main\"",
+                  "cmd //c \"pwsh -c git push <#x ('--force') origin main\"",
+                  "cmd //c \"pwsh -c git push 2> \\\"#x y\\\" ('--force') origin main\""):
+            self.deny(3, c)
+            self.deny(3, c.replace("//c", "/c").replace('\\"', '`"'), tool="PowerShell")
+        allowed = ("cmd /c \"pwsh -c git push 2>#x origin main\"", "cmd /c \"echo a 2>#x ('--force')\"")
+        self.allow(*allowed)
+        self.allow(*allowed, tool="PowerShell")
+        read = command_guard.cmd_unredirected
+        self.assertEqual(read('echo A 2>#x,(y) B'), "echo A  ,(y) B")
+        self.assertEqual(read('a 2>&1 b >"q r"s c ^>x "d>e" f>>g<h|i'), 'a   b   c ^>x "d>e" f  |i')
+        self.assertEqual(read("a >\x0b#x\xa0b 2>#x\xffb c"), "a  \xa0b   c")
+
+    def test_names_cmd_does_not_run_as_powershell(self):
+        # a letter or digit of any script before the name, or a . after it (other than after
+        # .exe), makes another word: cmd runs no pwsh (measured: \xff is no delimiter of cmd,
+        # pwsh. is not found)
+        for text in ("\xe9pwsh -c a", "x\xffpwsh -c a", "pwsh. -c a", "\u0430pwsh -c a", "pwsh\xe9 -c a"):
+            self.assertEqual(command_guard.cmd_programs(text), [], repr(text))
+        for text in ("pwsh.exe. -c a", "\xa0pwsh -c a", "C:\\x\\pwsh.exe -c a", "(pwsh.EXE -c a)"):
+            self.assertTrue(command_guard.cmd_programs(text), repr(text))
+        self.allow("cmd /c \"echo x\xffpwsh -c git push ('--force') origin main\"")
+
     def test_analysis_of_cmd_text_is_fast_on_99000_hostile_characters(self):
-        # the hook as it runs, interpreter start included, on the costliest cmd text measured,
-        # within the timeout hooks.json gives the guard
+        # the analysis itself, without the start of the interpreter, on the costliest cmd text
+        # measured: the best of three runs, within half the timeout hooks.json gives the guard
         with open(os.path.join(HOOKS, "hooks.json"), encoding="utf-8") as f:
             timeout = next(handler["timeout"] for group in json.load(f)["hooks"]["PreToolUse"]
                            for handler in group["hooks"] if "command_guard.py" in handler["command"])
         self.assertLessEqual(timeout, 10)
-        units = (("", "pwsh "), ("", "call,pwsh -c @('a')^) "), ("", "p^wsh \"\" "), ("", "pwsh -c x&"),
-                 ("pwsh pwsh pwsh -c ", "\"a\" ('b') ‘c’ $(d) "), ("pwsh pwsh pwsh pwsh pwsh -c ",
-                                                                   "\"a\" ('b') ‘c’ $(d) `f, "),
-                 ("pwsh pwsh -c ", "@("), ("cd .. & pwsh pwsh pwsh -c ", "2>&1 \"a\" ('b') $(d) "))
-        for head, unit in units:
+        hostile = "\"a\" ('b') \u2018c\u2019 $(d) `f, "
+        units = (("", "", "pwsh "), ("", "", "call,pwsh -c @('a')^) "), ("", "", "p^wsh \"\" "), ("", "", "pwsh -c x&"),
+                 ("", "pwsh pwsh pwsh -c ", "\"a\" ('b') \u2018c\u2019 $(d) "),
+                 ("", "pwsh pwsh pwsh pwsh pwsh -c ", hostile),
+                 ("", "pwsh pwsh -c ", "@("), ("", "cd .. & pwsh pwsh pwsh -c ", "2>&1 \"a\" ('b') $(d) "),
+                 # the slowest of round 2: with a merge before it, with -wd, and behind --%
+                 ("gh pr merge 1; ", "pwsh pwsh pwsh pwsh pwsh -c ", hostile),
+                 ("", "pwsh -wd a -wd b -wd c -wd d -c ", hostile),
+                 ("pwsh -wd a -wd b -wd c -wd d x/c x/c --% -c " * 5, "", "pwsh pwsh pwsh -c 2>&1 " + hostile))
+        for before, head, unit in units:
             for tool in ("Bash", "PowerShell"):
-                command = 'cmd /c "' + head + (unit * (99000 // len(unit) + 1))[:99000 - 10 - len(head)] + '"'
-                started = time.perf_counter()
-                rc, out = self.shell(command, tool=tool)
+                if before.startswith("pwsh -wd"):  # as measured: no closing quote, 99 000 characters
+                    command = before + 'cmd /c "' + (unit * (99000 // len(unit) + 1))[:99000 - len(before) - 8]
+                else:
+                    command = before + 'cmd /c "' + head + (unit * (99000 // len(unit) + 1))[
+                        :99000 - 10 - len(head) - len(before)] + '"'
+                self.assertLessEqual(len(command), command_guard.MAX_COMMAND)
+                best = 99.0
+                for _ in range(3):
+                    started = time.perf_counter()
+                    rc, out = self.call_entry(command, tool=tool)
+                    best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
-                self.assertLess(time.perf_counter() - started, timeout, (tool, unit))
+                self.assertLess(best, timeout / 2, (tool, before[:20], head, unit, best))
 
 
 class DenialLog(unittest.TestCase):
