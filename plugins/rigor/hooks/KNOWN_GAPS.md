@@ -102,7 +102,10 @@ failures has not been verified by running them.
   seconds, past the timeout of the hook. Before the analysis was made cheaper, measured
   alongside, these took 2.8, 2.3 and 2.0 seconds (the four levels took 2.9 when first
   measured). These are the worst cases of a sample, not a bound: a slower machine takes
-  longer.
+  longer. The guard keeps what it read of each text until the call ends, so these commands
+  take more memory than before: the hook process peaked at 69 MB where it took 55 on the
+  costliest of them, and at 28 to 42 MB where it took 25 to 32 on the others measured; a
+  short command takes 24, as before.
 - **More PowerShell script text read as its tokenizer bounds it than the guard reads in one
   call** (`MAX_TOKENIZED`, 300 000 characters). A script handed to `powershell`, `pwsh` or
   `Invoke-Expression` that holds a typographic quote or a `${` is read once more, at the
