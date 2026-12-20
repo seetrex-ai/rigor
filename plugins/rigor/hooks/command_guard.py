@@ -3126,8 +3126,9 @@ def script_readings(word, script, sub, base, level, first=False):
     # each reading as (kind, what it reads, its text)
     candidates = [("words", tuple(script), joined)] if len(script) > 1 else [("text", script[0], script[0])]
     if word in REBUILT:
-        # the same words again, when every word is plain: the first reading
-        if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script):
+        # the same words again, when every word is plain: the first reading (PLAIN is one
+        # class of characters, so the words are plain when none is empty and they all joined are)
+        if len(script) > 1 and not (all(script) and PLAIN.fullmatch("".join(script))):
             candidates.append(("text", joined, joined))
         unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
         if unescaped != joined:
