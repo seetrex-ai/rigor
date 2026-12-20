@@ -4462,11 +4462,10 @@ class CmdHandsPowerShell(Guard):
 
     def test_analysis_of_cmd_text_is_fast_on_99000_hostile_characters(self):
         # the analysis itself, without the start of the interpreter, on the costliest cmd text
-        # measured: the best of three runs, within the timeout hooks.json gives the guard. Not
-        # within half of it: these inputs cost the same before the cmd reading (2.75 s before it,
-        # 2.79 s with it, on the costliest, on one Windows machine), and CI runners are about two
-        # times slower (5.05 to 6.34 s measured there). The worst case of the analysis that comes
-        # before it is a separate task; this test holds the reading of cmd text to the timeout
+        # measured: the best of three runs, within half the timeout hooks.json gives the guard.
+        # On one Windows machine at idle the costliest took 2.9 to 3.1 s before the analysis was
+        # made cheaper and 1.9 s after it; CI runners are about two times slower (5.05 to 6.34 s
+        # measured there before it)
         with open(os.path.join(HOOKS, "hooks.json"), encoding="utf-8") as f:
             timeout = next(handler["timeout"] for group in json.load(f)["hooks"]["PreToolUse"]
                            for handler in group["hooks"] if "command_guard.py" in handler["command"])
@@ -4494,7 +4493,7 @@ class CmdHandsPowerShell(Guard):
                     rc, out = self.call_entry(command, tool=tool)
                     best = min(best, time.perf_counter() - started)
                 self.assertEqual(rc, 0)
-                self.assertLess(best, timeout, (tool, before[:20], head, unit, best))
+                self.assertLess(best, timeout / 2, (tool, before[:20], head, unit, best))
 
 
     def test_powershell_handed_on_with_the_quotes_the_tool_puts_around_a_word(self):
