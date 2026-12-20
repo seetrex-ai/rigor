@@ -40,12 +40,19 @@ failures has not been verified by running them. An analysis that takes long is n
 those failures: 5 seconds after the guard begins, rule 8 answers for it (`ANSWER_BY`, next
 section). What can still pass the timeout is what that clock does not see or cannot help:
 a machine so busy that the launcher and Python take more than about 4.5 seconds to start
-(up to 3.5 were measured, while heavy load was itself starting) or that gives the process no
-time at all, a system that refuses the guard a second thread, a disk that does not
+or that gives the process no time at all, a system that refuses the guard a second thread, a disk that does not
 answer, and one single operation of Python that takes that long, since no other thread runs
 until it ends. Two regular expressions did on 99 000 backslashes in a row (35 seconds, with
 no answer within the timeout). They are linear now, and a test applies every expression of
 the guard to long runs of some seventy units; that is a search, not a proof that none is left.
+
+How busy that is was measured on one Windows machine, with the hook started as `hooks.json`
+does and kept on one logical core together with other processes that never rest. With three
+of them the slowest commands were answered 10.2 to 12.0 seconds after the start, with four
+12.2 to 13.7 and with eight 15.8 to 18.9: all past the timeout. Most of that is the start:
+`git status` took 2.3 to 6.9 seconds with three and 12.6 to 14.0 with eight, so there the
+guard is late for every command, whatever its analysis costs. With three on two logical
+cores the slowest took 7.4 to 8.2 seconds, and with nothing else on the core under 6.
 
 ## Commands the guard does not analyse
 
@@ -121,8 +128,9 @@ the guard to long runs of some seventy units; that is a search, not a proof that
   begins with `` "`a" `` and a word in typographic double quotes (so that every kind of
   reading is made) and goes on with `$(` repeated. A denial found by the last reading came
   after 7.4 seconds in a quiet run and after 11.7, past the timeout, with other work on the
-  same machine: such commands are now asked, 5.2 to 5.3 seconds after the hook started (5.5
-  to 5.8 with a core shared with 4 and 8 busy processes). Without the typographic quotes, four levels around `$(`
+  same machine: such commands are now asked, 5.2 to 5.3 seconds after the hook's Python
+  started, when the machine is not short of processors (the first section has the times when
+  it is). Without the typographic quotes, four levels around `$(`
   repeated take 2.2 to 2.5 seconds and around `$( ${a} ` repeated 1.7; cmd text that hands
   `pwsh -c` a script of quotes, groups and `$(` units behind five `pwsh ... --% -c` takes
   1.7. Without the two bounds one command took over 30 seconds. Before the analysis was made

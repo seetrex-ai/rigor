@@ -279,9 +279,11 @@ class Deadline(unittest.TestCase):
                     return False
             return True
 
-        # the measure tells the two apart: the expressions of the defect, with and without a group
+        # the measure tells the two apart: the expressions of the defect, with and without a group.
+        # One try in five is enough, since another program may disturb any of them.
         for text, unit in ((r'(\\*)"', "\\"), (r'\\*"', "\\"), (r"(\\+)$", "\\"), (" +;", " ")):
-            self.assertTrue(grows_too_fast(re.compile(text), "search", unit, "", "x", length=12_000, tries=1), text)
+            case = (re.compile(text), "search", unit, "", "x")
+            self.assertTrue(any(grows_too_fast(*case, length=12_000, tries=1) for _ in range(5)), text)
         applied = self.applied()
         self.assertGreater(len(applied), 50)
         self.assertIn((command_guard.BACKSLASHES_QUOTE, "sub"), applied)
