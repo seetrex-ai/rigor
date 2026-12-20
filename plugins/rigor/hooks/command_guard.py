@@ -889,13 +889,30 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     (a word glued before it ends there; x@ stays a word; glued after x$ its value is part of
     the word), and after & or . it names the command; a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
+
+    A text is split once in a call for each syntax and version (CALL["splits"]): the same
+    commands are handed out again, shared by reference, so no caller may change them.
     """
+    key = (cmd, ps, tokenizer, shell)
+    splits = CALL.setdefault("splits", {})
+    if key not in splits:
+        splits[key] = split_once(cmd, ps, tokenizer, shell)
+    commands, too_deep = splits[key]
+    if too_deep:
+        CALL["unanalysed"] = TOO_DEEP_GROUPS  # the analysis of the rest goes on: a denial still wins
+    return commands
+
+
+def split_once(cmd, ps, tokenizer, shell):
+    """split() of one text: its commands, and whether it nests PowerShell groups deeper than
+    MAX_GROUPS (rule 8 asks)."""
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
     seven = shell == "pwsh"
     if versioned:
         ps = tokenizer = True
     quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    too_deep = False  # a group nests deeper than MAX_GROUPS (see literal)
     # every ${ from this index on is unclosed: no } that a backtick does not escape follows it
     # (the scan from any later ${ meets the same pairs of escapes, as it starts after a "{")
     no_brace = len(cmd) + 1
@@ -1052,11 +1069,12 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         cast ([string] joins an array) or a unary comma, joined by commas (an array; a comma
         binds tighter than +) and by + (a string, an array when the first one is). Comments
         and line continuations are blanks. Each group is read once (linear time); past MAX_GROUPS levels rule 8 asks."""
+        nonlocal too_deep
         if at in groups:
             return groups[at]
         groups[at] = None
         if depth > MAX_GROUPS:
-            CALL["unanalysed"] = TOO_DEEP_GROUPS  # the analysis of the rest goes on: a denial still wins
+            too_deep = True  # the analysis of the rest goes on: a denial still wins
             return None
         j = blank(at + 1, True)
         if kind == "(":
@@ -1472,7 +1490,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             cur = (cur or "") + c
         i += 1
     flush(";")
-    return out
+    return out, too_deep
 
 
 def ps_tokenized(text):

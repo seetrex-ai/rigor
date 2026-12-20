@@ -3775,7 +3775,47 @@ class FaithfulReading(Guard):
             self.deny(3, nest(3), nest(deepest), tool="PowerShell")
             self.unanalysed(command_guard.TOO_DEEP_GROUPS, nest(deepest + 1), tool="PowerShell")
             self.unanalysed(command_guard.TOO_DEEP_GROUPS, nest(deepest + 4), tool="PowerShell")
+            # the same script read again in another directory: the text split once is handed
+            # out again, and rule 8 asks still
+            script = nest(deepest + 1).replace("'", "''")
+            self.unanalysed(command_guard.TOO_DEEP_GROUPS, "cd a; iex '%s'; cd b; iex '%s'" % (script, script),
+                            tool="PowerShell")
         self.ask("git reset ((('--hard')))", "git reset @(@(@('--hard')))", tool="PowerShell")
+
+    def test_intent_a_text_is_split_once_in_a_call(self):
+        # Decision: split() reads a text once in a call for each syntax and version, and hands
+        # out the same commands again (the worst cases read one text many times); the next
+        # call reads it anew.
+        from unittest import mock
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        text = "git push ('-f')"
+        with mock.patch.object(command_guard, "split_once", wraps=command_guard.split_once) as once:
+            first = command_guard.split(text, shell="pwsh")
+            self.assertIs(command_guard.split(text, shell="pwsh"), first)
+            self.assertEqual(once.call_count, 1)
+            self.assertNotEqual(command_guard.split(text, True, True), first)  # another syntax: read
+            command_guard.split(text, shell="powershell")  # another version: read
+            self.assertEqual(once.call_count, 3)
+            command_guard.CALL.clear()
+            self.assertEqual(command_guard.split(text, shell="pwsh"), first)
+            self.assertEqual(once.call_count, 4)
+
+    def test_intent_a_text_handed_out_again_still_nests_too_deep(self):
+        # Decision: a text that nests groups deeper than MAX_GROUPS makes rule 8 ask each time
+        # split() gives its commands, read or handed out again, whatever reason was set in
+        # between; a text that does not leaves the reason as it was.
+        deep = "git push " + "(" * (command_guard.MAX_GROUPS + 1) + "'-f'" + ")" * (command_guard.MAX_GROUPS + 1)
+        command_guard.CALL.clear()
+        self.addCleanup(command_guard.CALL.clear)
+        for before in ("x", "y"):
+            command_guard.CALL["unanalysed"] = before
+            command_guard.split(deep, shell="pwsh")
+            self.assertEqual(command_guard.CALL["unanalysed"], command_guard.TOO_DEEP_GROUPS, before)
+        for _ in range(2):
+            command_guard.CALL["unanalysed"] = "x"
+            command_guard.split("git push ('-f')", shell="pwsh")
+            self.assertEqual(command_guard.CALL["unanalysed"], "x")
 
     def test_literal_groups_over_lines_deny(self):
         # a literal group may hold line ends (after its opening, after an operator, before its
