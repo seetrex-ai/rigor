@@ -110,6 +110,7 @@ WRAPPER_ENDS = WRAPPERS + tuple(w + ".exe" for w in WRAPPERS)  # how a token tha
 # others are programs, and a program cannot change the directory of the shell that runs it.
 OWN_WORDS = ("command", "builtin", "time", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
 CHDIR = ("cd", "chdir", "set-location", "sl", "pushd", "push-location")
+MOVERS = CHDIR + ("popd", "pop-location")  # the command words that change the directory
 # The directory the commands run in, when the guard is not sure of it: after a cd that
 # only one reading of the command has, or that a program such as sudo was given. Until a
 # cd to an absolute path, a relative deletion is denied there. No directory has this name:
@@ -224,6 +225,7 @@ PS_VERBS = frozenset("""
     wait watch write
     """.split())
 PS_VERB_NOUN = re.compile(r"([a-z]+)-[a-z]")
+PYTHON_NAME = re.compile(r"python[\d.]*")  # python3.12 and the like name python (see name)
 # a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
 PS_CAST = re.compile(r"\[([A-Za-z_][\w.]*)(?:\[\])?\][ \t]*")
 REDIRECTION = re.compile(r"[<>]+&?")
@@ -1569,9 +1571,9 @@ def readings(toks):
 
 def name(token):
     """Command word: base name, lower case, no .exe, python3.12 -> python."""
-    word = re.split(r"[\\/]", token)[-1].lower()
+    word = token.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     word = word[:-4] if word.endswith(".exe") else word
-    return "python" if re.fullmatch(r"python[\d.]*", word) else word
+    return "python" if PYTHON_NAME.fullmatch(word) else word
 
 
 def ps_program(word):
@@ -3176,6 +3178,7 @@ def arguments_move(commands):
     hold such a word, piped[d] whether the later commands of the pipeline at depth d have
     such arguments, after[d] whether the next command at depth d has them."""
     out, changed, piped, after = [False for _ in commands], [], [], []
+    named = {}  # each token: whether it names a command that moves (see MOVERS), named once
     for i in range(len(commands) - 1, -1, -1):
         sep, toks, ins, depth = commands[i]
         inside = any(changed[depth + 1:])
@@ -3189,12 +3192,19 @@ def arguments_move(commands):
         while len(after) <= depth:
             after.append(False)
         follows = commands[i + 1] if i + 1 < len(commands) else None
-        opened = len([c for t in toks for c in t if c == "{"]) > len([c for t in toks for c in t if c == "}"])
+        text = "".join(toks)
+        opened = len(text.replace("}", "")) > len(text.replace("{", ""))  # more { than }
         out[i] = (inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")) \
             or piped[depth] or (opened and after[depth])
         piped[depth] = out[i] and (sep == "|" or toks[:1] == ["{"])
         after[depth] = out[i]
-        moving = any(name(t) in CHDIR or name(t) in ("popd", "pop-location") for t in toks)
+        moving = False
+        for t in toks:
+            if t not in named:
+                named[t] = name(t) in MOVERS
+            if named[t]:
+                moving = True
+                break
         changed[depth] = changed[depth] or inside or moving
     return out
 
