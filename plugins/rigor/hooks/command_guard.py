@@ -538,7 +538,7 @@ EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*
 # rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
 # what each word names among ENDPOINTS ("endpoints"), whether the command names a
 # mutation of MUTATIONS ("mutations") and whether each word, as the guard reads it, names
-# one ("mutation_words")
+# one ("mutation_words"); and the commands each text was split into ("splits": see split)
 CALL = {}
 
 

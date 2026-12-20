@@ -94,18 +94,25 @@ failures has not been verified by running them.
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
   under "Scripts read again"): before that bound, `pwsh` with thousands of `-wd` before a
   long script took from 12 to 49 seconds, all of it spent before the limit above was
-  reached. With both, the slowest command of 100 000 characters measured takes under two
-  seconds as a hook process (the best of three in a quiet run: 1.7 for cmd text that hands
-  `pwsh -c` a script of quotes, groups and `$(` units behind five `pwsh ... --% -c`, with
-  the PowerShell tool; 1.6 for four levels of `pwsh -c` around a script of `$(` and `${a}`
-  units, read as two versions, and 1.5 for two levels), where without them one took over 30
-  seconds, past the timeout of the hook. Before the analysis was made cheaper, measured
-  alongside, these took 2.8, 2.3 and 2.0 seconds (the four levels took 2.9 when first
-  measured). These are the worst cases of a sample, not a bound: a slower machine takes
-  longer. The guard keeps what it read of each text until the call ends, so these commands
-  take more memory than before: the hook process peaked at 69 MB where it took 55 on the
-  costliest of them, and at 28 to 42 MB where it took 25 to 32 on the others measured; a
-  short command takes 24, as before.
+  reached. With both, the slowest commands of 100 000 characters measured take 6.8 to
+  8.0 seconds as a hook process, near the 10 seconds `hooks.json` gives the guard: with the
+  PowerShell tool, two to four levels of `pwsh -c` around one script in single quotes that
+  begins with `` "`a" `` and a word in typographic double quotes (so that every kind of
+  reading is made) and goes on with `$(` repeated. **A slower or busy machine passes the
+  timeout on them, and Claude Code then runs the command without the guard's answer**: a
+  denial found by the last reading came after 7.4 seconds in a quiet run and after 11.7 with
+  other work on the same machine. Without the typographic quotes, four levels around `$(`
+  repeated take 2.2 to 2.5 seconds and around `$( ${a} ` repeated 1.7; cmd text that hands
+  `pwsh -c` a script of quotes, groups and `$(` units behind five `pwsh ... --% -c` takes
+  1.7. Without the two bounds one command took over 30 seconds. Before the analysis was made
+  cheaper, measured alongside, the first took 9.7 to 11.0 seconds and the last 2.9; four
+  levels around `$(` repeated took up to 5% less than now. The guard keeps what it read of
+  each text until the call ends, so long commands take more memory than before: the hook
+  process peaked at 234 to 306 MB where it took 106 on the first, at 173 where it took 73 on
+  four levels around `$(` repeated, at 82 where it took 44 around `$( ${a} ` repeated, and at
+  69 where it took 55 on that cmd text; a short command takes 24, as before. Times are the
+  best of three to nine runs on one Windows machine, memory the highest of them. These are
+  the worst cases of a sample, not a bound.
 - **More PowerShell script text read as its tokenizer bounds it than the guard reads in one
   call** (`MAX_TOKENIZED`, 300 000 characters). A script handed to `powershell`, `pwsh` or
   `Invoke-Expression` that holds a typographic quote or a `${` is read once more, at the
