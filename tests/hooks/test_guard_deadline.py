@@ -1,8 +1,9 @@
 """The command guard answers before the timeout hooks.json gives it, whatever the analysis does.
 
-Nothing here depends on how fast the machine is: an analysis that has to be late never ends,
-and one that has to be in time meets a deadline that does not come."""
-import io, json, os, shutil, subprocess, sys, tempfile, threading, unittest
+An analysis that has to be late never ends, and one that has to be in time meets a deadline that
+does not come, so that a slow machine changes no result. The exceptions run the hook as it is, or
+bound the time of one match, and are far from their limits."""
+import ast, io, json, os, re, shutil, subprocess, sys, tempfile, threading, time, unittest
 from unittest import mock
 
 HOOKS = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
@@ -25,7 +26,10 @@ MODES.update(dict.fromkeys(("bypassPermissions", "futureMode", None), ("deny", D
 SOON = ("\nANSWER_BY = 5.0\n", "\nANSWER_BY = 0.2\n")
 NEVER = ("\nANSWER_BY = 5.0\n", "\nANSWER_BY = 3600.0\n")
 READ = "            commands = split(drop_heredocs(command, ps), ps)\n"  # where the analysis begins
-ENDLESS = (READ, "            while True:\n                pass\n")
+# An analysis that never ends, as far as a test can tell: it does end after TIMEOUT, so that a
+# hook that a failed test leaves behind does not keep a processor busy for ever.
+ENDLESS = (READ, "            end = time.monotonic() + 90\n            while time.monotonic() < end:\n"
+                 "                pass\n")
 # The deadline comes when the code under test says so, and not before.
 WHEN_TOLD = ("    time.sleep(seconds)\n", "    while 'now' not in CALL:\n        time.sleep(0.01)\n")
 
@@ -56,9 +60,9 @@ class Deadline(unittest.TestCase):
             f.write(source)
         return path
 
-    def process(self, guard, command="git status", mode="default", launcher=()):
+    def process(self, guard, command="git status", mode="default", launcher=(), tool="Bash"):
         """(decision, reason) the process gave, ("", "") when it said nothing."""
-        payload = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": "C:\\work\\proj"}
+        payload = {"tool_name": tool, "tool_input": {"command": command}, "cwd": "C:\\work\\proj"}
         if mode is not None:
             payload["permission_mode"] = mode
         p = subprocess.run([*(launcher or [sys.executable, "-I"]), guard], input=json.dumps(payload).encode("utf-8"),
@@ -79,7 +83,7 @@ class Deadline(unittest.TestCase):
             return [json.loads(line) for line in f]
 
     def test_intent_the_guard_answers_before_its_timeout(self):
-        # Decision: Claude Code runs the command when the hook is late, so the guard has a
+        # Decision: hooks.json lets the command go on when the hook is late, so the guard has a
         # deadline of its own, with at least half of the hook's timeout left for what its
         # clock does not see (the launcher, Python starting) and for a busy machine.
         with open(os.path.join(HOOKS, "hooks.json"), encoding="utf-8") as f:
@@ -95,8 +99,9 @@ class Deadline(unittest.TestCase):
         guard = self.guard(SOON, ENDLESS)
         for mode, answer in MODES.items():
             self.assertEqual(self.process(guard, mode=mode), answer, mode)
+        self.assertEqual(self.process(guard, tool="PowerShell"), ("ask", ASKED))
         self.assertEqual([(r["decision"], r["rule"], r["reason"], r["command"]) for r in self.records()],
-                         [(*answer[:1], 8, answer[1], "git status") for answer in MODES.values()])
+                         [(*answer[:1], 8, answer[1], "git status") for answer in [*MODES.values(), ("ask", ASKED)]])
 
     def test_scenario_the_launcher_and_an_analysis_that_never_ends(self):
         bash = find_bash()
@@ -141,7 +146,8 @@ class Deadline(unittest.TestCase):
         # nothing to say, with a denial, and with an error outside the analysis
         slow = ("    if lock.acquire(False):\n        try:\n",
                 "    if lock.acquire(False):\n        CALL['won'] = True\n        time.sleep(1)\n        try:\n")
-        until = (READ, "            while 'won' not in CALL:\n                pass\n" + READ)
+        until = (READ, "            end = time.monotonic() + 90\n"
+                       "            while 'won' not in CALL and time.monotonic() < end:\n                pass\n" + READ)
         confirming = "        if CALL.get(\"unanalysed\") or CALL.get(\"ask\")"
         fails = (confirming, "        1 / 0\n" + confirming)
         for edits, command in (((), "git status"), ((), "git push --force"), ((fails,), "git status")):
@@ -158,6 +164,15 @@ class Deadline(unittest.TestCase):
         guard = self.guard(SOON, none)
         self.assertEqual(self.process(guard), ("", ""))
         self.assertEqual(self.process(guard, "git push --force")[0], "deny")
+
+    def test_a_long_run_of_backslashes_does_not_hold_the_watchdog(self):
+        # One call of the interpreter that takes long lets no other thread run. Two regular
+        # expressions took 35 seconds in one call on these, and the hook said nothing in its
+        # 10 seconds, so nobody would have been asked about the merge (rule 9).
+        run = "\\" * 99_000
+        for command in ("gh pr merge 1; cmd /c 'echo \"" + run + "x'", "gh pr merge 1; cmd /c 'a &' '" + run + " x'"):
+            for tool in ("Bash", "PowerShell"):
+                self.assertEqual(self.process(HOOK, command, tool=tool)[0], "ask", (command[:40], tool))
 
     # -- the parts, in this process ---------------------------------------------------------
 
@@ -176,6 +191,72 @@ class Deadline(unittest.TestCase):
             command_guard.entry()
         self.assertIn("rule 3 (", out.getvalue())
         self.assertEqual([m.called for m in (started, ended, disabled)], [False] * 3)
+
+    def test_the_clock_starts_when_the_guard_does(self):
+        # what was spent before the analysis (reading the input) counts, and the wait is never negative
+        for spent, left in ((0, 5.0), (2, 3.0), (5, 0.0), (7, 0.0)):
+            command_guard.CALL.clear()
+            command_guard.CALL["began"] = 100.0
+            with mock.patch.object(command_guard.time, "monotonic", return_value=100.0 + spent), \
+                    mock.patch.object(command_guard, "ANSWER_BY", 5.0), \
+                    mock.patch.object(command_guard._thread, "start_new_thread") as started:
+                command_guard.start_watch()
+            (function, (lock, seconds, answer)), _ = started.call_args
+            self.assertEqual((function, seconds, answer[0]), (command_guard.watch, left, "deny"), spent)
+            self.assertIs(command_guard.CALL["answer"], lock)
+
+    def applied(self):
+        """Every regular expression the guard applies to text, with the method it uses, as
+        (pattern, method): the ones written in the call, those of a constant, and those of a
+        choice or a collection of constants, for which the costliest method is taken."""
+        with open(HOOK, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        methods, found = ("search", "match", "fullmatch", "sub", "split", "finditer", "findall"), set()
+        for call in ast.walk(tree):
+            if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in methods):
+                continue
+            method, held = call.func.attr, call.func.value
+            if isinstance(held, ast.Name) and held.id == "re":
+                if isinstance(call.args[0], ast.Constant):
+                    flags = re.I if "re.I" in ast.dump(call) or "attr='I'" in ast.dump(call) else 0
+                    found.add((re.compile(call.args[0].value, flags), method))
+                continue  # the other one is redact, whose text is cut to a few characters
+            for name in ast.walk(held):
+                value = getattr(command_guard, name.id, None) if isinstance(name, ast.Name) else None
+                if isinstance(value, re.Pattern):
+                    found.add((value, method))
+        for value in vars(command_guard).values():
+            held = value.values() if isinstance(value, dict) else value
+            for item in held if isinstance(value, (dict, tuple, list)) else ():
+                if isinstance(item, re.Pattern):
+                    found.add((item, "search"))
+        return found
+
+    def test_intent_no_regular_expression_is_slow_on_a_long_run(self):
+        # Decision: a match is one call of the interpreter, which lets no other thread run, so
+        # the deadline cannot save a command from an expression that takes the square of the
+        # length. Each is applied here to 24 000 characters of one unit repeated: a linear one
+        # takes milliseconds, and the two that held the guard took more than 2 seconds. The
+        # bound is far from both, and the best of three counts.
+        units = [*"\\a1 \t\n\r'\"`${}()[]<>&|;%^!*?./:-=,@#~_", "$(", "${", "--", "a ", "a=", "a:", "a/", "-a ", "a,",
+                 "{a,", "%a%", "//", "../", " \\", "\\ ", "\\a", "\\\"", "\u201c", "\u2019", "\u2013", "\x0b", "\xa0", "A1",
+                 "<<", "2>", "\r\n"]
+        applied = self.applied()
+        self.assertGreater(len(applied), 50)
+        self.assertIn((command_guard.BACKSLASHES_QUOTE, "sub"), applied)
+        for pattern, method in sorted(applied, key=lambda item: (item[0].pattern, item[1])):
+            for unit in units:
+                for head, tail in (("", "x"), ("a", ""), ('"', "\n"), ("$(", "!")):
+                    text = head + unit * (24_000 // len(unit)) + tail
+                    for _ in range(3):
+                        started = time.perf_counter()
+                        result = getattr(pattern, method)(*(("", text) if method == "sub" else (text,)))
+                        for _match in result if method == "finditer" else ():
+                            pass
+                        took = time.perf_counter() - started
+                        if took < 0.5:
+                            break
+                    self.assertLess(took, 0.5, (pattern.pattern, method, unit, head, tail))
 
     def test_the_watchdog_says_nothing_once_the_right_to_answer_is_taken(self):
         lock = threading.Lock()

@@ -41,8 +41,11 @@ those failures: 5 seconds after the guard begins, rule 8 answers for it (`ANSWER
 section). What can still pass the timeout is what that clock does not see or cannot help:
 a machine so busy that the launcher and Python take more than about 4.5 seconds to start
 (up to 3.5 were measured, while heavy load was itself starting) or that gives the process no
-time at all, a system that refuses the guard a second thread, and a disk that does not
-answer.
+time at all, a system that refuses the guard a second thread, a disk that does not
+answer, and one single operation of Python that takes that long, since no other thread runs
+until it ends. Two regular expressions did on 99 000 backslashes in a row (35 seconds, with
+no answer within the timeout). They are linear now, and a test applies every expression of
+the guard to long runs of some sixty units; that is a search, not a proof that none is left.
 
 ## Commands the guard does not analyse
 
@@ -52,8 +55,9 @@ answer.
   is lost: where somebody is asked, the person gets the question in place of the denial; in
   any other mode the command is still denied, with the reason of rule 8. In the same way, a
   question of rule 2 or 9 becomes the one of rule 8, and a command that a longer analysis
-  would have found to be fine is asked. It takes a command built for it: about 98 500
-  characters of ordinary text take 0.1 to 0.3 seconds. The same command may be denied on one
+  would have found to be fine is asked. It takes a command built for it: 82 000
+  to 97 000 characters of plain words, prose, code or a PowerShell script, quoted or not, took
+  0.1 to 0.8 seconds, and the slowest ordinary command found 1.2. The same command may be denied on one
   run and asked on another when the denial is found close to the 5 seconds.
 - **Longer than 100 000 characters** (`MAX_COMMAND`). Nothing of such a command is analysed:
   the limit keeps the hook fast on hostile input. No rule is applied to it, not even an

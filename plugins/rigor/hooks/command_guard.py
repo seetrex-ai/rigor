@@ -40,8 +40,8 @@ reads its double quotes, and PowerShell text as pwsh 7 and as Windows PowerShell
 it (see faithful). An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
-Claude Code runs the command when the hook does not answer within its timeout, so a second
-thread answers for an analysis that takes too long (see watch). It runs only in the hook's
+hooks.json asks Claude Code to go on when the hook does not answer within its timeout, so a
+second thread answers for an analysis that takes too long (see watch). It runs only in the hook's
 own process, never where this file is imported.
 
 It reads the text of the command and nothing else. It never starts a program (not even
@@ -229,6 +229,12 @@ PS_VERBS = frozenset("""
     submit suspend switch sync test trace unblock undo uninstall unlock unprotect unpublish unregister update use
     wait watch write
     """.split())
+# The backslashes right before a double quote, and those at the end of a text. Each begins
+# where no backslash stands before it: without that, a search began again at every backslash
+# of a long run, one call that took 40 seconds on 99 000 of them. Such a call lets no other
+# thread run, so the watchdog could not answer either (see watch).
+BACKSLASHES_QUOTE = re.compile(r'(?<!\\)(\\*)"')
+BACKSLASHES_END = re.compile(r"(?<!\\)(\\+)$")
 PS_VERB_NOUN = re.compile(r"([a-z]+)-[a-z]")
 PYTHON_NAME = re.compile(r"python[\d.]*")  # python3.12 and the like name python (see name)
 # a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
@@ -713,7 +719,9 @@ def decide(decision, rule, reason):
 def watch(lock, seconds, answer):
     """The watchdog, a thread of its own: when the analysis is not over in time, give the
     answer made beforehand and end the process. The analysis is not asked to stop, because
-    code that is slow in a way nobody foresaw would not look whether it was asked."""
+    code that is slow in a way nobody foresaw would not look whether it was asked. What it
+    cannot do is run while one call of Python lasts, such as one match of a regular expression:
+    those have to be fast by themselves."""
     time.sleep(seconds)
     if lock.acquire(False):
         try:
@@ -2948,7 +2956,7 @@ def git_bash_quoted(text):
     of the word, not a quote: Git Bash runs cmd //c 'pwsh -c "#" ; git push ...' so that pwsh
     gets "#" ; git push ... (measured: the push ran) where the text read as written makes
     # a comment."""
-    return re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', text)
+    return BACKSLASHES_QUOTE.sub(lambda m: m.group(1) * 2 + '\\"', text)
 
 
 def cmd_texts(text):
@@ -3090,8 +3098,8 @@ def cmd_built_lines(script):
     def runtime(word):
         if word and not re.search(r'[ \t\r\n"]', word):
             return word
-        quoted = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', word)
-        return '"' + re.sub(r"(\\+)$", lambda m: m.group(1) * 2, quoted) + '"'
+        quoted = BACKSLASHES_QUOTE.sub(lambda m: m.group(1) * 2 + '\\"', word)
+        return '"' + BACKSLASHES_END.sub(lambda m: m.group(1) * 2, quoted) + '"'
 
     def legacy(word, doubled):
         count = 0
@@ -3099,7 +3107,7 @@ def cmd_built_lines(script):
             if c == '"':
                 count += 1
             elif c in PS_BLANKS and count % 2 == 0:
-                return '"' + (re.sub(r"(\\+)$", lambda m: m.group(1) * 2, word) if doubled else word) + '"'
+                return '"' + (BACKSLASHES_END.sub(lambda m: m.group(1) * 2, word) if doubled else word) + '"'
         return word
 
     joined, out = " ".join(script), []
