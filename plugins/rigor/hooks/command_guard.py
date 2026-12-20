@@ -231,7 +231,7 @@ PS_VERBS = frozenset("""
     """.split())
 # The backslashes right before a double quote, and those at the end of a text. Each begins
 # where no backslash stands before it: without that, a search began again at every backslash
-# of a long run, one call that took 40 seconds on 99 000 of them. Such a call lets no other
+# of a long run, one call that took 35 seconds on 99 000 of them. Such a call lets no other
 # thread run, so the watchdog could not answer either (see watch).
 BACKSLASHES_QUOTE = re.compile(r'(?<!\\)(\\*)"')
 BACKSLASHES_END = re.compile(r"(?<!\\)(\\+)$")

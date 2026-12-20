@@ -172,7 +172,9 @@ class Deadline(unittest.TestCase):
         run = "\\" * 99_000
         for command in ("gh pr merge 1; cmd /c 'echo \"" + run + "x'", "gh pr merge 1; cmd /c 'a &' '" + run + " x'"):
             for tool in ("Bash", "PowerShell"):
-                self.assertEqual(self.process(HOOK, command, tool=tool)[0], "ask", (command[:40], tool))
+                decision, reason = self.process(HOOK, command, tool=tool)
+                self.assertEqual(decision, "ask", (command[:40], tool))
+                self.assertNotIn("ran out of time", reason, (command[:40], tool))
 
     # -- the parts, in this process ---------------------------------------------------------
 
@@ -207,12 +209,15 @@ class Deadline(unittest.TestCase):
 
     def applied(self):
         """Every regular expression the guard applies to text, with the method it uses, as
-        (pattern, method): the ones written in the call, those of a constant, and those of a
-        choice or a collection of constants, for which the costliest method is taken."""
+        (pattern, method): the ones written in the call, those of a constant, and those the
+        module holds in any other way, however deep in its collections, as a search."""
         with open(HOOK, encoding="utf-8") as f:
             tree = ast.parse(f.read())
         methods, found = ("search", "match", "fullmatch", "sub", "split", "finditer", "findall"), set()
+        unread, compiled = [], 0
         for call in ast.walk(tree):
+            compiled += isinstance(call, ast.Call) and ast.dump(call.func).startswith(
+                "Attribute(value=Name(id='re', ctx=Load()), attr='compile'")
             if not (isinstance(call, ast.Call) and isinstance(call.func, ast.Attribute) and call.func.attr in methods):
                 continue
             method, held = call.func.attr, call.func.value
@@ -220,43 +225,72 @@ class Deadline(unittest.TestCase):
                 if isinstance(call.args[0], ast.Constant):
                     flags = re.I if "re.I" in ast.dump(call) or "attr='I'" in ast.dump(call) else 0
                     found.add((re.compile(call.args[0].value, flags), method))
-                continue  # the other one is redact, whose text is cut to a few characters
+                else:
+                    unread.append(ast.dump(call.args[0]))
+                continue
             for name in ast.walk(held):
                 value = getattr(command_guard, name.id, None) if isinstance(name, ast.Name) else None
                 if isinstance(value, re.Pattern):
                     found.add((value, method))
-        for value in vars(command_guard).values():
-            held = value.values() if isinstance(value, dict) else value
-            for item in held if isinstance(value, (dict, tuple, list)) else ():
-                if isinstance(item, re.Pattern):
-                    found.add((item, "search"))
+
+        def held_in(value):
+            if isinstance(value, re.Pattern):
+                return {value}
+            parts = [*value, *value.values()] if isinstance(value, dict) else value
+            collection = isinstance(value, (dict, tuple, list, set, frozenset))
+            return set().union(*map(held_in, parts)) if collection else set()
+
+        held = held_in({name: value for name, value in vars(command_guard).items() if name != "__builtins__"})
+        # none is left out: the module holds as many as it compiles, and the only call whose
+        # expression is not written in it is the one of redact, whose text is cut first
+        self.assertEqual(len(held), compiled)
+        self.assertEqual(unread, ["Name(id='pattern', ctx=Load())"])
+        found.update((pattern, "search") for pattern in held - {pattern for pattern, _ in found})
         return found
 
     def test_intent_no_regular_expression_is_slow_on_a_long_run(self):
         # Decision: a match is one call of the interpreter, which lets no other thread run, so
         # the deadline cannot save a command from an expression that takes the square of the
-        # length. Each is applied here to 24 000 characters of one unit repeated: a linear one
-        # takes milliseconds, and the two that held the guard took more than 2 seconds. The
-        # bound is far from both, and the best of three counts.
+        # length. What is measured is how the time grows, not the time: a text four times as
+        # long takes about four times as long, and sixteen when the cost is the square. A match
+        # too short to be measured passes: the square of 24 000 steps is never that short.
         units = [*"\\a1 \t\n\r'\"`${}()[]<>&|;%^!*?./:-=,@#~_", "$(", "${", "--", "a ", "a=", "a:", "a/", "-a ", "a,",
-                 "{a,", "%a%", "//", "../", " \\", "\\ ", "\\a", "\\\"", "\u201c", "\u2019", "\u2013", "\x0b", "\xa0", "A1",
-                 "<<", "2>", "\r\n"]
+                 "{a,", "%a%", "//", "../", " \\", "\\ ", "\\a", "\\\"", "\u201c", "\u2019", "\u2013", "\x0b", "\xa0",
+                 "A1", "<<", "2>", "\r\n", "${home", "pulls/", "pwsh ", "pwsh,", "--% ", "cd ", "graphql ", "@'\n"]
+
+        def seconds(pattern, method, unit, head, tail, length):
+            text, best = head + unit * (length // len(unit)) + tail, None
+            for _ in range(3):
+                started = time.perf_counter()
+                result = getattr(pattern, method)(*(("", text) if method == "sub" else (text,)))
+                for _match in result if method == "finditer" else ():
+                    pass
+                took = time.perf_counter() - started
+                best = took if best is None else min(best, took)
+                if best < 0.005:
+                    break
+            return best
+
+        def grows_too_fast(*case, length=24_000, tries=5):
+            # measured again before it is believed: another program may have run meanwhile
+            for _ in range(tries):
+                longer = seconds(*case, length)
+                if longer < 0.005 or longer < 8 * seconds(*case, length // 4):
+                    return False
+            return True
+
+        # the measure tells the two apart: the expressions of the defect, with and without a group
+        for text, unit in ((r'(\\*)"', "\\"), (r'\\*"', "\\"), (r"(\\+)$", "\\"), (" +;", " ")):
+            self.assertTrue(grows_too_fast(re.compile(text), "search", unit, "", "x", length=12_000, tries=1), text)
         applied = self.applied()
         self.assertGreater(len(applied), 50)
         self.assertIn((command_guard.BACKSLASHES_QUOTE, "sub"), applied)
+        self.assertIn((command_guard.ENDPOINTS[-1][1], "search"), applied)  # one held two levels deep
         for pattern, method in sorted(applied, key=lambda item: (item[0].pattern, item[1])):
             for unit in units:
                 for head, tail in (("", "x"), ("a", ""), ('"', "\n"), ("$(", "!")):
-                    text = head + unit * (24_000 // len(unit)) + tail
-                    for _ in range(3):
-                        started = time.perf_counter()
-                        result = getattr(pattern, method)(*(("", text) if method == "sub" else (text,)))
-                        for _match in result if method == "finditer" else ():
-                            pass
-                        took = time.perf_counter() - started
-                        if took < 0.5:
-                            break
-                    self.assertLess(took, 0.5, (pattern.pattern, method, unit, head, tail))
+                    self.assertFalse(grows_too_fast(pattern, method, unit, head, tail),
+                                     (pattern.pattern, method, unit, head, tail))
 
     def test_the_watchdog_says_nothing_once_the_right_to_answer_is_taken(self):
         lock = threading.Lock()
@@ -271,8 +305,9 @@ class Deadline(unittest.TestCase):
 
     def test_the_hook_begins_its_clock_and_stops_the_collector_before_the_analysis(self):
         done = mock.Mock()
-        done.entry.side_effect = lambda: self.assertIn("began", command_guard.CALL)
-        with mock.patch.object(command_guard.gc, "disable", done.disable), \
+        done.entry.side_effect = lambda: self.assertEqual(command_guard.CALL["began"], 100.0)
+        with mock.patch.object(command_guard.time, "monotonic", return_value=100.0), \
+                mock.patch.object(command_guard.gc, "disable", done.disable), \
                 mock.patch.object(command_guard, "entry", done.entry), \
                 mock.patch.object(command_guard.os, "_exit", done.ended):
             command_guard.hook()

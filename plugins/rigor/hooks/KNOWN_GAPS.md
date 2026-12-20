@@ -45,7 +45,7 @@ time at all, a system that refuses the guard a second thread, a disk that does n
 answer, and one single operation of Python that takes that long, since no other thread runs
 until it ends. Two regular expressions did on 99 000 backslashes in a row (35 seconds, with
 no answer within the timeout). They are linear now, and a test applies every expression of
-the guard to long runs of some sixty units; that is a search, not a proof that none is left.
+the guard to long runs of some seventy units; that is a search, not a proof that none is left.
 
 ## Commands the guard does not analyse
 
@@ -57,7 +57,9 @@ the guard to long runs of some sixty units; that is a search, not a proof that n
   question of rule 2 or 9 becomes the one of rule 8, and a command that a longer analysis
   would have found to be fine is asked. It takes a command built for it: 82 000
   to 97 000 characters of plain words, prose, code or a PowerShell script, quoted or not, took
-  0.1 to 0.8 seconds, and the slowest ordinary command found 1.2. The same command may be denied on one
+  0.1 to 0.9 seconds. The slowest ordinary command found, a PowerShell script of 93 000
+  characters with typographic quotes handed to `pwsh`, took 1.6 to 3 seconds on a busy
+  machine, and was asked already for its length (`MAX_RESPLIT`, below). The same command may be denied on one
   run and asked on another when the denial is found close to the 5 seconds.
 - **Longer than 100 000 characters** (`MAX_COMMAND`). Nothing of such a command is analysed:
   the limit keeps the hook fast on hostile input. No rule is applied to it, not even an
