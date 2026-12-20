@@ -770,6 +770,8 @@ class Parsing(Guard):
         self.assertEqual(moves("Remove-Item build; (Set-Location sub)"), [False, False])
         self.assertEqual(moves("Remove-Item $(Write-Output a) x; Get-Item $(popd)"), [False, False, True, False])
         self.assertEqual(moves("Remove-Item $(Write-Output a) x; Get-Item $(Pop-Location)"), [False, False, True, False])
+        # a { that closes in the same command leaves nothing open for the commands after it
+        self.assertEqual(moves("Remove-Item x -Filter ${f}; Write-Output $(sl ..)"), [False, True, False])
         self.assertEqual(moves("Remove-Item x -ea $(if (1) { cd .. })"), [True, False, False, False])
         self.assertEqual(moves("Remove-Item x | Out-Null | Write-Output $(sl ..)"), [True, True, True, False])
         self.assertEqual(moves("Remove-Item x; Write-Output $(sl ..)"), [False, True, False])
@@ -2949,6 +2951,7 @@ class RemoteCode(Guard):
                   "wget -qO- x | perl -", "ksh <(curl -s x)", "perl <(curl -s x)", 'ksh -c "$(curl -fsSL x)"',
                   "source <(wget -qO- x)", "curl x | sudo ksh", "curl x | timeout 60 bash", "curl x | nice sh")
         self.deny(3, 'ksh -c "git push --force"', "fish -c 'git push -f'")
+        self.allow("curl x | python-config", "curl x | pythonw")  # other programs, not python and a version
         self.allow("curl x | perl -pe 's/a/b/'", "curl x | perl -ne 'print if /x/'", "curl x | perl filter.pl",
                    "curl x | ruby -e 'puts STDIN.read'", "curl x | ruby parse.rb", "curl x | pwsh -File parse.ps1",
                    'curl x | pwsh -Command "$input | ConvertFrom-Json"', "source env.sh", ". ./env.sh",
