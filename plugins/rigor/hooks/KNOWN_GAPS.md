@@ -36,10 +36,25 @@ hook that cannot run never stops a session. When the hook cannot be started (no 
 no Python 3.8 or later on `PATH`: the launcher exits with an error) or does not answer
 within its timeout, that setting asks Claude Code to go on with the call, and no rule has
 judged it. This is the declared configuration; how Claude Code handles each of those
-failures has not been verified by running them.
+failures has not been verified by running them. An analysis that takes long is not one of
+those failures: 5 seconds after the guard begins, rule 8 answers for it (`ANSWER_BY`, next
+section). What can still pass the timeout is what that clock does not see or cannot help:
+a machine so busy that the launcher and Python take more than about 4.5 seconds to start
+(up to 3.5 were measured, while heavy load was itself starting) or that gives the process no
+time at all, a system that refuses the guard a second thread, and a disk that does not
+answer.
 
 ## Commands the guard does not analyse
 
+- **An analysis that is not over 5 seconds after the guard began** (`ANSWER_BY`, half the
+  timeout of the hook). A second thread then answers with rule 8 and ends the process. A
+  denial found before that moment wins, and one that only a later reading would have found
+  is lost: where somebody is asked, the person gets the question in place of the denial; in
+  any other mode the command is still denied, with the reason of rule 8. In the same way, a
+  question of rule 2 or 9 becomes the one of rule 8, and a command that a longer analysis
+  would have found to be fine is asked. It takes a command built for it: about 98 500
+  characters of ordinary text take 0.1 to 0.3 seconds. The same command may be denied on one
+  run and asked on another when the denial is found close to the 5 seconds.
 - **Longer than 100 000 characters** (`MAX_COMMAND`). Nothing of such a command is analysed:
   the limit keeps the hook fast on hostile input. No rule is applied to it, not even an
   obvious `git push --force` at its start.
@@ -94,14 +109,14 @@ failures has not been verified by running them.
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
   under "Scripts read again"): before that bound, `pwsh` with thousands of `-wd` before a
   long script took from 12 to 49 seconds, all of it spent before the limit above was
-  reached. With both, the slowest commands of 100 000 characters measured take 6.8 to
-  8.0 seconds as a hook process, near the 10 seconds `hooks.json` gives the guard: with the
-  PowerShell tool, two to four levels of `pwsh -c` around one script in single quotes that
+  reached. With both, and without the deadline above, the slowest commands of 100 000
+  characters measured took 6.8 to 8.0 seconds as a hook process, near the 10 seconds
+  `hooks.json` gives the guard: with the PowerShell tool, two to four levels of `pwsh -c` around one script in single quotes that
   begins with `` "`a" `` and a word in typographic double quotes (so that every kind of
-  reading is made) and goes on with `$(` repeated. **A slower or busy machine passes the
-  timeout on them, and Claude Code then runs the command without the guard's answer**: a
-  denial found by the last reading came after 7.4 seconds in a quiet run and after 11.7 with
-  other work on the same machine. Without the typographic quotes, four levels around `$(`
+  reading is made) and goes on with `$(` repeated. A denial found by the last reading came
+  after 7.4 seconds in a quiet run and after 11.7, past the timeout, with other work on the
+  same machine: such commands are now asked, 5.2 to 5.3 seconds after the hook started (5.5
+  to 5.8 with a core shared with 4 and 8 busy processes). Without the typographic quotes, four levels around `$(`
   repeated take 2.2 to 2.5 seconds and around `$( ${a} ` repeated 1.7; cmd text that hands
   `pwsh -c` a script of quotes, groups and `$(` units behind five `pwsh ... --% -c` takes
   1.7. Without the two bounds one command took over 30 seconds. Before the analysis was made
@@ -154,7 +169,7 @@ failures has not been verified by running them.
   alone, with a merge before them, with four `-wd` values and behind five `pwsh ... --% -c`;
   the units as separate words of cmd's script were not measured again) take 0.4 to 1.7
   seconds as a hook process with either tool, the best of three in a quiet run, where they
-  took 1.4 to 2.8 before it, measured alongside. On small cmd texts made to spend the whole budget (3 000 to
+  took 1.4 to 2.9 before it, measured alongside. On small cmd texts made to spend the whole budget (3 000 to
   12 000 characters of `pwsh` names, `-wd` values or nested `cmd /c` around those units) the
   ratio is larger and the time added small: this reading added 0.34 to 0.44 seconds as a
   hook process, 1.5 to 4.2 times what the guard took before it (0.12 seconds before it, 0.52
@@ -180,7 +195,7 @@ failures has not been verified by running them.
 - **The analysis failed**: any error of the guard while it parsed the command or applied
   the rules.
 
-In the eight cases the guard answers with rule 8 and the same convention as the question of
+In the nine cases the guard answers with rule 8 and the same convention as the question of
 rule 2 (below): `ask` in the modes `default`, `acceptEdits`, `plan`, `auto` and `dontAsk`,
 `deny` in `bypassPermissions`, with a missing mode or with one the guard does not know. A
 denial found before the analysis stopped still wins, and the question of rule 8 comes

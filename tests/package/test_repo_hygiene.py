@@ -72,10 +72,6 @@ ALLOWED_MODULES = {
     "_thread", "bisect", "datetime", "fcntl", "gc", "hashlib", "json", "msvcrt", "os", "os.path", "posixpath",
     "re", "secrets", "stat", "sys", "time", "unicodedata",
 }
-# On the list before the hook that uses them is: on a pull request this file comes from the
-# base branch, so the list has to change in a pull request of its own, before the hook's. To
-# be emptied once the command guard uses both.
-NOT_USED_YET = {"_thread", "gc"}
 # What a hook may take from each module of ALLOWED_MODULES, and nothing else: the names
 # the four hooks use today, measured from their syntax trees (O_BINARY and isjunction are
 # read with getattr, since not every system has them). 'path' of os is the one name that
@@ -1584,7 +1580,7 @@ class RepoHygiene(unittest.TestCase):
                             taken["os.path"].add(chain[1])
         self.assertGreater(sum(len(names) for names in taken.values()), 60, taken)
         for module in sorted(ALLOWED_MODULES):
-            self.assertTrue(taken[module] or module in NOT_USED_YET, module)
+            self.assertTrue(taken[module], module)
             self.assertEqual(sorted(taken[module] - MODULE_ATTRIBUTES[module]), [], module)
         # No name of a list is a module (but os.path), a way to one, or a refused name.
         for module, names in sorted(MODULE_ATTRIBUTES.items()):

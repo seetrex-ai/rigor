@@ -2520,7 +2520,9 @@ class HostileRepository(Guard):
     any prompt. The hook now starts no program and opens nothing in that place."""
 
     # Runs the hook with every process, connection and file event recorded on stderr.
-    AUDITED = ("import json, runpy, sys\n"
+    # The hook ends its process with os._exit, which would end this one before it reports.
+    AUDITED = ("import json, os, runpy, sys\n"
+               "os._exit = sys.exit\n"
                "WATCHED = ('subprocess.Popen', 'os.system', 'os.exec', 'os.posix_spawn', 'os.spawn', 'os.fork',\n"
                "           'os.forkpty', 'os.startfile', 'socket.connect', 'socket.bind', 'socket.getaddrinfo',\n"
                "           'socket.gethostbyname', 'ctypes.dlopen', 'open', 'os.listdir', 'os.scandir', 'os.chdir')\n"
@@ -2623,7 +2625,7 @@ class HostileRepository(Guard):
                 imported |= {a.name.split(".")[0] for a in node.names}
             elif isinstance(node, ast.ImportFrom):
                 imported.add((node.module or "").split(".")[0])
-        self.assertEqual(imported, {"json", "os", "posixpath", "re", "sys", "time",  # at the top
+        self.assertEqual(imported, {"_thread", "gc", "json", "os", "posixpath", "re", "sys", "time",  # at the top
                                     "msvcrt", "fcntl", "unicodedata", "bisect"})  # where they are needed
         for gone in ("subprocess", "git_dirty", "dirty", "find_git", "remote", "GIT_SAFE"):
             self.assertFalse(hasattr(command_guard, gone), gone)

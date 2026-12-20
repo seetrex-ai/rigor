@@ -18,9 +18,9 @@ Rules (numbers appear in every reason):
      MAX_REREAD covers, scripts handed to shells, eval, cmd or PowerShell that leave
      more text to read than MAX_RESPLIT covers, an encoded command handed to PowerShell
      (-EncodedCommand), a PowerShell deletion given its parameters by splatting
-     (Remove-Item @p), PowerShell groups nested deeper than MAX_GROUPS, or the analysis
-     itself failed): the person is asked to confirm,
-     as for rule 2.
+     (Remove-Item @p), PowerShell groups nested deeper than MAX_GROUPS, the analysis
+     not over ANSWER_BY seconds after the hook began, or the analysis itself failed):
+     the person is asked to confirm, as for rule 2.
   9. merging or approving a pull request or a merge request, or turning on its
      auto-merge: gh pr merge, gh pr review --approve, glab mr merge / accept / approve,
      glab mr create --auto-merge, and gh api, glab api or a downloader on an endpoint that
@@ -40,6 +40,9 @@ reads its double quotes, and PowerShell text as pwsh 7 and as Windows PowerShell
 it (see faithful). An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
+Claude Code runs the command when the hook does not answer within its timeout, so a second
+thread answers for an analysis that takes too long (see watch). It runs only in the hook's
+own process, never where this file is imported.
 
 It reads the text of the command and nothing else. It never starts a program (not even
 git) and never looks into the repository or the directory a command names: such a place
@@ -60,6 +63,8 @@ the config dir is $CLAUDE_CONFIG_DIR or ~/.claude. The log keeps up to 500 chara
 each such command, with obvious secrets redacted on a best-effort basis: it is created
 readable by its owner only, and it is still to be treated as sensitive.
 """
+import _thread
+import gc
 import json
 import os
 import posixpath
@@ -414,6 +419,12 @@ TOO_DEEP_GROUPS = f"it nests PowerShell groups more than {MAX_GROUPS} deep"
 ENCODED = "it hands PowerShell an encoded command"
 SPLATTED = "it gives a deletion its parameters by splatting"
 FAILED = "the guard failed while reading it"
+TOO_SLOW = "the analysis ran out of time"
+# Seconds from the start of hook() after which an analysis that is not over is answered with
+# rule 8. Half the timeout hooks.json gives the hook: the rest is for what this clock does
+# not see (the launcher and Python starting) and for a busy machine, where the thread that
+# answers wakes late.
+ANSWER_BY = 5.0
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # Rule 9: a command that merges or approves a pull request or a merge request, or turns on
@@ -538,7 +549,9 @@ EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*
 # rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
 # what each word names among ENDPOINTS ("endpoints"), whether the command names a
 # mutation of MUTATIONS ("mutations") and whether each word, as the guard reads it, names
-# one ("mutation_words"); and the commands each text was split into ("splits": see split)
+# one ("mutation_words"); the commands each text was split into ("splits": see split); and,
+# only in the hook's own process, when it began ("began") and the lock whose holder may
+# answer ("answer": see claim)
 CALL = {}
 
 
@@ -670,18 +683,72 @@ def log_denial(rule, reason, decision="deny"):
         pass
 
 
-def decide(decision, rule, reason):
-    json.dump({"hookSpecificOutput": {
+def claim():
+    """Take the right to answer, for the thread that analyses: from here on the watchdog says
+    nothing. When the watchdog has it already, its answer is the one: this never returns, and
+    the watchdog ends the process. Nothing to do without a watchdog, or the second time."""
+    lock = CALL.get("answer")
+    if lock is not None:
+        while not lock.acquire(False):
+            time.sleep(1)
+        CALL["answer"] = None
+
+
+def give(decision, rule, reason):
+    """Write the decision, in one piece, and log it. Only for who has the right to answer."""
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": decision,
-        "permissionDecisionReason": reason}}, sys.stdout)
+        "permissionDecisionReason": reason}}))
     sys.stdout.flush()  # the decision is out before the log is touched
     log_denial(rule, reason, decision)
+
+
+def decide(decision, rule, reason):
+    claim()
+    give(decision, rule, reason)
     sys.exit(0)
+
+
+def watch(lock, seconds, answer):
+    """The watchdog, a thread of its own: when the analysis is not over in time, give the
+    answer made beforehand and end the process. The analysis is not asked to stop, because
+    code that is slow in a way nobody foresaw would not look whether it was asked."""
+    time.sleep(seconds)
+    if lock.acquire(False):
+        try:
+            give(*answer)
+        finally:
+            os._exit(0)
+
+
+def start_watch():
+    lock = _thread.allocate_lock()
+    left = max(0.0, CALL["began"] + ANSWER_BY - time.monotonic())
+    try:
+        _thread.start_new_thread(watch, (lock, left, unanalysed(TOO_SLOW)))
+    except Exception:
+        return  # no thread to be had: the analysis goes on without a deadline
+    CALL["answer"] = lock
 
 
 def deny(rule, advice):
     decide("deny", rule, f"Blocked by command_guard rule {rule}. {advice}")
+
+
+def unanalysed(why):
+    """The answer of rule 8, as decide() takes it: "ask" in a permission mode where a prompt
+    or a denial follows, "deny" in any other."""
+    rule = UNANALYSED.format(why=why)
+    if asked():
+        return "ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}"
+    return "deny", rule, f"Blocked by command_guard rule {rule}. {UNASKED_ADVICE}"
+
+
+def asked():
+    """Whether somebody is known to be asked in the permission mode of this call."""
+    mode = (CALL.get("data") or {}).get("permission_mode")
+    return isinstance(mode, str) and mode in ASK_MODES
 
 
 def confirm():
@@ -692,21 +759,16 @@ def confirm():
     anywhere in the command comes first. Rule 8 comes before rule 9, and rule 9 before rule
     2: the question of rule 8 covers the whole command, and a merge or an approval acts on
     a shared repository, beyond the work tree."""
-    mode = (CALL.get("data") or {}).get("permission_mode")
-    asked = isinstance(mode, str) and mode in ASK_MODES
     if CALL.get("unanalysed"):
-        rule = UNANALYSED.format(why=CALL["unanalysed"])
-        if asked:
-            decide("ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}")
-        deny(rule, UNASKED_ADVICE)
+        decide(*unanalysed(CALL["unanalysed"]))
     act = CALL.get("forge")
     if act:
-        if asked:
+        if asked():
             decide("ask", "9", FORGE_ASK.format(act=act))
         deny(f"9 ({act})", UNASKED_ADVICE)
     sub = CALL["ask"]
     loses = LOSES.get(sub, LOSES_CHANGES)
-    if asked:
+    if asked():
         decide("ask", "2", ASK_REASON.format(sub=sub, loses=loses, check=CHECK.get(sub, CHECK_CHANGES)))
     deny(f"2 (git {sub} {loses})", UNASKED_ADVICE)
 
@@ -3446,6 +3508,8 @@ def main():
             CALL["unanalysed"] = TOO_LONG
             return
         ps = "powershell" in str(data.get("tool_name")).lower()
+        if "began" in CALL:
+            start_watch()
         try:
             commands = split(drop_heredocs(command, ps), ps)
             run(commands, cwd, cwd, 0, ps, first=True)
@@ -3487,5 +3551,20 @@ def entry():
     sys.exit(0)
 
 
+def hook():
+    """entry() as the process Claude Code starts: with a deadline, and without what Python
+    does with the memory of a long analysis, the collector of cycles while it lasts and the
+    teardown when it ends, which take seconds of the time there is to answer."""
+    CALL["began"] = time.monotonic()
+    gc.disable()
+    try:
+        entry()
+    finally:
+        try:
+            claim()  # a command found to be fine is not answered by the watchdog while this ends
+        finally:
+            os._exit(0)
+
+
 if __name__ == "__main__":
-    entry()
+    hook()
