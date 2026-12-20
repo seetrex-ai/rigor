@@ -18,9 +18,9 @@ Rules (numbers appear in every reason):
      MAX_REREAD covers, scripts handed to shells, eval, cmd or PowerShell that leave
      more text to read than MAX_RESPLIT covers, an encoded command handed to PowerShell
      (-EncodedCommand), a PowerShell deletion given its parameters by splatting
-     (Remove-Item @p), PowerShell groups nested deeper than MAX_GROUPS, or the analysis
-     itself failed): the person is asked to confirm,
-     as for rule 2.
+     (Remove-Item @p), PowerShell groups nested deeper than MAX_GROUPS, the analysis
+     not over ANSWER_BY seconds after the hook began, or the analysis itself failed):
+     the person is asked to confirm, as for rule 2.
   9. merging or approving a pull request or a merge request, or turning on its
      auto-merge: gh pr merge, gh pr review --approve, glab mr merge / accept / approve,
      glab mr create --auto-merge, and gh api, glab api or a downloader on an endpoint that
@@ -40,6 +40,9 @@ reads its double quotes, and PowerShell text as pwsh 7 and as Windows PowerShell
 it (see faithful). An extra reading can only add a denial.
 Malformed hook input, or an error outside the analysis of the command, lets the call
 through; a command that cannot be analysed is asked (rule 8), never passed in silence.
+hooks.json asks Claude Code to go on when the hook does not answer within its timeout, so a
+second thread answers for an analysis that takes too long (see watch). It runs only in the hook's
+own process, never where this file is imported.
 
 It reads the text of the command and nothing else. It never starts a program (not even
 git) and never looks into the repository or the directory a command names: such a place
@@ -60,6 +63,8 @@ the config dir is $CLAUDE_CONFIG_DIR or ~/.claude. The log keeps up to 500 chara
 each such command, with obvious secrets redacted on a best-effort basis: it is created
 readable by its owner only, and it is still to be treated as sensitive.
 """
+import _thread
+import gc
 import json
 import os
 import posixpath
@@ -110,6 +115,7 @@ WRAPPER_ENDS = WRAPPERS + tuple(w + ".exe" for w in WRAPPERS)  # how a token tha
 # others are programs, and a program cannot change the directory of the shell that runs it.
 OWN_WORDS = ("command", "builtin", "time", "{", "}", "!", "if", "then", "elif", "else", "do", "while", "until")
 CHDIR = ("cd", "chdir", "set-location", "sl", "pushd", "push-location")
+MOVERS = CHDIR + ("popd", "pop-location")  # the command words that change the directory
 # The directory the commands run in, when the guard is not sure of it: after a cd that
 # only one reading of the command has, or that a program such as sudo was given. Until a
 # cd to an absolute path, a relative deletion is denied there. No directory has this name:
@@ -223,7 +229,14 @@ PS_VERBS = frozenset("""
     submit suspend switch sync test trace unblock undo uninstall unlock unprotect unpublish unregister update use
     wait watch write
     """.split())
+# The backslashes right before a double quote, and those at the end of a text. Each begins
+# where no backslash stands before it: without that, a search began again at every backslash
+# of a long run, one call that took 35 seconds on 99 000 of them. Such a call lets no other
+# thread run, so the watchdog could not answer either (see watch).
+BACKSLASHES_QUOTE = re.compile(r'(?<!\\)(\\*)"')
+BACKSLASHES_END = re.compile(r"(?<!\\)(\\+)$")
 PS_VERB_NOUN = re.compile(r"([a-z]+)-[a-z]")
+PYTHON_NAME = re.compile(r"python[\d.]*")  # python3.12 and the like name python (see name)
 # a cast before a value in a PowerShell expression: [string]'x', [System.String[]] 'x'
 PS_CAST = re.compile(r"\[([A-Za-z_][\w.]*)(?:\[\])?\][ \t]*")
 REDIRECTION = re.compile(r"[<>]+&?")
@@ -412,6 +425,12 @@ TOO_DEEP_GROUPS = f"it nests PowerShell groups more than {MAX_GROUPS} deep"
 ENCODED = "it hands PowerShell an encoded command"
 SPLATTED = "it gives a deletion its parameters by splatting"
 FAILED = "the guard failed while reading it"
+TOO_SLOW = "the analysis ran out of time"
+# Seconds from the start of hook() after which an analysis that is not over is answered with
+# rule 8. Half the timeout hooks.json gives the hook: the rest is for what this clock does
+# not see (the launcher and Python starting) and for a busy machine, where the thread that
+# answers wakes late.
+ANSWER_BY = 5.0
 UNASKED_ADVICE = ("In this permission mode nobody is asked to confirm it, so the guard denies it. "
                   "The person can run it themselves (in Claude Code: a prompt line starting with `!`).")
 # Rule 9: a command that merges or approves a pull request or a merge request, or turns on
@@ -536,7 +555,9 @@ EXPANDED = re.compile(r"`|\$(?:$|[({A-Za-z_@*#?!$0-9^-])|%[A-Za-z_]\w*%|\{[^{}]*
 # rule 9: the act found ("forge"), the tokens of gh and glab read again ("reread_forges"),
 # what each word names among ENDPOINTS ("endpoints"), whether the command names a
 # mutation of MUTATIONS ("mutations") and whether each word, as the guard reads it, names
-# one ("mutation_words")
+# one ("mutation_words"); the commands each text was split into ("splits": see split); and,
+# only in the hook's own process, when it began ("began") and the lock whose holder may
+# answer ("answer": see claim)
 CALL = {}
 
 
@@ -668,18 +689,74 @@ def log_denial(rule, reason, decision="deny"):
         pass
 
 
-def decide(decision, rule, reason):
-    json.dump({"hookSpecificOutput": {
+def claim():
+    """Take the right to answer, for the thread that analyses: from here on the watchdog says
+    nothing. When the watchdog has it already, its answer is the one: this never returns, and
+    the watchdog ends the process. Nothing to do without a watchdog, or the second time."""
+    lock = CALL.get("answer")
+    if lock is not None:
+        while not lock.acquire(False):
+            time.sleep(1)
+        CALL["answer"] = None
+
+
+def give(decision, rule, reason):
+    """Write the decision, in one piece, and log it. Only for who has the right to answer."""
+    sys.stdout.write(json.dumps({"hookSpecificOutput": {
         "hookEventName": "PreToolUse",
         "permissionDecision": decision,
-        "permissionDecisionReason": reason}}, sys.stdout)
+        "permissionDecisionReason": reason}}))
     sys.stdout.flush()  # the decision is out before the log is touched
     log_denial(rule, reason, decision)
+
+
+def decide(decision, rule, reason):
+    claim()
+    give(decision, rule, reason)
     sys.exit(0)
+
+
+def watch(lock, seconds, answer):
+    """The watchdog, a thread of its own: when the analysis is not over in time, give the
+    answer made beforehand and end the process. The analysis is not asked to stop, because
+    code that is slow in a way nobody foresaw would not look whether it was asked. What it
+    cannot do is run while one call of Python lasts, such as one match of a regular expression:
+    those have to be fast by themselves."""
+    time.sleep(seconds)
+    if lock.acquire(False):
+        try:
+            give(*answer)
+        finally:
+            os._exit(0)
+
+
+def start_watch():
+    lock = _thread.allocate_lock()
+    left = max(0.0, CALL["began"] + ANSWER_BY - time.monotonic())
+    try:
+        _thread.start_new_thread(watch, (lock, left, unanalysed(TOO_SLOW)))
+    except Exception:
+        return  # no thread to be had: the analysis goes on without a deadline
+    CALL["answer"] = lock
 
 
 def deny(rule, advice):
     decide("deny", rule, f"Blocked by command_guard rule {rule}. {advice}")
+
+
+def unanalysed(why):
+    """The answer of rule 8, as decide() takes it: "ask" in a permission mode where a prompt
+    or a denial follows, "deny" in any other."""
+    rule = UNANALYSED.format(why=why)
+    if asked():
+        return "ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}"
+    return "deny", rule, f"Blocked by command_guard rule {rule}. {UNASKED_ADVICE}"
+
+
+def asked():
+    """Whether somebody is known to be asked in the permission mode of this call."""
+    mode = (CALL.get("data") or {}).get("permission_mode")
+    return isinstance(mode, str) and mode in ASK_MODES
 
 
 def confirm():
@@ -690,21 +767,16 @@ def confirm():
     anywhere in the command comes first. Rule 8 comes before rule 9, and rule 9 before rule
     2: the question of rule 8 covers the whole command, and a merge or an approval acts on
     a shared repository, beyond the work tree."""
-    mode = (CALL.get("data") or {}).get("permission_mode")
-    asked = isinstance(mode, str) and mode in ASK_MODES
     if CALL.get("unanalysed"):
-        rule = UNANALYSED.format(why=CALL["unanalysed"])
-        if asked:
-            decide("ask", "8", f"command_guard rule {rule}. {UNANALYSED_CHECK}")
-        deny(rule, UNASKED_ADVICE)
+        decide(*unanalysed(CALL["unanalysed"]))
     act = CALL.get("forge")
     if act:
-        if asked:
+        if asked():
             decide("ask", "9", FORGE_ASK.format(act=act))
         deny(f"9 ({act})", UNASKED_ADVICE)
     sub = CALL["ask"]
     loses = LOSES.get(sub, LOSES_CHANGES)
-    if asked:
+    if asked():
         decide("ask", "2", ASK_REASON.format(sub=sub, loses=loses, check=CHECK.get(sub, CHECK_CHANGES)))
     deny(f"2 (git {sub} {loses})", UNASKED_ADVICE)
 
@@ -887,13 +959,30 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
     (a word glued before it ends there; x@ stays a word; glued after x$ its value is part of
     the word), and after & or . it names the command; a NUL ends the word; and in Windows
     PowerShell 5.1 a word handed to a program of NATIVES loses its double quotes.
+
+    A text is split once in a call for each syntax and version (CALL["splits"]): the same
+    commands are handed out again, shared by reference, so no caller may change them.
     """
+    key = (cmd, ps, tokenizer, shell)
+    splits = CALL.setdefault("splits", {})
+    if key not in splits:
+        splits[key] = split_once(cmd, ps, tokenizer, shell)
+    commands, too_deep = splits[key]
+    if too_deep:
+        CALL["unanalysed"] = TOO_DEEP_GROUPS  # the analysis of the rest goes on: a denial still wins
+    return commands
+
+
+def split_once(cmd, ps, tokenizer, shell):
+    """split() of one text: its commands, and whether it nests PowerShell groups deeper than
+    MAX_GROUPS (rule 8 asks)."""
     versioned = shell in ("pwsh", "powershell")  # PowerShell read as that version reads it
     seven = shell == "pwsh"
     if versioned:
         ps = tokenizer = True
     quoting = PS_QUOTES if tokenizer else {}  # each character read as a quote: the quote it is
     out, stack, toks, ins, cur, quote, sep, redir, i = [], [], [], [], None, "", ";", "", 0
+    too_deep = False  # a group nests deeper than MAX_GROUPS (see literal)
     # every ${ from this index on is unclosed: no } that a backtick does not escape follows it
     # (the scan from any later ${ meets the same pairs of escapes, as it starts after a "{")
     no_brace = len(cmd) + 1
@@ -1050,11 +1139,12 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
         cast ([string] joins an array) or a unary comma, joined by commas (an array; a comma
         binds tighter than +) and by + (a string, an array when the first one is). Comments
         and line continuations are blanks. Each group is read once (linear time); past MAX_GROUPS levels rule 8 asks."""
+        nonlocal too_deep
         if at in groups:
             return groups[at]
         groups[at] = None
         if depth > MAX_GROUPS:
-            CALL["unanalysed"] = TOO_DEEP_GROUPS  # the analysis of the rest goes on: a denial still wins
+            too_deep = True  # the analysis of the rest goes on: a denial still wins
             return None
         j = blank(at + 1, True)
         if kind == "(":
@@ -1470,7 +1560,7 @@ def split(cmd, ps=False, tokenizer=False, shell=None):
             cur = (cur or "") + c
         i += 1
     flush(";")
-    return out
+    return out, too_deep
 
 
 def ps_tokenized(text):
@@ -1569,9 +1659,9 @@ def readings(toks):
 
 def name(token):
     """Command word: base name, lower case, no .exe, python3.12 -> python."""
-    word = re.split(r"[\\/]", token)[-1].lower()
+    word = token.rsplit("/", 1)[-1].rsplit("\\", 1)[-1].lower()
     word = word[:-4] if word.endswith(".exe") else word
-    return "python" if re.fullmatch(r"python[\d.]*", word) else word
+    return "python" if PYTHON_NAME.fullmatch(word) else word
 
 
 def ps_program(word):
@@ -2866,7 +2956,7 @@ def git_bash_quoted(text):
     of the word, not a quote: Git Bash runs cmd //c 'pwsh -c "#" ; git push ...' so that pwsh
     gets "#" ; git push ... (measured: the push ran) where the text read as written makes
     # a comment."""
-    return re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', text)
+    return BACKSLASHES_QUOTE.sub(lambda m: m.group(1) * 2 + '\\"', text)
 
 
 def cmd_texts(text):
@@ -3008,8 +3098,8 @@ def cmd_built_lines(script):
     def runtime(word):
         if word and not re.search(r'[ \t\r\n"]', word):
             return word
-        quoted = re.sub(r'(\\*)"', lambda m: m.group(1) * 2 + '\\"', word)
-        return '"' + re.sub(r"(\\+)$", lambda m: m.group(1) * 2, quoted) + '"'
+        quoted = BACKSLASHES_QUOTE.sub(lambda m: m.group(1) * 2 + '\\"', word)
+        return '"' + BACKSLASHES_END.sub(lambda m: m.group(1) * 2, quoted) + '"'
 
     def legacy(word, doubled):
         count = 0
@@ -3017,7 +3107,7 @@ def cmd_built_lines(script):
             if c == '"':
                 count += 1
             elif c in PS_BLANKS and count % 2 == 0:
-                return '"' + (re.sub(r"(\\+)$", lambda m: m.group(1) * 2, word) if doubled else word) + '"'
+                return '"' + (BACKSLASHES_END.sub(lambda m: m.group(1) * 2, word) if doubled else word) + '"'
         return word
 
     joined, out = " ".join(script), []
@@ -3106,8 +3196,9 @@ def script_readings(word, script, sub, base, level, first=False):
     # each reading as (kind, what it reads, its text)
     candidates = [("words", tuple(script), joined)] if len(script) > 1 else [("text", script[0], script[0])]
     if word in REBUILT:
-        # the same words again, when every word is plain: the first reading
-        if len(script) > 1 and not all(PLAIN.fullmatch(w) for w in script):
+        # the same words again, when every word is plain: the first reading (PLAIN is one
+        # class of characters, so the words are plain when none is empty and they all joined are)
+        if len(script) > 1 and not (all(script) and PLAIN.fullmatch("".join(script))):
             candidates.append(("text", joined, joined))
         unescaped = re.sub(r"\^([\s\S]|$)", r"\1", joined) if word == "cmd" else joined
         if unescaped != joined:
@@ -3176,6 +3267,7 @@ def arguments_move(commands):
     hold such a word, piped[d] whether the later commands of the pipeline at depth d have
     such arguments, after[d] whether the next command at depth d has them."""
     out, changed, piped, after = [False for _ in commands], [], [], []
+    named = {}  # each token: whether it names a command that moves (see MOVERS), named once
     for i in range(len(commands) - 1, -1, -1):
         sep, toks, ins, depth = commands[i]
         inside = any(changed[depth + 1:])
@@ -3189,12 +3281,19 @@ def arguments_move(commands):
         while len(after) <= depth:
             after.append(False)
         follows = commands[i + 1] if i + 1 < len(commands) else None
-        opened = len([c for t in toks for c in t if c == "{"]) > len([c for t in toks for c in t if c == "}"])
+        text = "".join(toks)
+        opened = len(text.replace("}", "")) > len(text.replace("{", ""))  # more { than }
         out[i] = (inside and follows is not None and follows[3] > depth and follows[0] in ("(", "$(")) \
             or piped[depth] or (opened and after[depth])
         piped[depth] = out[i] and (sep == "|" or toks[:1] == ["{"])
         after[depth] = out[i]
-        moving = any(name(t) in CHDIR or name(t) in ("popd", "pop-location") for t in toks)
+        moving = False
+        for t in toks:
+            if t not in named:
+                named[t] = name(t) in MOVERS
+            if named[t]:
+                moving = True
+                break
         changed[depth] = changed[depth] or inside or moving
     return out
 
@@ -3417,6 +3516,8 @@ def main():
             CALL["unanalysed"] = TOO_LONG
             return
         ps = "powershell" in str(data.get("tool_name")).lower()
+        if "began" in CALL:
+            start_watch()
         try:
             commands = split(drop_heredocs(command, ps), ps)
             run(commands, cwd, cwd, 0, ps, first=True)
@@ -3458,5 +3559,20 @@ def entry():
     sys.exit(0)
 
 
+def hook():
+    """entry() as the process Claude Code starts: with a deadline, and without what Python
+    does with the memory of a long analysis, the collector of cycles while it lasts and the
+    teardown when it ends, which take seconds of the time there is to answer."""
+    CALL["began"] = time.monotonic()
+    gc.disable()
+    try:
+        entry()
+    finally:
+        try:
+            claim()  # a command found to be fine is not answered by the watchdog while this ends
+        finally:
+            os._exit(0)
+
+
 if __name__ == "__main__":
-    entry()
+    hook()

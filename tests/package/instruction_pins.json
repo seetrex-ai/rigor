@@ -3157,7 +3157,7 @@
       "file": "SECURITY.md",
       "start": null,
       "end": "## Using rigor with repositories you do not trust",
-      "sha256": "b77ba24a409b51d10e2f6836c1025c0f846af3923ab76acc47f58da93ea16650",
+      "sha256": "a5cb69ba8b2b4769bb8ba39990fd9a391029556e4a9847eb204facbd0e987874",
       "text": [
         "# Security policy rigor ships hooks and an installer: code that runs on other people's machines.",
         "Reports about them are welcome. ## Supported versions Only the latest release is supported. A",
@@ -3185,11 +3185,13 @@
         "`bash`, or no Python 3.8 or later) or does not answer within its timeout: `hooks.json` declares",
         "`\"onFailure\": \"continue\"`, so that a hook that cannot run never stops a session (the declared",
         "configuration; how Claude Code handles each of those failures has not been verified by running",
-        "them). A command it cannot analyse is not let through in silence: you are asked to confirm it,",
-        "or it is denied in a permission mode where nobody is known to be asked. The spellings it is",
-        "known not to catch are listed in",
-        "[`plugins/rigor/hooks/KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md). Those, and new",
-        "spellings of the same kind, are not vulnerabilities; improvements are welcome as normal pull",
+        "them). A long analysis is cut short: after 5 seconds the guard answers that it could not analyse",
+        "the command. A machine so busy that the hook takes about as long to start still passes the",
+        "timeout: on Windows it did with the hook and three busy processes sharing one core. A command it",
+        "cannot analyse is not let through in silence: you are asked to confirm it, or it is denied in a",
+        "permission mode where nobody is known to be asked. The spellings it is known not to catch are",
+        "listed in [`plugins/rigor/hooks/KNOWN_GAPS.md`](plugins/rigor/hooks/KNOWN_GAPS.md). Those, and",
+        "new spellings of the same kind, are not vulnerabilities; improvements are welcome as normal pull",
         "requests, following [CONTRIBUTING.md](CONTRIBUTING.md)."
       ]
     },

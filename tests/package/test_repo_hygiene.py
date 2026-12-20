@@ -58,14 +58,19 @@ HOOKS = (
 #   posixpath: path strings;
 #   sys: the interpreter's streams and exit;
 #   fcntl, msvcrt: the lock on the guard's log file, one per system;
-#   os, os.path: files, paths and the environment.
+#   os, os.path: files, paths and the environment, and the end of the process itself;
+#   _thread: a second thread of the hook's own process, which can only run a function of
+#       the file that starts it, and the lock the two threads share (threading is not on the
+#       list: it imports and holds far more);
+#   gc: turning the collector of cycles off. What gc can list, every live object, is how a
+#       hook would reach a module nobody imported: none of those names is allowed.
 # A module object also holds what it imported itself: posixpath.os and os.sys are whole
 # modules, sys.modules is every loaded module, and re.enum.bltns (Python 3.12) is the
 # built-ins, eval included. So a module is not allowed whole: see MODULE_ATTRIBUTES.
 # Adding a module is a change to this list on the base branch, read for the same question.
 ALLOWED_MODULES = {
-    "bisect", "datetime", "fcntl", "hashlib", "json", "msvcrt", "os", "os.path", "posixpath", "re", "secrets",
-    "stat", "sys", "time", "unicodedata",
+    "_thread", "bisect", "datetime", "fcntl", "gc", "hashlib", "json", "msvcrt", "os", "os.path", "posixpath",
+    "re", "secrets", "stat", "sys", "time", "unicodedata",
 }
 # What a hook may take from each module of ALLOWED_MODULES, and nothing else: the names
 # the four hooks use today, measured from their syntax trees (O_BINARY and isjunction are
@@ -76,14 +81,16 @@ ALLOWED_MODULES = {
 # 'from <module> import' of another name. Adding a name is a change to this list on the
 # base branch, read for what the name gives.
 MODULE_ATTRIBUTES = {
+    "_thread": {"allocate_lock", "start_new_thread"},
     "bisect": {"bisect_right"},
     "datetime": {"date"},
     "fcntl": {"LOCK_EX", "LOCK_NB", "flock"},
+    "gc": {"disable"},
     "hashlib": {"sha256"},
     "json": {"dump", "dumps", "loads"},
     "msvcrt": {"LK_NBLCK", "LK_UNLCK", "locking"},
-    "os": {"O_APPEND", "O_BINARY", "O_CREAT", "O_RDWR", "O_WRONLY", "close", "environ", "fdopen", "getcwd",
-           "listdir", "lstat", "makedirs", "name", "open", "path", "replace", "rmdir", "scandir", "unlink"},
+    "os": {"O_APPEND", "O_BINARY", "O_CREAT", "O_RDWR", "O_WRONLY", "_exit", "close", "environ", "fdopen",
+           "getcwd", "listdir", "lstat", "makedirs", "name", "open", "path", "replace", "rmdir", "scandir", "unlink"},
     "os.path": {"abspath", "basename", "commonpath", "dirname", "expanduser", "getsize", "isabs", "isdir",
                 "isfile", "isjunction", "islink", "join", "lexists", "normcase", "normpath", "realpath"},
     "posixpath": {"normpath"},
@@ -159,8 +166,8 @@ BUILTIN_NAMES = set(dir(builtins))
 # nobody thought of (the next gi_code) is refused until this list, on the base branch,
 # has its name.
 OBJECT_ATTRIBUTES = {
-    "add", "append", "buffer", "decode", "encode", "end", "endswith", "find", "flush", "format", "fullmatch", "get",
-    "group", "hexdigest", "index", "isascii", "isdigit", "isoformat", "join", "lower", "lstrip", "match", "name",
+    "acquire", "add", "append", "buffer", "decode", "encode", "end", "endswith", "find", "flush", "format", "fullmatch",
+    "get", "group", "hexdigest", "index", "isascii", "isdigit", "isoformat", "join", "lower", "lstrip", "match", "name",
     "partition", "path", "pattern", "pop", "read", "replace", "rsplit", "rstrip", "search", "setdefault", "split",
     "st_file_attributes", "st_mode", "st_mtime", "st_nlink", "st_reparse_tag", "start", "startswith", "stat",
     "string", "strip", "sub", "today", "update", "write",
@@ -1461,6 +1468,8 @@ class RepoHygiene(unittest.TestCase):
                      "os.path.join(a, b)", "os.replace(a, b)", "re.compile(text)", "pattern.fullmatch(text)",
                      "'run a subprocess'", "os.open(path, flags)", "WORDS = ('sudo', 'exec', 'time')",
                      "import os.path", "import datetime, hashlib, posixpath, secrets, unicodedata",
+                     "import _thread, gc", "_thread.start_new_thread(watch, (lock,))", "gc.disable()",
+                     "lock = _thread.allocate_lock()\nlock.acquire(False)", "os._exit(0)",
                      "from bisect import bisect_right", "getattr(st, 'st_file_attributes', 0)",
                      "getattr(os.path, 'isjunction', None)", "getattr(os, 'O_BINARY', 0)",
                      "if __name__ == '__main__':\n    pass", "os.path.abspath(__file__)", "os.name == 'nt'",
@@ -1508,10 +1517,10 @@ class RepoHygiene(unittest.TestCase):
                 elif isinstance(node, ast.ImportFrom):
                     imported.add(node.module)
         self.assertEqual(sorted(imported - ALLOWED_MODULES), [])
-        self.assertLessEqual(len(ALLOWED_MODULES), 15)
+        self.assertLessEqual(len(ALLOWED_MODULES), 17)
         for module in ("platform", "subprocess", "shutil", "tempfile", "uuid", "importlib", "ctypes", "socket",
                        "pydoc", "venv", "imaplib", "poplib", "xmlrpc", "xmlrpc.client", "webbrowser",
-                       "multiprocessing", "asyncio", "builtins", "operator"):
+                       "multiprocessing", "asyncio", "builtins", "operator", "threading", "signal", "faulthandler"):
             self.assertNotIn(module, ALLOWED_MODULES)
 
     def test_intent_a_hook_takes_from_a_module_only_what_is_listed(self):
@@ -1534,6 +1543,17 @@ class RepoHygiene(unittest.TestCase):
                 ("os.path.os.listdir(path)", ["line %d: os.path.os is not one of the names of os.path a hook may use"]),
                 ("posixpath.os.listdir(path)",
                  ["line %d: posixpath.os is not one of the names of posixpath a hook may use"]),
+                ("import _thread; _thread.interrupt_main()",
+                 ["line %d: _thread.interrupt_main is not one of the names of _thread a hook may use"]),
+                ("import _thread; _thread.exit()",
+                 ["line %d: _thread.exit is not one of the names of _thread a hook may use"]),
+                ("import gc; gc.get_objects()",
+                 ["line %d: gc.get_objects is not one of the names of gc a hook may use"]),
+                ("import gc; gc.get_referrers(x)",
+                 ["line %d: gc.get_referrers is not one of the names of gc a hook may use"]),
+                ("os.abort()", ["line %d: os.abort is not one of the names of os a hook may use"]),
+                ("os._execvpe(a, b, c)", ["line %d: ._execvpe",
+                                              "line %d: os._execvpe is not one of the names of os a hook may use"]),
                 ("search = re\n", ["line %d: the module re used as a value"]),
                 ("import re as r\n", ["line %d: import of re under the name r"]),
                 ("from re import enum\n", ["line %d: from re import enum"]),
@@ -1678,7 +1698,7 @@ class RepoHygiene(unittest.TestCase):
         self.assertEqual(sorted(named - ALLOWED_BUILTINS), [])
         self.assertEqual(sorted(read - OBJECT_ATTRIBUTES), [])
         self.assertLessEqual(len(ALLOWED_BUILTINS), 26)
-        self.assertLessEqual(len(OBJECT_ATTRIBUTES), 48)
+        self.assertLessEqual(len(OBJECT_ATTRIBUTES), 49)
         self.assertEqual(sorted(ALLOWED_BUILTINS - BUILTIN_NAMES), [])
         for name in ("type", "object", "super", "eval", "exec", "compile", "__import__", "globals", "locals", "vars",
                      "dir", "setattr", "delattr", "hasattr", "classmethod", "staticmethod", "property", "memoryview",
