@@ -2,6 +2,12 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## Unreleased
+
+**Plugin**
+
+- The command guard's analysis costs less on its worst cases, with no decision changed (the same answer and reason for every command of the guard's own tests and of about 119 000 others, in every permission mode): it splits a text once per reading in a call, names each command word once and checks the words of a script with one match. On the slowest commands of 99 000 characters measured, the hook process took 0.4 to 1.7 s where it took 1.4 to 2.8 s (the best of three in a quiet run, both measured alongside on one Windows machine); a slower machine takes longer. The test of the slowest cmd texts holds them again to half the hook's timeout.
+
 ## 0.5.0
 
 **Plugin**

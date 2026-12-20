@@ -94,11 +94,15 @@ failures has not been verified by running them.
   `powershell` or `pwsh` are bounded as well (see the options of `powershell` and `pwsh`
   under "Scripts read again"): before that bound, `pwsh` with thousands of `-wd` before a
   long script took from 12 to 49 seconds, all of it spent before the limit above was
-  reached. With both, the slowest command of 100 000 characters measured takes about three
-  seconds (2.9 as a hook process, four levels of `pwsh -c` around a script of `$(` and
-  `${a}` units, read as two versions; a script inside `pwsh -c` inside `pwsh -c` takes 1.4),
-  where without them one took over 30 seconds, past the timeout of the hook. These are the
-  worst cases of a sample, not a bound: a slower machine takes longer.
+  reached. With both, the slowest command of 100 000 characters measured takes under two
+  seconds as a hook process (the best of three in a quiet run: 1.7 for cmd text that hands
+  `pwsh -c` a script of quotes, groups and `$(` units behind five `pwsh ... --% -c`, with
+  the PowerShell tool; 1.6 for four levels of `pwsh -c` around a script of `$(` and `${a}`
+  units, read as two versions, and 1.5 for two levels), where without them one took over 30
+  seconds, past the timeout of the hook. Before the analysis was made cheaper, measured
+  alongside, these took 2.8, 2.3 and 2.0 seconds (the four levels took 2.9 when first
+  measured). These are the worst cases of a sample, not a bound: a slower machine takes
+  longer.
 - **More PowerShell script text read as its tokenizer bounds it than the guard reads in one
   call** (`MAX_TOKENIZED`, 300 000 characters). A script handed to `powershell`, `pwsh` or
   `Invoke-Expression` that holds a typographic quote or a `${` is read once more, at the
@@ -136,7 +140,11 @@ failures has not been verified by running them.
   kind of reading) took 1.4 to 2.9 seconds as a hook process in quiet runs (the best of
   three), at most 1.09 times what the guard took on them before this reading; in an earlier
   review, up to 7.2 seconds with the process held to a CPU rate about 2.1 to 2.4 times
-  slower, at most 1.13 times. On small cmd texts made to spend the whole budget (3 000 to
+  slower, at most 1.13 times. Since the analysis was made cheaper, these texts (the units
+  alone, with a merge before them, with four `-wd` values and behind five `pwsh ... --% -c`;
+  the units as separate words of cmd's script were not measured again) take 0.4 to 1.7
+  seconds as a hook process with either tool, the best of three in a quiet run, where they
+  took 1.4 to 2.8 before it, measured alongside. On small cmd texts made to spend the whole budget (3 000 to
   12 000 characters of `pwsh` names, `-wd` values or nested `cmd /c` around those units) the
   ratio is larger and the time added small: this reading added 0.34 to 0.44 seconds as a
   hook process, 1.5 to 4.2 times what the guard took before it (0.12 seconds before it, 0.52
