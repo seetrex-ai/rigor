@@ -1088,10 +1088,14 @@ class RepoHygiene(unittest.TestCase):
         ci = strip_comments((ROOT / WORKFLOW).read_text(encoding="utf-8"))
         macos = strip_comments((ROOT / MACOS_WORKFLOW).read_text(encoding="utf-8"))
         self.assertNotIn("macos", ci)
-        self.assertNotIn("secrets.", macos)
-        self.assertNotIn("continue-on-error", macos)
+        self.assertNotRegex(macos, r"\bsecrets\b")
+        # Nothing may skip a step or hide its failure.
+        self.assertNotRegex(macos, r"(?m)^ +(- )?(if|continue-on-error):")
         for needed in ("  schedule:\n    - cron: ", "  workflow_dispatch:\n", "runs-on: macos-latest\n",
-                       'python: ["3.12", "3.8"]\n'):
+                       'python: ["3.12", "3.8"]\n', "persist-credentials: false\n",
+                       '  pull_request:\n    paths: [".github/workflows/macos.yml"]\n',
+                       "run: claude plugin validate . --strict\n",
+                       "run: claude plugin validate plugins/rigor --strict\n"):
             self.assertIn(needed, macos)
         for suite in ("hooks", "installer", "package"):
             self.assertRegex(macos, r"run: python (-I )?-m unittest discover -s tests/%s -v\n" % suite)

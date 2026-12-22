@@ -1,9 +1,10 @@
 name: macos
 
 # The three suites on macOS, apart from ci.yml. GitHub often has no macOS
-# machine to give: of the 504 macOS jobs of the first 79 runs of ci.yml, 114
-# were canceled without having started, and none on the other systems. In those
-# runs macOS never was the only system to fail. So a pull request does not wait
+# machine to give: of the 411 macOS jobs of the first 79 runs of ci.yml (each
+# new try of a job counted), 114 were canceled without having started, and none
+# on the other systems (2026-12-22). In those runs macOS never was the only
+# system to fail. So a pull request does not wait
 # for it: it runs once a day on main, and by hand on the commit of a release,
 # before its tag is published (RELEASING.md, step 3).
 #

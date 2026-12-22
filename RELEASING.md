@@ -366,9 +366,9 @@ change is opened. The first alone is not enough: without the second,
 
    `ci` does not cover macOS. Run its workflow on the branch, and do not go
    on to step 4 until it has passed on the release commit (the `headSha` it
-   shows). A job canceled without a single step had no machine: run it again
-   with `gh run rerun <run ID> --failed`. Any other failure stops the
-   release:
+   shows). A job canceled without a single step (`gh run view <run ID> --json
+   jobs` shows its `steps` empty) had no machine: run it again with
+   `gh run rerun <run ID> --failed`. Any other failure stops the release:
 
    ```
    gh workflow run macos.yml --repo <owner>/<repo> --ref release-X.Y.Z
