@@ -10,6 +10,10 @@ What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how
 - Two regular expressions of the guard took the square of the length of a run of backslashes: with 99 000 of them in text handed to `cmd`, one call took 35 seconds and the hook gave no answer within its timeout, so that `gh pr merge 1` before it was not asked about. They are linear now (0.4 seconds), and a test looks for that growth in every expression of the guard, on long runs of some seventy units.
 - The command guard's analysis costs less on its worst cases, with no decision changed (the same answer and reason for every command of the guard's own tests and of about 119 000 others, in every permission mode): it splits a text once per reading in a call, names each command word once and checks the words of a script with one match. On the costliest cmd texts of 99 000 characters measured, the hook process took 0.4 to 1.7 s where it took 1.4 to 2.9 s; on the slowest commands found, PowerShell scripts of 100 000 characters that need every kind of reading, 6.8 to 8.0 s where it took 9.7 to 11.0 (best of several quiet runs, both measured alongside on one Windows machine). These times are without the deadline of the entry above, which now answers for the slowest after 5 seconds. The guard keeps what it read until the call ends: on those slowest commands the process peaked at 234 to 306 MB where it took 106; a short command takes 24 MB, as before. The test of the slowest cmd texts holds them again to half the hook's timeout.
 
+**Documentation**
+
+- `KNOWN_GAPS.md` says which gaps of the command guard are closed: a regression, or a spelling with evidence that an agent writes it in ordinary work. The others are listed and stay open. It lists the forms that review had found and that were not there yet, and no longer says that `Remove-Item -Recurse -Force build,.git` is allowed: it has been denied since 0.5.0. No decision of the guard changes.
+
 ## 0.5.0
 
 **Plugin**

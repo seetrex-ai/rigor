@@ -6,7 +6,8 @@
 there will always be forms that escape it. It catches common accidents and obvious hostile
 commands. It is **not a sandbox**: a command written to get past it will get past it, and
 real isolation needs a real sandbox. This file lists what it is known to miss; the list is
-what review has found so far, not a complete one.
+what review has found so far, not a complete one. Being listed here does not mean that a gap
+is going to be closed: "Hardening rules" says which ones are.
 
 It is a PreToolUse hook that denies a small set of destructive commands (dropping every
 stash, deleting ignored files, force pushes, skipping checks, recursive forced deletion of
@@ -717,8 +718,7 @@ How the guard reads a command, for every rule:
     escape and cmd as a plain character (`cmd //c 'rd /s /q build` .git'` is read as one
     target, ``build` .git``, where cmd deletes ``build` `` and `.git`); PowerShell's
     dot-sourcing (`. Remove-Item -Recurse -Force C:\`); pipeline input to `Remove-Item`
-    (`'.git' | Remove-Item -Recurse -Force`); and a comma array of items given to
-    `Remove-Item` when they are relative (`Remove-Item -Recurse -Force build,.git`); the
+    (`'.git' | Remove-Item -Recurse -Force`); the
     words cmd reads before a command (`cmd /c @rd /s /q C:\`, `cmd /c if 1==1 rd /s /q C:\`,
     `cmd /c call rd /s /q C:\`); and PowerShell's default parameter values
     (`$PSDefaultParameterValues["Remove-Item:Recurse"]=$true; Remove-Item C:\ -Force`, a
@@ -799,6 +799,32 @@ How the guard reads a command, for every rule:
   `bash <<< '...'`), `source <(echo ...)`, `su -c '...'`, `flock <file> -c '...'`,
   `Start-Process cmd -ArgumentList '/c ...'`, `[scriptblock]::Create('...').Invoke()`, and
   `& {Remove-Item ...}` with the braces glued to the words.
+- **Other forms found by review and not followed.** All of them are allowed today, and each
+  was seen to run the command, or to give the word, in the shell named (Git Bash 5.2, and
+  both pwsh 7 and Windows PowerShell 5.1):
+  - Bash: a script after `--` (`bash -c -- "git push --force origin main"`); an empty
+    substitution inside a word in double quotes (``git push "--for``ce"``); and, with
+    `extglob` on, a pattern that gives the name of an existing file, or that a program
+    handed the pattern matches itself (`bash -O extglob -c '... pulls/1/@(merge)'`: with
+    no such file, bash hands the pattern on as it is written).
+  - PowerShell, a command where the guard does not look for one: after `return` and `throw`
+    (`return git push -f origin main`), as a value of a hashtable
+    (`@{a = git push -f origin main}`), and dot-sourced (`. git push -f origin main`).
+  - PowerShell, a word built by a substitution inside double quotes
+    (`git push "--fo$('rce')" origin main`).
+  - PowerShell text the guard bounds otherwise than its tokenizer: a `#` or a `<#` glued
+    after a word is no comment (`Write-Output a#'`), a `@'` glued after a word opens no
+    here-string (``Write-Output `;@'``), and a backtick glued after the name of a parameter
+    escapes nothing, so the line ends there (``Write-Output -a` ``). The lines after them
+    run, and the guard takes them for text or for arguments.
+  - A change of directory the guard does not follow, before a relative deletion: `cd` inside
+    `eval`, `trap` or `Invoke-Expression` or after `builtin` (`eval cd ..; rm -rf proj`); in PowerShell, in
+    the block of a keyword (`if (1) {cd ..}`), dot-sourced (`. cd ..`) or with its directory
+    from the pipeline (`'..' | Set-Location`); in cmd, glued to the dots (`cd..`) or by
+    naming a drive (`D:`, the one form of this list that was not run: there was no second
+    drive at hand).
+  - A download that reaches `pwsh -` dot-sourced (`irm ... | . pwsh -`), from a group
+    (`(irm ...) | pwsh -`), or by a process substitution (`pwsh - < <(curl ...)`).
 
 The next lists are recursive forced deletions that are allowed today.
 
@@ -1225,6 +1251,26 @@ A confirmation the guard asked for is logged too, in the same file, with `"decis
 person then chose: the guard is not told.
 
 ## Hardening rules
+
+**Which gaps are closed.** A spelling the guard does not catch is closed only when one of
+these holds:
+
+- it is a regression: an earlier version of the guard denied it or asked about it;
+- there is evidence that an agent writes it in ordinary work, with no intention of getting
+  past the guard: a command from a real session, not one built to test the guard.
+
+Any other is added to this file and stays open. The reason was measured on 2026-12-22, over
+the development of this guard. Between 0.3.0 and 0.5.0 it learned to read many more
+spellings, and it went from 1 150 lines to about 3 500. The review of that work confirmed at
+least 30 critical findings: 18 were one more text read otherwise than its shell reads it,
+and 12 were the cost of the readings added to correct that. Against that, 12 376 different
+commands that agents ran while working on this repository were judged again by 0.3.0 and by
+the current guard: rule 9, which is a rule and not a spelling, stopped 43 that 0.3.0 let
+through, and the new readings stopped 15, all of them written to test the guard or to
+measure a shell. That is one project and two weeks: it says that these spellings are rare in
+ordinary work, not that they never occur, and nothing about a command written to get past the
+guard, which it does not claim to stop. The readings that exist stay, since removing one
+would weaken decisions the guard already makes.
 
 Any future hardening must:
 
