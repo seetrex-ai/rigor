@@ -2,6 +2,12 @@
 
 What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how one is made is in [RELEASING.md](RELEASING.md), and how to update is in the [installer reference](docs/INSTALLER.md#status-update-and-uninstall).
 
+## Unreleased
+
+**Rules**
+
+- Creating, enlarging or renewing something that is charged for (a cloud machine, a managed database, a domain, a subscription), or starting again one that was stopped, needs the user. The agent says first what it costs and when it stops being charged. Asking for that resource, or approving a plan that names it with its cost, is the approval; using what the project already pays for as before is not asked about. No rule said so until now, and a project file cannot take it off the list. The command guard does not check it.
+
 ## 0.6.0
 
 **Plugin**
