@@ -68,9 +68,8 @@ jobs:
           # life, and actions/python-versions builds it only for some runner
           # images: Windows x64 (3.8.10), macOS arm64 (3.8.10) and Ubuntu up
           # to 24.04 (3.8.18). Ubuntu is pinned to 24.04 for that reason:
-          # ubuntu-latest will move to an image with no 3.8 build.
-          - os: windows-latest
-            python: "3.8"
+          # ubuntu-latest will move to an image with no 3.8 build. Windows with
+          # Python 3.8 is the slowest of the six and has jobs of its own, below.
           - os: macos-latest
             python: "3.8"
           - os: ubuntu-24.04
@@ -116,6 +115,74 @@ jobs:
       - name: Validate plugin rigor
         run: claude plugin validate plugins/rigor --strict
 
+  # Windows with Python 3.8, shared between two machines: on one it took 14 to 18
+  # minutes of the 20 it has, and was cut once with no test failed. Two machines
+  # and not two processes on one, because some hook tests measure time. Like
+  # 'test', these jobs run unreviewed code and get no secret.
+  test-windows-py38-parts:
+    name: windows python 3.8 (part ${{ matrix.part }} of 2)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python 3.8
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.8"
+
+      - name: Hook tests
+        run: python tests/run_part.py ${{ matrix.part }} 2 tests/hooks
+
+      - name: Installer tests
+        if: matrix.part == 2
+        run: python -m unittest discover -s tests/installer -v
+
+      - name: Set up Node.js
+        if: matrix.part == 2
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the Claude Code CLI
+        if: matrix.part == 2
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Validate the marketplace
+        if: matrix.part == 2
+        run: claude plugin validate . --strict
+
+      - name: Validate plugin rigor
+        if: matrix.part == 2
+        run: claude plugin validate plugins/rigor --strict
+
+  # The check the ruleset of main requires, under the name it had when one
+  # machine did the work: it passes only if both parts passed. 'always()' because
+  # a job skipped after a failure would count as passed. It runs no code of the
+  # repository.
+  test-windows-py38:
+    name: test (windows-latest, python 3.8)
+    needs: test-windows-py38-parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both parts passed
+        env:
+          RESULT: ${{ needs.test-windows-py38-parts.result }}
+        run: test "${RESULT}" = success
+
   # Push to main only: the package tests of the commit that landed, with the
   # list of private strings. This is the only job that receives a secret, it
   # never runs for a pull request (not even one from a branch of this
@@ -133,7 +200,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    # The same matrix as the 'test' job (see the note on Python 3.8 there).
+    # The systems and versions of the 'test' jobs (see the note on Python 3.8 there).
     strategy:
       fail-fast: false
       matrix:
@@ -246,7 +313,7 @@ jobs:
     defaults:
       run:
         shell: bash
-    # The same matrix as the 'test' job (see the note on Python 3.8 there).
+    # The systems and versions of the 'test' jobs (see the note on Python 3.8 there).
     strategy:
       fail-fast: false
       matrix:
