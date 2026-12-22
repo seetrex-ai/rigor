@@ -11,6 +11,42 @@ SAMPLE = "import unittest\nclass T(unittest.TestCase):\n" + "".join(
     "    def test_%d(self): %s\n" % (n, "self.fail()" if n == 3 else "pass") for n in range(5))
 
 
+# What ci.yml must say about Windows with Python 3.8, comments and blank lines aside.
+GATE = """\
+    name: test (windows-latest, python 3.8)
+    needs: test-windows-py38-parts
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Both parts passed
+        env:
+          RESULT: ${{ needs.test-windows-py38-parts.result }}
+        run: test "${RESULT}" = success"""
+PARTS_HEAD = """\
+    name: windows python 3.8 (part ${{ matrix.part }} of 2)
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]"""
+ONCE = "matrix.part == 2"
+STEPS = [
+    ("Check out", None, None),
+    ("Set up Python 3.8", None, None),
+    ("Hook tests", None, "python tests/run_part.py ${{ matrix.part }} 2 tests/hooks"),
+    ("Installer tests", ONCE, "python -m unittest discover -s tests/installer -v"),
+    ("Set up Node.js", ONCE, None),
+    ("Install the Claude Code CLI", ONCE, 'npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"'),
+    ("Validate the marketplace", ONCE, "claude plugin validate . --strict"),
+    ("Validate plugin rigor", ONCE, "claude plugin validate plugins/rigor --strict"),
+]
+
+
 class RunPart(unittest.TestCase):
     def run_sample(self, part, parts, files):
         with tempfile.TemporaryDirectory() as folder:
@@ -39,18 +75,21 @@ class RunPart(unittest.TestCase):
 
     def test_ci_runs_every_part_and_the_required_check_waits_for_them(self):
         with open(os.path.join(ROOT, ".github", "workflows", "ci.yml"), encoding="utf-8") as f:
-            jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", f.read(), re.MULTILINE | re.DOTALL))
+            text = re.sub(r"^ *#.*\n|\n(?=\n)| +#.*$", "", f.read(), flags=re.MULTILINE)
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:\n|\Z)", text, re.MULTILINE | re.DOTALL))
+        # Whole, so that nothing can be added to it either. A skipped job counts as passed
+        # for a required check: hence always() and the comparison.
+        self.assertEqual(jobs["test-windows-py38"].strip("\n"), GATE)
         parts = jobs["test-windows-py38-parts"]
-        total = re.findall(r"run_part\.py \$\{\{ matrix\.part \}\} (\d+) tests/hooks$", parts, re.MULTILINE)
-        listed = re.findall(r"^ +part: \[([\d, ]+)\]$", parts, re.MULTILINE)
-        self.assertEqual((len(total), len(listed)), (1, 1))
-        self.assertEqual([int(n) for n in listed[0].split(",")], list(range(1, int(total[0]) + 1)))
-        gate = jobs["test-windows-py38"]
-        # A skipped job counts as passed for a required check: hence always() and the comparison.
-        for line in ("name: test (windows-latest, python 3.8)", "needs: test-windows-py38-parts",
-                     "if: always()", "RESULT: ${{ needs.test-windows-py38-parts.result }}",
-                     'run: test "${RESULT}" = success'):
-            self.assertIn(line, gate)
+        head, steps = parts.split("    steps:\n")
+        self.assertEqual(head.strip("\n"), PARTS_HEAD)
+        found = []
+        for step in re.split(r"^      - ", steps, flags=re.MULTILINE)[1:]:
+            keys = dict(re.findall(r"^(?:        )?([\w-]+): *(.*)$", step, re.MULTILINE))
+            self.assertLessEqual(set(keys), {"name", "if", "run", "uses", "with"}, step)
+            found.append((keys["name"], keys.get("if"), keys.get("run")))
+        self.assertEqual(found, STEPS)
+        self.assertEqual(re.findall(r"python-version: (.*)", steps), ['"3.8"'])
 
 
 if __name__ == "__main__":

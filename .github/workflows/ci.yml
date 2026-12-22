@@ -9,8 +9,9 @@ name: ci
 #   1. No job of a pull request receives a secret. The list of private strings
 #      (RIGOR_FORBIDDEN_STRINGS) is given only to the 'package-tests' job,
 #      which runs only on a push to main: that check guards what lands.
-#   2. A job that runs the code of a pull request ('test') decides nothing
-#      about the repository's own rules.
+#   2. A job that runs the code of a pull request ('test' and
+#      'test-windows-py38-parts') decides nothing about the repository's own
+#      rules.
 #   3. The tests that guard the repository ('package-tests-pr') come from the
 #      base branch and run in a job where no code of the pull request has run
 #      before them, from a Python that cannot import anything the pull request
@@ -115,7 +116,7 @@ jobs:
       - name: Validate plugin rigor
         run: claude plugin validate plugins/rigor --strict
 
-  # Windows with Python 3.8, shared between two machines: on one it took 14 to 18
+  # Windows with Python 3.8, shared between two machines: on one it took up to 18
   # minutes of the 20 it has, and was cut once with no test failed. Two machines
   # and not two processes on one, because some hook tests measure time. Like
   # 'test', these jobs run unreviewed code and get no secret.
