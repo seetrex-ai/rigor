@@ -1,10 +1,10 @@
 {
-  ".claude-plugin/marketplace.json": "b14bfa2fbad8fdea0073d2b1ce95cbd65d1bf9dc8dfe017ab548172c27d48152",
+  ".claude-plugin/marketplace.json": "ace6a3d5ffafc98a012869672dce258a8c71b1dbe7c83288d8f63e7918a431d1",
   "AGENTS.md": "210a238e20f8579dba69668a2355a73156c3b5d32eee98c75f980ae4a6d7d831",
   "CLAUDE.md": "b4a2f2257a6375d9c34029d922108d4ffbba8342bfbbd218984b8fc7a174c88f",
   "SECURITY.md": "f66a2135d1d8cae5c1d58cfca260bee915db6dfe9b31c7fdaebd61c85e7bae32",
   "docs/PROJECT_CLAUDE_TEMPLATE.md": "5432df7bd7cd3cb859d0723da4955ffc0e7284f98371514348e7377f7118b291",
-  "plugins/rigor/.claude-plugin/plugin.json": "bd63134486a5b84bbbf30ba13135fa5f868749f694b3b24127fc6671b1fdd840",
+  "plugins/rigor/.claude-plugin/plugin.json": "9bd73c9e3b352587497f58a0ae80024a9daa1e303dddcfc4b8f40a5843f49de1",
   "plugins/rigor/agents/blind-reviewer.md": "ac2e6fbe03fcfd3c811555b2dc78954b4106b5ba94c4e9ca8f2b6328213fefc3",
   "plugins/rigor/agents/planner.md": "b57bd5601e06ae827c8b8d1db1d8b15dac837f612a670df292746cccef002400",
   "plugins/rigor/commands/close.md": "c5a648b09a7317aa85449cd79ae1c06e508d9372d238793b06b054e6289fe678",
