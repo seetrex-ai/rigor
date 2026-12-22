@@ -6,7 +6,7 @@ What changed in each release of rigor. A release is the tag `rigor--vX.Y.Z`; how
 
 **Rules**
 
-- Creating, enlarging or renewing something that is charged for (a cloud machine, a managed database, a domain, a subscription), or starting again one that was stopped, needs the user. The agent says first what it costs and when it stops being charged. Asking for that resource, or approving a plan that names it with its cost, is the approval; using what the project already pays for as before is not asked about. No rule said so until now, and a project file cannot take it off the list. The command guard does not check it.
+- Creating, enlarging or renewing something that is charged for (a cloud machine, a managed database, a domain, a subscription), or starting again one that was stopped, needs the user. Before asking, the agent says what it costs, or that it could not find it out, and when it stops being charged. Asking for that resource, saying yes to that question, or approving a plan that names it with its cost is the approval, except for a payment that cannot be undone, which needs the user's explicit word for it; using what the project already pays for as before is not asked about. Until now the rules named only moving money and placing orders. A project file cannot take it off the list. The command guard does not check it.
 
 ## 0.6.0
 

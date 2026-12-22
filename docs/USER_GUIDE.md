@@ -411,7 +411,7 @@ If the reviewer could not execute anything, or was not allowed to (`execution: r
 
 ### What needs your word
 
-The rules spell out what the agent must show you for the plan, for a small high-risk change and for a stopped review. For the other items they say only that the agent stops and asks.
+The rules spell out what the agent must show you for the plan, for a small high-risk change, for a stopped review and for something that is charged for. For the other items they say only that the agent stops and asks.
 
 | Decision | What the rules say it shows you first | What it needs |
 |---|---|---|
@@ -420,7 +420,7 @@ The rules spell out what the agent must show you for the plan, for a small high-
 | A release, a deploy, a tag, a migration on production data | Not specified. A push that deploys by itself counts as a deploy. | Your explicit sign-off for that act, in the session; a "continue" is not one ([below](#what-a-delegation-covers)). The exception: the project's `CLAUDE.md` declares them discretionary and you have told the agent that the project is yours ([section 2](#telling-the-agent-that-a-project-is-yours)), unless the act is irreversible ([below](#what-a-delegation-covers)). |
 | A small change to something high-risk (one line in a production migration, a permission) | The backup, the result of the dry run and the way back. | Your sign-off. |
 | A review at the round cap with open findings, or a trend stop | The report and the four options of [section 5](#5-review-as-you-experience-it). | Your choice among the four; the task stays open until then. |
-| Creating, enlarging or renewing something that is charged for, or starting again one that was stopped (a machine, a GPU, a managed database, a domain, a subscription), by hand or through a script | What it is, what it costs per hour or per month (or that it could not find it out) and when it stops being charged. | Your approval, in the session: you ask for that resource, or approve a plan that names it with its cost. It covers that resource at that size and no other. A preference such as "cost is not a reason to cut work" is not an approval. What the project already pays for, used as it is already used, is not asked about. |
+| Creating, enlarging or renewing something that is charged for, or starting again one that was stopped (a machine, a GPU, a managed database, a domain, a subscription), by hand or through a script | What it is, what it costs (or that it could not find it out) and when it stops being charged. If you ask for one and leave the size open, the size it chooses and its cost. | Your approval, in the session: you ask for that resource, say yes when the agent asks, or approve a plan it has shown you that names it with its cost (or says that the cost could not be found out). It covers that resource at that size and no other. A bare "continue", or a preference such as "cost is not a reason to cut work", is not an approval. A payment that cannot be undone (a domain, a subscription paid in advance) needs your explicit word for it even when it was in a plan. What the project already pays for, used as it is already used, is not asked about. |
 | Modifying files outside the scope of the task | Not specified. | Your approval. |
 | A broad change (more than 100 lines or more than 3 files) that nobody asked for and that is not in an approved plan | Not specified. | Your approval. |
 
