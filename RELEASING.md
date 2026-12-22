@@ -228,7 +228,9 @@ other. The steps are in [CONTRIBUTING.md](CONTRIBUTING.md#wording-is-behavior).
    a version contains: nobody should be able to move it or delete it, and
    only maintainers should be able to create one.
 3. **Branch ruleset** for `main`: require a pull request and the `ci` status
-   checks, block force pushes and deletions.
+   checks, block force pushes and deletions. The checks of `macos.yml` are
+   not required: they do not run on every pull request, and a required
+   check that does not run blocks the merge.
 
 ## Release procedure
 
@@ -360,6 +362,17 @@ change is opened. The first alone is not enough: without the second,
    ```
    git push origin release-X.Y.Z
    gh pr create --repo <owner>/<repo> --base main --head release-X.Y.Z
+   ```
+
+   `ci` does not cover macOS. Run its workflow on the branch, and do not go
+   on to step 4 until it has passed on the release commit (the `headSha` it
+   shows). A job canceled without a single step had no machine: run it again
+   with `gh run rerun <run ID> --failed`. Any other failure stops the
+   release:
+
+   ```
+   gh workflow run macos.yml --repo <owner>/<repo> --ref release-X.Y.Z
+   gh run list --repo <owner>/<repo> --workflow macos.yml --branch release-X.Y.Z --json databaseId,headSha,status,conclusion
    ```
 
    Do not merge it yet: merged alone, the release commit is the state

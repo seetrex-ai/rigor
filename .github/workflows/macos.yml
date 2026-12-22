@@ -1,0 +1,81 @@
+name: macos
+
+# The three suites on macOS, apart from ci.yml. GitHub often has no macOS
+# machine to give: of the 504 macOS jobs of the first 79 runs of ci.yml, 114
+# were canceled without having started, and none on the other systems. In those
+# runs macOS never was the only system to fail. So a pull request does not wait
+# for it: it runs once a day on main, and by hand on the commit of a release,
+# before its tag is published (RELEASING.md, step 3).
+#
+# The rules of ci.yml hold here: read-only token, actions pinned to a commit,
+# never 'pull_request_target'. No job receives a secret: the list of private
+# strings is checked by ci.yml only.
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+  # A pull request that changes this file shows that it works.
+  pull_request:
+    paths: [".github/workflows/macos.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The same version as in ci.yml.
+  CLAUDE_CODE_VERSION: "2.1.337"
+
+jobs:
+  test:
+    name: macos (python ${{ matrix.python }})
+    runs-on: macos-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.8"]
+    steps:
+      # Full history: the package tests read every commit's author and message.
+      - name: Check out with full history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Set up Python ${{ matrix.python }}
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Package tests
+        env:
+          RIGOR_RELEASE: ${{ vars.RIGOR_RELEASE }}
+        run: python -I -m unittest discover -s tests/package -v
+
+      - name: Installer tests
+        run: python -m unittest discover -s tests/installer -v
+
+      - name: Hook tests
+        run: python -m unittest discover -s tests/hooks -v
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+
+      - name: Install the Claude Code CLI
+        run: npm install --global "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      - name: Validate the marketplace
+        run: claude plugin validate . --strict
+
+      - name: Validate plugin rigor
+        run: claude plugin validate plugins/rigor --strict

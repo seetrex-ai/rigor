@@ -62,7 +62,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         python: ["3.12"]
         include:
           # Python 3.8 is the oldest version the hooks support. It is end of
@@ -70,9 +70,8 @@ jobs:
           # images: Windows x64 (3.8.10), macOS arm64 (3.8.10) and Ubuntu up
           # to 24.04 (3.8.18). Ubuntu is pinned to 24.04 for that reason:
           # ubuntu-latest will move to an image with no 3.8 build. Windows with
-          # Python 3.8 is the slowest of the six and has jobs of its own, below.
-          - os: macos-latest
-            python: "3.8"
+          # Python 3.8 is the slowest and has jobs of its own, below. macOS has
+          # a workflow of its own, macos.yml, which says why.
           - os: ubuntu-24.04
             python: "3.8"
     steps:
@@ -205,12 +204,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         python: ["3.12"]
         include:
           - os: windows-latest
-            python: "3.8"
-          - os: macos-latest
             python: "3.8"
           - os: ubuntu-24.04
             python: "3.8"
@@ -318,12 +315,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-latest]
+        os: [windows-latest, ubuntu-latest]
         python: ["3.12"]
         include:
           - os: windows-latest
-            python: "3.8"
-          - os: macos-latest
             python: "3.8"
           - os: ubuntu-24.04
             python: "3.8"

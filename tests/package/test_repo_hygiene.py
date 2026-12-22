@@ -186,6 +186,7 @@ FILE_ATTRIBUTE_REPARSE_POINT = 0x400  # Windows: symbolic links and junctions
 ALLOWED_ATTRIBUTES = {"text", "eol", "whitespace"}
 ALLOWED_ATTRIBUTE_PREFIX = "linguist-"
 WORKFLOW = ".github/workflows/ci.yml"
+MACOS_WORKFLOW = ".github/workflows/macos.yml"
 # What git log must be told so that no attribute or setting hides content from the scan.
 SCAN_LOG_OPTIONS = ("--all", "--text", "--no-textconv", "--no-ext-diff", "--diff-merges=first-parent")
 # Names of the programs the tests, the launchers and CI start by name. A file with one
@@ -471,6 +472,10 @@ def step_script(workflow, name):
             break
         body.append(line.strip())
     return "\n".join(body).replace("\\\n", " ")
+
+
+def strip_comments(workflow):
+    return re.sub(r"^ *#.*\n| +#.*$", "", workflow, flags=re.MULTILINE)
 
 
 def job_text(workflow, job):
@@ -1075,6 +1080,24 @@ class RepoHygiene(unittest.TestCase):
         self.assertIn("gitleaks git ", scan_job)
         for variable in ISOLATED_GIT:
             self.assertEqual(scan_job.count(variable), 1, variable)
+
+    def test_intent_macos_runs_apart_with_the_same_suites_and_no_secret(self):
+        # Decision: macOS, whose machines GitHub often lacks, does not hold a pull request
+        # back. It has a workflow of its own, once a day and by hand before a release, with
+        # the three suites, both ends of the Python versions and no secret.
+        ci = strip_comments((ROOT / WORKFLOW).read_text(encoding="utf-8"))
+        macos = strip_comments((ROOT / MACOS_WORKFLOW).read_text(encoding="utf-8"))
+        self.assertNotIn("macos", ci)
+        self.assertNotIn("secrets.", macos)
+        self.assertNotIn("continue-on-error", macos)
+        for needed in ("  schedule:\n    - cron: ", "  workflow_dispatch:\n", "runs-on: macos-latest\n",
+                       'python: ["3.12", "3.8"]\n'):
+            self.assertIn(needed, macos)
+        for suite in ("hooks", "installer", "package"):
+            self.assertRegex(macos, r"run: python (-I )?-m unittest discover -s tests/%s -v\n" % suite)
+        version = re.compile(r'CLAUDE_CODE_VERSION: "([^"]+)"')
+        self.assertEqual(version.findall(macos), version.findall(ci))
+        self.assertIn("gh workflow run macos.yml", (ROOT / "RELEASING.md").read_text(encoding="utf-8"))
 
     def test_intent_pull_request_job_isolates_git(self):
         # Decision: in the job that builds and inspects the tree of a pull request, git

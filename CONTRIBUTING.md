@@ -32,7 +32,7 @@ python -m unittest discover -s tests/package
 claude plugin validate --strict .
 ```
 
-The last command needs the Claude Code CLI, but no account: it reads the manifests and changes nothing. CI runs the same checks on Windows, Ubuntu and macOS, and also validates the plugin folder and scans the history for secrets. The scan reads every file of every commit as text and ignores git attributes and diff drivers, so that a `.gitattributes` cannot hide content from it; for the same reason `tests/package` refuses a `.gitattributes` that sets anything but line endings.
+The last command needs the Claude Code CLI, but no account: it reads the manifests and changes nothing. CI runs the same checks on Windows and Ubuntu, and also validates the plugin folder and scans the history for secrets. The scan reads every file of every commit as text and ignores git attributes and diff drivers, so that a `.gitattributes` cannot hide content from it; for the same reason `tests/package` refuses a `.gitattributes` that sets anything but line endings. macOS is not checked on a pull request, unless it changes [`macos.yml`](.github/workflows/macos.yml): that workflow runs once a day on `main` and before each release. If your change can behave differently there (the launcher, paths, `bash`), say so in the pull request.
 
 The tests never touch your real Claude Code configuration, and neither must you: to try `install.py` or a hook by hand, point `CLAUDE_CONFIG_DIR`, `HOME` and `USERPROFILE` at a temporary directory.
 
