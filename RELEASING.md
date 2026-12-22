@@ -95,6 +95,15 @@ update rigor@rigor --scope user` answered `Plugin "rigor" updated from 0.4.0
 to 0.5.0 for scope user. Restart to apply changes.`; `install.py status`
 and `claude plugin list` then both showed 0.5.0. The marketplace added from
 a clone was not measured at this release.
+Measured at the seventh release, 0.6.0, from 0.5.0, with Claude Code 2.1.355
+on Windows, on a maintainer's own installation with the marketplace added
+from GitHub: `python install.py update` exited with `0` (the rule files
+unchanged, the manifest updated), `claude plugin marketplace update rigor`
+answered `Successfully updated marketplace: rigor`, and `claude plugin
+update rigor@rigor --scope user` answered `Plugin "rigor" updated from 0.5.0
+to 0.6.0 for scope user. Restart to apply changes.`; `install.py status`
+and `claude plugin list` then both showed 0.6.0. The marketplace added from
+a clone was not measured at this release.
 Step 7 of the release procedure measures the update at each release, and
 step 8 corrects the documents if it differs from what they say.
 
@@ -498,6 +507,11 @@ change is opened. The first alone is not enough: without the second,
    and 2.1.352, Windows) did not answer inside any git repository on the
    maintainer's machine, and the check runs in one; the rule files were
    unchanged from 0.4.0.
+   At the seventh release, 0.6.0, from 0.5.0, with Claude Code 2.1.355 on
+   Windows, the way with the marketplace added from GitHub ended at
+   `Version: 0.6.0` and `installed version:  0.6.0`; the way with it added
+   from a clone was not measured. The check of step 2 ran again with that
+   version of Claude Code, and passed in three runs out of three.
    On Linux, at 0.3.0, a Debian container measured `install.py plan update`
    and the plugin's update at the same version, and the plugin's update from
    0.2.1 to 0.3.0 from a simulated state (see docs/INSTALLER.md); macOS was
