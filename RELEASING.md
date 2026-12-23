@@ -104,6 +104,16 @@ update rigor@rigor --scope user` answered `Plugin "rigor" updated from 0.5.0
 to 0.6.0 for scope user. Restart to apply changes.`; `install.py status`
 and `claude plugin list` then both showed 0.6.0. The marketplace added from
 a clone was not measured at this release.
+Measured at the eighth release, 0.7.0, from 0.6.0, with Claude Code 2.1.357
+on Windows, on a maintainer's own installation with the marketplace added
+from GitHub: `python install.py update` exited with `0` (the rule files
+unchanged, because they had been installed early for the check of step 2;
+the manifest updated), `claude plugin marketplace update rigor` answered
+`Successfully updated marketplace: rigor`, and `claude plugin update
+rigor@rigor --scope user` answered `Plugin "rigor" updated from 0.6.0 to
+0.7.0 for scope user. Restart to apply changes.`; `install.py status` and
+`claude plugin list` then both showed 0.7.0. The marketplace added from a
+clone was not measured at this release.
 Step 7 of the release procedure measures the update at each release, and
 step 8 corrects the documents if it differs from what they say.
 
@@ -525,6 +535,14 @@ change is opened. The first alone is not enough: without the second,
    `Version: 0.6.0` and `installed version:  0.6.0`; the way with it added
    from a clone was not measured. The check of step 2 ran again with that
    version of Claude Code, and passed in three runs out of three.
+   At the eighth release, 0.7.0, from 0.6.0, with Claude Code 2.1.357 on
+   Windows, the way with the marketplace added from GitHub ended at
+   `Version: 0.7.0` and `installed version:  0.7.0`; the way with it added
+   from a clone was not measured. The check of step 2 passed in three runs
+   out of three, with the rule files of the release installed first, as
+   that step says. The macOS workflow of step 3 passed on the release
+   commit only after several runs of `gh run rerun --failed`: its Python
+   3.12 job was canceled again and again without a single step.
    On Linux, at 0.3.0, a Debian container measured `install.py plan update`
    and the plugin's update at the same version, and the plugin's update from
    0.2.1 to 0.3.0 from a simulated state (see docs/INSTALLER.md); macOS was
